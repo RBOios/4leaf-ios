@@ -158,6 +158,13 @@ final class SoundManager: NSObject, ObservableObject {
             startBGM(data: cached, entry: entry)
             return
         }
+        // 같은 번호의 MP3 렌더링본이 pak에 있으면 신스보다 우선한다.
+        let mp3Entry = entry.replacingOccurrences(of: ".mid", with: ".mp3")
+        if let mp3 = try? archive.entryData(mp3Entry) {
+            bgmDataCache[entry] = mp3
+            startBGM(data: mp3, entry: entry)
+            return
+        }
         guard let midi = try? archive.entryData(entry) else { return }
         bgmRenderToken += 1
         let token = bgmRenderToken
