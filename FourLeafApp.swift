@@ -630,7 +630,7 @@ struct BoardView: View {
     }
 
     private func draw(_ data: MapData, in context: inout GraphicsContext, size: CGSize) {
-        context.interpolationQuality = .none
+        context.withCGContext { $0.interpolationQuality = .none }
         let bounds = boardBounds(data)
         let boardCenter = CGPoint(x: bounds.midX, y: bounds.midY)
         context.translateBy(x: size.width / 2 + offset.width,
