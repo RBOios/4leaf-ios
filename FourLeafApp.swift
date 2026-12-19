@@ -3587,7 +3587,7 @@ struct BoardView: View {
             if let unit {
                 // 참가자 외 멤버는 뒤쪽에 작게 세운다.
                 ForEach(Array(unit.members.enumerated()),
-                        id: \\.offset) { index, member in
+                        id: \.offset) { index, member in
                     let isParticipant = battleParticipant(
                         battle, side: side)?.id == member.id
                     battleChessmanSprite(
@@ -3746,12 +3746,12 @@ struct BoardView: View {
                   case .awaitingBattle(let player, _) = engine.phase,
                   player == localPlayerID
             else { return [] }
-            return Set(engine.battleCards(player: player).map(\\.id))
+            return Set(engine.battleCards(player: player).map(\.id))
         }()
         if !cards.isEmpty {
             VStack(spacing: -34) {
                 ForEach(Array(cards.prefix(5).enumerated()),
-                        id: \\.offset) { index, card in
+                        id: \.offset) { index, card in
                     let usable = usableIDs.contains(card.id)
                     Button {
                         if usable {
