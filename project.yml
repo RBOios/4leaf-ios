@@ -10,8 +10,8 @@ targets:
     sources:
       - path: FourLeafApp.swift
       - path: GameEngine.swift
-    resources:
       - path: AppIcon.png
+        buildPhase: resources
     info:
       path: Info.plist
       properties:
