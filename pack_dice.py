@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Dice 자원만 골라 단일 PAK(4LPK)로 재포장하고 검증한다.
+
+4LPK 포맷 (리틀엔디언):
+  magic '4LPK', u32 version=1, u32 count
+  인덱스: 항목마다 u16 이름길이, 이름(UTF-8, '/' 경로), u64 오프셋, u64 압축크기, u64 원본크기, u32 CRC32(원본)
+  데이터는 항목별 raw deflate 압축
+  데이터: 인덱스 뒤에 항목 데이터가 순서대로 이어짐. 오프셋은 파일 시작 기준.
+원본 PAK 안의 엔트리를 풀어 경로로 넣으므로 앱은 중첩 PAK를 해석할 필요가 없다.
+"""
+import argparse
+import binascii
+import struct
+import zlib
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+from extract_pak import read_pak  # noqa: E402
+
+MAGIC = b"4LPK"
+VERSION = 1
+
+
+def collect(dice_dir: Path):
+    items = {}  # path -> bytes
+    for pak in sorted(dice_dir.glob("*.pak")):
+        for name, data in read_pak(pak):
+            items[f"{pak.stem}/{name}"] = data
+    for extra in sorted(dice_dir.iterdir()):
+        if extra.is_file() and extra.suffix != ".pak":
+            items[extra.name] = extra.read_bytes()
+        elif extra.is_dir():
+            for f in sorted(extra.iterdir()):
+                if f.is_file():
+                    items[f"{extra.name}/{f.name}"] = f.read_bytes()
+    return dict(sorted(items.items()))
+
+
+def pack(items, out: Path):
+    index_size = sum(2 + len(n.encode()) + 8 + 8 + 8 + 4 for n in items)
+    offset = 4 + 4 + 4 + index_size
+    index = bytearray()
+    body = bytearray()
+    for name, data in items.items():
+        nb = name.encode()
+        index += struct.pack("<H", len(nb)) + nb
+        comp = zlib.compress(data, 6)[2:-4]  # raw deflate
+        index += struct.pack("<QQQI", offset, len(comp), len(data),
+                             binascii.crc32(data) & 0xFFFFFFFF)
+        body += comp
+        offset += len(comp)
+    out.write_bytes(MAGIC + struct.pack("<II", VERSION, len(items)) + index + body)
+    return offset
+
+
+def read_4lpk(path: Path):
+    raw = path.read_bytes()
+    assert raw[:4] == MAGIC, "bad magic"
+    version, count = struct.unpack_from("<II", raw, 4)
+    assert version == VERSION
+    pos = 12
+    items = {}
+    for _ in range(count):
+        (nl,) = struct.unpack_from("<H", raw, pos)
+        pos += 2
+        name = raw[pos:pos + nl].decode()
+        pos += nl
+        offset, csize, size, crc = struct.unpack_from("<QQQI", raw, pos)
+        pos += 28
+        data = zlib.decompress(raw[offset:offset + csize], -15)
+        assert len(data) == size, name
+        assert binascii.crc32(data) & 0xFFFFFFFF == crc, name
+        items[name] = data
+    return items
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("dice_dir", help="extracted/4LEAF/Dice 폴더")
+    ap.add_argument("--out", default="dice.pak")
+    args = ap.parse_args()
+
+    items = collect(Path(args.dice_dir))
+    total = pack(items, Path(args.out))
+    back = read_4lpk(Path(args.out))
+    assert back == items, "round-trip mismatch"
+    print(f"{args.out}: {len(items)} entries, {total} bytes, round-trip OK")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
