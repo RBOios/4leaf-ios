@@ -1,0 +1,677 @@
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+import Compression
+
+// 4LEAF iOS 오프라인 네이티브 재구현 - 앱 뼈대
+// dice.pak(4LPK) 불러오기, 맵 목록, 보드 렌더링까지. 게임 로직은 아직 없다.
+// 데이터 모델은 UI와 분리해 두었고, 플레이어는 나중에 사람/컴퓨터/원격으로
+// 교체할 수 있게 종류만 정의해 둔다.
+
+@main
+struct FourLeafApp: App {
+    @StateObject private var store = ArchiveStore()
+
+    var body: some Scene {
+        WindowGroup {
+            ContentView()
+                .environmentObject(store)
+        }
+    }
+}
+
+// MARK: - 데이터 모델 (UI와 분리)
+
+enum PlayerKind {
+    case human
+    case computer
+    case remote
+}
+
+struct MapInfo: Identifiable, Hashable {
+    let id: Int
+    let category: Int
+    let name: String
+    let descriptions: [String]
+}
+
+struct TileType: Hashable {
+    let file: String
+    let name: String
+}
+
+struct MapObject: Hashable {
+    let x: Int
+    let y: Int
+    let objectID: Int
+    let value: Int
+}
+
+struct MapData {
+    let width: Int
+    let height: Int
+    let tiles: [TileType]
+    let cells: [String] // width*height, 빈 셀은 ""
+    let objects: [MapObject]
+
+    func tileFile(forName name: String) -> String? {
+        tiles.first(where: { $0.name == name })?.file
+    }
+
+    // 보드 배치: 육각 타일(145x97) 중심 간격 실측값.
+    // 중심 = ((x-y)*108, (x+y)*48), 스프라이트는 중심+앵커 위치에 그린다.
+    static func center(x: Int, y: Int) -> CGPoint {
+        CGPoint(x: CGFloat(x - y) * 108, y: CGFloat(x + y) * 48)
+    }
+}
+
+enum ArchiveError: Error, LocalizedError {
+    case badMagic
+    case unsupportedVersion(Int)
+    case truncated
+    case entryNotFound(String)
+    case inflateFailed(String)
+    case crcMismatch(String)
+    case parseFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .badMagic: return "dice.pak 형식이 아니야 (4LPK 매직 없음)"
+        case .unsupportedVersion(let v): return "지원하지 않는 PAK 버전이야: \(v)"
+        case .truncated: return "파일이 잘려 있어"
+        case .entryNotFound(let n): return "항목을 찾을 수 없어: \(n)"
+        case .inflateFailed(let n): return "압축 해제에 실패했어: \(n)"
+        case .crcMismatch(let n): return "CRC가 맞지 않아: \(n)"
+        case .parseFailed(let m): return "데이터 해석에 실패했어: \(m)"
+        }
+    }
+}
+
+// MARK: - 바이트 읽기 도우미
+
+extension Data {
+    func u16(at offset: Int) -> Int {
+        Int(self[offset]) | (Int(self[offset + 1]) << 8)
+    }
+    func i16(at offset: Int) -> Int {
+        let v = u16(at: offset)
+        return v >= 0x8000 ? v - 0x10000 : v
+    }
+    func u32(at offset: Int) -> Int {
+        Int(self[offset]) | (Int(self[offset + 1]) << 8)
+            | (Int(self[offset + 2]) << 16) | (Int(self[offset + 3]) << 24)
+    }
+    func i32(at offset: Int) -> Int {
+        let v = u32(at: offset)
+        return v >= 0x8000_0000 ? v - 0x1_0000_0000 : v
+    }
+    func u64(at offset: Int) -> Int {
+        u32(at: offset) | (u32(at: offset + 4) << 32)
+    }
+}
+
+// CP949는 CFStringEncodings.dosKorean으로 CFString을 직접 만든다.
+// String.Encoding 변환 경유는 외부 인코딩에서 동작이 보장되지 않는다.
+func cString(_ data: Data, at offset: Int, length: Int) -> String {
+    let slice = data[offset..<(offset + length)]
+    let end = slice.firstIndex(of: 0) ?? slice.endIndex
+    let bytes = [UInt8](slice[..<end])
+    guard !bytes.isEmpty else { return "" }
+    let cfString = CFStringCreateWithBytes(
+        nil, bytes, bytes.count,
+        CFStringEncoding(CFStringEncodings.dosKorean.rawValue), false)
+    return (cfString as String?) ?? ""
+}
+
+// MARK: - 4LPK 아카이브
+
+struct ArchiveEntry {
+    let offset: Int
+    let compressedSize: Int
+    let size: Int
+    let crc: UInt32
+}
+
+final class DiceArchive {
+    let fileName: String
+    private let data: Data
+    private let entries: [String: ArchiveEntry]
+    var entryCount: Int { entries.count }
+
+    init(data: Data, fileName: String) throws {
+        guard data.count >= 12 else { throw ArchiveError.truncated }
+        guard data[0] == 0x34, data[1] == 0x4C, data[2] == 0x50, data[3] == 0x4B else {
+            throw ArchiveError.badMagic // "4LPK"
+        }
+        let version = data.u32(at: 4)
+        guard version == 1 else { throw ArchiveError.unsupportedVersion(version) }
+        let count = data.u32(at: 8)
+        var pos = 12
+        var entries: [String: ArchiveEntry] = [:]
+        for _ in 0..<count {
+            guard pos + 2 <= data.count else { throw ArchiveError.truncated }
+            let nameLength = data.u16(at: pos)
+            pos += 2
+            guard pos + nameLength + 28 <= data.count else { throw ArchiveError.truncated }
+            let name = String(bytes: data[pos..<(pos + nameLength)], encoding: .utf8) ?? ""
+            pos += nameLength
+            let entry = ArchiveEntry(
+                offset: data.u64(at: pos),
+                compressedSize: data.u64(at: pos + 8),
+                size: data.u64(at: pos + 16),
+                crc: UInt32(data.u32(at: pos + 24)))
+            pos += 28
+            entries[name] = entry
+        }
+        self.data = data
+        self.entries = entries
+        self.fileName = fileName
+    }
+
+    func contains(_ name: String) -> Bool { entries[name] != nil }
+
+    func entryData(_ name: String) throws -> Data {
+        guard let entry = entries[name] else { throw ArchiveError.entryNotFound(name) }
+        guard entry.offset + entry.compressedSize <= data.count else {
+            throw ArchiveError.truncated
+        }
+        let compressed = [UInt8](data[entry.offset..<(entry.offset + entry.compressedSize)])
+        var output = [UInt8](repeating: 0, count: entry.size)
+        // COMPRESSION_ZLIB는 zlib 래퍼가 아닌 raw deflate(RFC 1951)다.
+        let decoded = compression_decode_buffer(
+            &output, entry.size, compressed, compressed.count, nil, COMPRESSION_ZLIB)
+        guard decoded == entry.size else { throw ArchiveError.inflateFailed(name) }
+        let result = Data(output)
+        guard crc32(result) == entry.crc else { throw ArchiveError.crcMismatch(name) }
+        return result
+    }
+}
+
+func crc32(_ data: Data) -> UInt32 {
+    var table: [UInt32] = []
+    table.reserveCapacity(256)
+    for i in 0..<256 {
+        var c = UInt32(i)
+        for _ in 0..<8 {
+            c = (c & 1) != 0 ? (0xEDB8_8320 ^ (c >> 1)) : (c >> 1)
+        }
+        table.append(c)
+    }
+    var crc: UInt32 = 0xFFFF_FFFF
+    for byte in data {
+        crc = table[Int((crc ^ UInt32(byte)) & 0xFF)] ^ (crc >> 8)
+    }
+    return crc ^ 0xFFFF_FFFF
+}
+
+// MARK: - Dice 데이터 파서
+
+enum DiceParser {
+    static func parseMapList(_ data: Data) throws -> [MapInfo] {
+        guard data.count >= 4 else { throw ArchiveError.truncated }
+        let count = data.u32(at: data.count - 4)
+        guard data.count == count * 1048 + 4 else {
+            throw ArchiveError.parseFailed("MapList 크기 불일치")
+        }
+        return (0..<count).map { i in
+            let base = i * 1048
+            return MapInfo(
+                id: data.u32(at: base),
+                category: data.u32(at: base + 4),
+                name: cString(data, at: base + 8, length: 16),
+                descriptions: (0..<4).map {
+                    cString(data, at: base + 24 + $0 * 256, length: 256)
+                })
+        }
+    }
+
+    static func parseMap(dmp: Data, dmo: Data) throws -> MapData {
+        guard dmp.count >= 276 else { throw ArchiveError.truncated }
+        let width = dmp.u32(at: 0)
+        let height = dmp.u32(at: 4)
+        let tileCount = dmp.u32(at: 272)
+        var tiles: [TileType] = []
+        for i in 0..<tileCount {
+            let base = 272 + i * 128
+            guard base + 84 <= dmp.count else { throw ArchiveError.truncated }
+            tiles.append(TileType(
+                file: cString(dmp, at: base + 4, length: 16),
+                name: cString(dmp, at: base + 68, length: 16)))
+        }
+        let gridOffset = 272 + tileCount * 128 + 4
+        guard dmp.count == gridOffset + width * height * 16 else {
+            throw ArchiveError.parseFailed("DMP 크기 불일치")
+        }
+        let cells = (0..<(width * height)).map {
+            cString(dmp, at: gridOffset + $0 * 16, length: 16)
+        }
+        guard dmo.count >= 4 else { throw ArchiveError.truncated }
+        let objectCount = dmo.u32(at: 0)
+        guard dmo.count == 4 + objectCount * 16 else {
+            throw ArchiveError.parseFailed("DMO 크기 불일치")
+        }
+        let objects = (0..<objectCount).map { i in
+            let base = 4 + i * 16
+            return MapObject(
+                x: dmo.i32(at: base), y: dmo.i32(at: base + 4),
+                objectID: dmo.i32(at: base + 8), value: dmo.i32(at: base + 12))
+        }
+        return MapData(width: width, height: height, tiles: tiles,
+                       cells: cells, objects: objects)
+    }
+}
+
+// MARK: - 스프라이트 디코더
+
+struct SpriteFrame {
+    let width: Int
+    let height: Int
+    let anchorX: Int
+    let anchorY: Int
+    let image: UIImage
+}
+
+enum SpriteDecoder {
+    private static let signature: [UInt8] = Array("FAST.PAL.COLORKEY".utf8)
+
+    // 파일에서 첫 스프라이트의 첫 프레임을 디코딩한다.
+    // SPR/TIS/CRD는 FAST 서명 위치, OBS는 오프셋 4부터 스프라이트가 이어진다.
+    static func firstFrame(in data: Data) -> SpriteFrame? {
+        if let sig = findSignature(in: data) {
+            return decodeSprite(in: data, at: sig)
+        }
+        return decodeSprite(in: data, at: 4)
+    }
+
+    private static func findSignature(in data: Data) -> Int? {
+        guard data.count >= signature.count else { return nil }
+        for start in 0...(data.count - signature.count) {
+            var matched = true
+            for j in 0..<signature.count where data[start + j] != signature[j] {
+                matched = false
+                break
+            }
+            if matched { return start }
+        }
+        return nil
+    }
+
+    private static func decodeSprite(in data: Data, at base: Int) -> SpriteFrame? {
+        let headerSize = 128
+        let paletteSize = 768
+        guard base + headerSize <= data.count else { return nil }
+        // 헤더는 서명 자리(17바이트)와 @17, @66..67 외에는 전부 0이다.
+        for i in 0..<headerSize where i >= 18 && i != 66 && i != 67 {
+            if data[base + i] != 0 { return nil }
+        }
+        let colorKeyIndex = Int(data[base + 17])
+        let frameCount = data.u16(at: base + 66)
+        guard frameCount > 0, frameCount <= 5000 else { return nil }
+
+        var pos = base + headerSize
+        var frames: [(size: Int, width: Int, height: Int, anchorX: Int, anchorY: Int, dataOffset: Int)] = []
+        for _ in 0..<frameCount {
+            guard pos + 12 <= data.count else { return nil }
+            let size = data.u32(at: pos)
+            let width = data.i16(at: pos + 4)
+            let height = data.i16(at: pos + 6)
+            let anchorX = data.i16(at: pos + 8)
+            let anchorY = data.i16(at: pos + 10)
+            guard width >= 0, height >= 0, pos + 12 + size <= data.count else { return nil }
+            frames.append((size, width, height, anchorX, anchorY, pos + 12))
+            pos += 12 + size
+        }
+        guard pos + paletteSize <= data.count, let frame = frames.first else { return nil }
+        let palette = data[pos..<(pos + paletteSize)]
+        // 컬러키는 인덱스가 아니라 팔레트[컬러키] 색상과 같은 픽셀이 투명하다.
+        let keyR = palette[palette.startIndex + colorKeyIndex * 3]
+        let keyG = palette[palette.startIndex + colorKeyIndex * 3 + 1]
+        let keyB = palette[palette.startIndex + colorKeyIndex * 3 + 2]
+
+        guard frame.width > 0, frame.height > 0 else { return nil }
+        var rgba = [UInt8](repeating: 0, count: frame.width * frame.height * 4)
+        let frameData = data[frame.dataOffset..<(frame.dataOffset + frame.size)]
+        if frameData.count >= 4 {
+            let pitch = 640
+            var cursor = frameData.u16(at: frameData.startIndex + 2)
+            let originY = cursor / pitch
+            var p = frameData.startIndex + 4
+            while p + 2 <= frameData.endIndex {
+                let a = Int(frameData[p])
+                let b = Int(frameData[p + 1])
+                p += 2
+                if a == 0 && b == 0 { break } // 종료 구간
+                let count = a * 4 + b
+                guard p + count <= frameData.endIndex else { return nil }
+                for j in 0..<count {
+                    let index = Int(frameData[p + j])
+                    let r = palette[palette.startIndex + index * 3]
+                    let g = palette[palette.startIndex + index * 3 + 1]
+                    let bl = palette[palette.startIndex + index * 3 + 2]
+                    if r == keyR && g == keyG && bl == keyB { continue }
+                    let y = (cursor + j) / pitch - originY
+                    let x = (cursor + j) % pitch
+                    if x < frame.width && y >= 0 && y < frame.height {
+                        let o = (y * frame.width + x) * 4
+                        rgba[o] = r
+                        rgba[o + 1] = g
+                        rgba[o + 2] = bl
+                        rgba[o + 3] = 255
+                    }
+                }
+                p += count
+                cursor += count
+                if p >= frameData.endIndex { break }
+                guard p + 2 <= frameData.endIndex else { return nil }
+                cursor += frameData.u16(at: p)
+                p += 2
+            }
+        }
+
+        guard let provider = CGDataProvider(data: Data(rgba) as CFData),
+              let image = CGImage(
+                width: frame.width, height: frame.height,
+                bitsPerComponent: 8, bitsPerPixel: 32,
+                bytesPerRow: frame.width * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGBitmapInfo(rawValue:
+                    CGImageAlphaInfo.premultipliedLast.rawValue
+                    | CGBitmapInfo.byteOrder32Big.rawValue),
+                provider: provider, decode: nil,
+                shouldInterpolate: false, intent: .defaultIntent)
+        else { return nil }
+
+        return SpriteFrame(width: frame.width, height: frame.height,
+                           anchorX: frame.anchorX, anchorY: frame.anchorY,
+                           image: UIImage(cgImage: image))
+    }
+}
+
+// MARK: - 아카이브 저장소 (파일 피커 + 북마크 자동 불러오기)
+
+@MainActor
+final class ArchiveStore: ObservableObject {
+    @Published var archive: DiceArchive?
+    @Published var maps: [MapInfo] = []
+    @Published var errorMessage: String?
+
+    private var imageCache: [String: SpriteFrame] = [:]
+    private let bookmarkKey = "dicePakBookmark"
+
+    init() {
+        restoreBookmark()
+    }
+
+    func load(url: URL) {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try Data(contentsOf: url)
+            let archive = try DiceArchive(data: data, fileName: url.lastPathComponent)
+            let maps = try DiceParser.parseMapList(archive.entryData("MapList.d1"))
+            self.archive = archive
+            self.maps = maps
+            self.errorMessage = nil
+            self.imageCache = [:]
+            saveBookmark(url: url)
+        } catch {
+            errorMessage = (error as? LocalizedError)?.errorDescription
+                ?? error.localizedDescription
+        }
+    }
+
+    func mapData(for info: MapInfo) throws -> MapData {
+        guard let archive else { throw ArchiveError.entryNotFound("dice.pak") }
+        let base = String(format: "DMP/%04d", info.id)
+        return try DiceParser.parseMap(
+            dmp: archive.entryData(base + ".dmp"),
+            dmo: archive.entryData(base + ".dmo"))
+    }
+
+    func tileFrame(file: String) -> SpriteFrame? {
+        spriteFrame(entry: "TIS/" + file)
+    }
+
+    func objectFrame(objectID: Int) -> SpriteFrame? {
+        for prefix in ["OBS", "OBS2", "OBS3"] {
+            if let frame = spriteFrame(entry: "\(prefix)/\(objectID).obs") {
+                return frame
+            }
+        }
+        return nil
+    }
+
+    private func spriteFrame(entry: String) -> SpriteFrame? {
+        if let cached = imageCache[entry] { return cached }
+        guard let archive, archive.contains(entry),
+              let data = try? archive.entryData(entry),
+              let frame = SpriteDecoder.firstFrame(in: data)
+        else { return nil }
+        imageCache[entry] = frame
+        return frame
+    }
+
+    private func saveBookmark(url: URL) {
+        if let bookmark = try? url.bookmarkData(
+            options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
+            UserDefaults.standard.set(bookmark, forKey: bookmarkKey)
+        }
+    }
+
+    private func restoreBookmark() {
+        guard let bookmark = UserDefaults.standard.data(forKey: bookmarkKey) else { return }
+        var stale = false
+        guard let url = try? URL(
+            resolvingBookmarkData: bookmark, options: [.withoutUI],
+            relativeTo: nil, bookmarkDataIsStale: &stale)
+        else { return }
+        load(url: url)
+    }
+}
+
+// MARK: - 화면
+
+struct ContentView: View {
+    @EnvironmentObject private var store: ArchiveStore
+    @State private var showingImporter = false
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let archive = store.archive {
+                    List {
+                        Section {
+                            HStack {
+                                VStack(alignment: .leading) {
+                                    Text(archive.fileName).font(.headline)
+                                    Text("항목 \(archive.entryCount)개 · 맵 \(store.maps.count)개")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button("다시 불러오기") { showingImporter = true }
+                            }
+                        }
+                        Section("맵") {
+                            ForEach(store.maps) { info in
+                                NavigationLink(value: info) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(info.name)
+                                        if let first = info.descriptions.first, !first.isEmpty {
+                                            Text(first)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    VStack(spacing: 16) {
+                        Text("4LEAF").font(.largeTitle.bold())
+                        Text("dice.pak 파일을 불러와줘")
+                            .foregroundStyle(.secondary)
+                        Button("dice.pak 불러오기") { showingImporter = true }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    .padding()
+                }
+            }
+            .navigationTitle("4LEAF")
+            .navigationDestination(for: MapInfo.self) { info in
+                BoardView(info: info)
+            }
+            .fileImporter(
+                isPresented: $showingImporter,
+                allowedContentTypes: [.data],
+                allowsMultipleSelection: false
+            ) { result in
+                if case .success(let urls) = result, let url = urls.first {
+                    store.load(url: url)
+                }
+            }
+            .alert("불러오기 실패", isPresented: errorBinding) {
+                Button("확인", role: .cancel) {}
+            } message: {
+                Text(store.errorMessage ?? "")
+            }
+        }
+    }
+
+    private var errorBinding: Binding<Bool> {
+        Binding(
+            get: { store.errorMessage != nil },
+            set: { if !$0 { store.errorMessage = nil } })
+    }
+}
+
+struct BoardView: View {
+    @EnvironmentObject private var store: ArchiveStore
+    let info: MapInfo
+
+    @State private var mapData: MapData?
+    @State private var loadError: String?
+    @State private var offset: CGSize = .zero
+    @State private var dragStart: CGSize = .zero
+    @State private var scale: CGFloat = 1
+    @State private var scaleStart: CGFloat = 1
+
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack {
+                Color(red: 0.09, green: 0.09, blue: 0.13).ignoresSafeArea()
+                if let mapData {
+                    Canvas { context, size in
+                        draw(mapData, in: &context, size: size)
+                    }
+                    .gesture(dragGesture)
+                    .simultaneousGesture(magnificationGesture)
+                } else if let loadError {
+                    Text(loadError).foregroundStyle(.white).padding()
+                } else {
+                    ProgressView().tint(.white)
+                }
+            }
+            .onAppear {
+                if mapData == nil { load(size: geometry.size) }
+            }
+        }
+        .navigationTitle(info.name)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var dragGesture: some Gesture {
+        DragGesture()
+            .onChanged { value in
+                offset = CGSize(
+                    width: dragStart.width + value.translation.width,
+                    height: dragStart.height + value.translation.height)
+            }
+            .onEnded { _ in dragStart = offset }
+    }
+
+    private var magnificationGesture: some Gesture {
+        MagnificationGesture()
+            .onChanged { value in
+                scale = min(max(scaleStart * value, 0.2), 6)
+            }
+            .onEnded { _ in scaleStart = scale }
+    }
+
+    private func load(size: CGSize) {
+        do {
+            let data = try store.mapData(for: info)
+            mapData = data
+            // 보드 전체가 화면에 들어오도록 초기 배율 계산
+            let bounds = boardBounds(data)
+            if bounds.width > 0, bounds.height > 0, size.width > 0, size.height > 0 {
+                let fit = min(size.width / bounds.width, size.height / bounds.height)
+                scale = fit
+                scaleStart = fit
+            }
+        } catch {
+            loadError = (error as? LocalizedError)?.errorDescription
+                ?? error.localizedDescription
+        }
+    }
+
+    private func boardBounds(_ data: MapData) -> CGRect {
+        var rect = CGRect.null
+        for y in 0..<data.height {
+            for x in 0..<data.width where !data.cells[y * data.width + x].isEmpty {
+                let center = MapData.center(x: x, y: y)
+                rect = rect.union(CGRect(
+                    x: center.x - 90, y: center.y - 110, width: 180, height: 180))
+            }
+        }
+        return rect
+    }
+
+    private func draw(_ data: MapData, in context: inout GraphicsContext, size: CGSize) {
+        context.interpolationQuality = .none
+        let bounds = boardBounds(data)
+        let boardCenter = CGPoint(x: bounds.midX, y: bounds.midY)
+        context.translateBy(x: size.width / 2 + offset.width,
+                            y: size.height / 2 + offset.height)
+        context.scaleBy(x: scale, y: scale)
+        context.translateBy(x: -boardCenter.x, y: -boardCenter.y)
+
+        // 깊이(x+y) 순으로 타일과 오브젝트를 섞어 그린다. 같은 깊이는 오브젝트가 뒤.
+        struct Item {
+            let depth: Int
+            let order: Int
+            let x: Int
+            let y: Int
+            let frame: SpriteFrame
+        }
+        var items: [Item] = []
+        for y in 0..<data.height {
+            for x in 0..<data.width {
+                let name = data.cells[y * data.width + x]
+                guard !name.isEmpty,
+                      let file = data.tileFile(forName: name),
+                      let frame = store.tileFrame(file: file)
+                else { continue }
+                items.append(Item(depth: x + y, order: 0, x: x, y: y, frame: frame))
+            }
+        }
+        for object in data.objects {
+            guard let frame = store.objectFrame(objectID: object.objectID) else { continue }
+            items.append(Item(depth: object.x + object.y, order: 1,
+                              x: object.x, y: object.y, frame: frame))
+        }
+        items.sort { ($0.depth, $0.order) < ($1.depth, $1.order) }
+
+        for item in items {
+            let center = MapData.center(x: item.x, y: item.y)
+            let rect = CGRect(
+                x: center.x + CGFloat(item.frame.anchorX),
+                y: center.y + CGFloat(item.frame.anchorY),
+                width: CGFloat(item.frame.width),
+                height: CGFloat(item.frame.height))
+            context.draw(Image(uiImage: item.frame.image), in: rect)
+        }
+    }
+}
