@@ -1,0 +1,99 @@
+# 원작 UI 자원 목록 (사진/영상 대조)
+
+2026-12-19, 사용자가 준 사진 3장(`references/room-screen.png`,
+`board-screen.png`, `battle-screen.png`)과 영상
+(`references/video/reference.mp4`, 1:26부터 게임 진행)에 보이는
+UI 자원을 원본 `extracted/4LEAF/` PAK 전수에서 찾은 기록이다.
+원본 exe/dll은 실행하지 않았다. PAK 추출은 `tools/extract_pak.py`,
+SPR 프레임 확인은 `tools/sprite_decode.py`로 디코딩해 눈으로 대조했다.
+
+핵심: **Dice 쪽 UI 자원은 이미 기존 dice.pak 안에 들어 있었다**
+(`IMG/`, `Gif/`, `Room/`, `Map/`, `Region/`, `D1Region/`,
+`Dialog/` 전부 재포장 대상). 앱이 안 쓰고 있었을 뿐이다.
+메인 클라이언트 쪽에서는 `CardData.pak` 초상과 `MainFrame.pak`
+로고/벽지만 새로 추가했다.
+
+## 찾은 자원과 용도
+
+### Dice/IMG.pak (기존 dice.pak 포함)
+
+| 엔트리 | 크기 | 내용 | 앱 사용처 |
+|---|---|---|---|
+| `bgtile.bmp` | 725x485 | 보드 지형 배경(초원/마을) | 보드 캔버스 배경 타일 반복 |
+| `avatar.spr` | 32프레임 | #0~7 1P~8P 배지, #8~14 A~G CL 배지, #15~22 플레이어별 이름 바, #23~30 색 점, #31 틀 | 사이드 패널 배지/이름 바, 말 배지 |
+| `avatar2.spr` | 90x76 | 보라색 둥근 패널 | (미사용, 예비) |
+| `avatar3.spr` | 32프레임 | avatar와 같은 구성의 다른 스타일 | (미사용, 예비) |
+| `avatarBack.bmp` | 96x96 | 플레이어 칸 파란 그라데이션 배경 | 사이드 패널 카드 배경 |
+| `columnTop.bmp` | 96x64 | 플레이어 열 상단 장식 | (미사용) |
+| `chatwnd.bmp` | 406x152 | 하단 채팅/로그 창 틀 | 하단 게임 패널 배경 |
+| `minimap.bmp` | 172x152 | 미니맵 틀(미니맵/체스맨정보 탭 포함) | 하단 왼쪽 미니맵 |
+| `minipanel.spr` | 4프레임 | 미니맵/체스맨정보 탭 버튼 | (미사용, minimap.bmp에 탭 포함) |
+| `roll.spr` | 158x100 x4 | ROLL 버튼(분홍 원) 상태별 | ROLL 버튼 |
+| `eventRoll1.spr` | 16프레임 | ROLL 글자 애니메이션 | 이동 주사위 오버레이 |
+| `winBattle.spr` | #0 222x42, #1 355x113 | #0 BATTLE 글자, #1 양쪽 받침+VS | 전투 시작/전투 주사위 오버레이 |
+| `winAbility.spr` | 330x284 외 | ABILITY 글자+제단 | (미사용, 예비) |
+| `winDoa.spr` | 363x133 | DEAD or ALIVE | (미사용, 예비) |
+| `winJail.spr` | 136x219 | JAIL+감옥 | (미사용, 예비) |
+| `winResult.spr` | 452x88 | 결과 헤더(PLAYER/CL/COMPLETE/GP/WIN RATE) | 승리 오버레이 상단 |
+| `selector.spr` | 92x72 x7 | 어빌리티 칸(S/P/달 아이콘, ABILITY 글자) | 하단 오른쪽 어빌리티 칸 |
+| `abilityBar.bmp` | 92x64 | ABILITY 바 상태 4종 | (미사용) |
+| `stats.bmp` | 164x125 | 능력치 표 틀 | (미사용) |
+| `menu.bmp`/`menu.spr` | - | 상단 메뉴 바/아이콘 | (미사용) |
+| `groupButton.bmp` | 224x28 | 확대/이동 아이콘 버튼 | (미사용) |
+| `title.BMP` | 800x600 | 주사위의잔영 타이틀(Now Loading) | (미사용, 로딩 문구 포함이라 제외) |
+| `dialog.bmp`, `eventmsgbox.bmp`, `okcancelbut.bmp`, `scrollButton.bmp`, `teamIcon.spr` | - | 대화상자/버튼/팀 아이콘 | (미사용) |
+
+### Dice/Gif.pak, Room.pak, Map.pak, Region.pak, D1Region.pak, Dialog.pak (기존 포함)
+
+| 엔트리 | 크기 | 내용 | 앱 사용처 |
+|---|---|---|---|
+| `Gif/D1Lobby.gif` | 800x540 | 로비 배경(ROOM SELECT/ROOM INFO/CREATE/JOIN/CHAT) | 맵 목록 헤더 |
+| `Gif/D1WaitRoom.gif` | 800x540 | 대기실 배경(PLAYER/CHESSMAN INFO/ROOM INFO/START/CHAT) | 방 로비 헤더 |
+| `Gif/D1BtnStart.gif` | 760x36 | START 버튼 상태 4개(190씩) | 로비 START 버튼(잘라 씀) |
+| `Gif/D1BtnReady.gif` | 760x36 | READY 버튼 상태 4개 | 로비 준비 표시(잘라 씀) |
+| `Gif/D1CreateBtn.gif`, `D1JoinBtn.gif`, `D1ExitBtn.gif` 등 | - | CREATE/JOIN/EXIT 버튼 시트 | (미사용) |
+| `Room/roomback.gif` | 794x404 | 방 화면 배경(PLAYER/CHESSMAN INFO/ROOM INFO 표) | 파티 선택 헤더 배경 |
+| `Room/roombutton.gif` | 493x302 | 방 버튼 시트(START/READY/선택 등, 녹색 크로마) | (미사용, D1Btn*로 대체) |
+| `Map/mapback.gif`, `mapbutton.gif`, `maplist.gif` | - | 맵 선택 화면 | (미사용) |
+| `Region/regionback.gif`, `character.gif` 등 | - | 지역 선택 화면 | (미사용) |
+| `D1Region/D1RegionBack.gif`, `D1RegionBtn.gif` | - | 수련장 선택 | (미사용) |
+| `Dialog/C*.gif` | - | 대화상자 부품 | (미사용) |
+| `BNR/6001~6003.bnr` | JPEG | 배너 이미지 3장 | (미사용) |
+
+### 메인 클라이언트 (이번에 dice.pak에 추가)
+
+| 엔트리 | 내용 | 앱 사용처 |
+|---|---|---|
+| `CardData/chm_*.gif` 97개 | 체스맨 초상 56x69 | (아래 주의 참고, 현재 미사용) |
+| `MainFrame/SnapLogo.gif` | 4LEAF 로고 | 맵 목록 헤더/불러오기 화면 |
+| `MainFrame/Title.gif`, `wallpaper.gif`, `Pannel.gif` | 타이틀 바/벽지/패널 | (미사용, 예비) |
+
+주의: `chm_N.gif` 번호(1~135)와 CHR 체스맨 ID(40~171)의 대응은
+확인하지 못했다. 보드 사진의 양쪽 초상은 실사풍 초상이 아니라
+치비 머리라, 앱은 리더 OBS 스프라이트 윗부분을 잘라 보여준다.
+대응을 확인하기 전에는 chm 초상을 체스맨에 붙이지 않는다.
+`Registry.pak`의 아바타 전신 일러스트(BAva*.gif)도 용량이 커서
+넣지 않았다.
+
+## 못 찾은 것 (그려서 대체)
+
+- **YOU WIN / Your Turn 글자**: 전 PAK 엔트리 이름 검색에서
+  해당 자원을 찾지 못했다. 영상처럼 큰 글자로 그려서 쓴다.
+- **전투 합계 숫자**: 숫자 폰트 자원을 찾지 못해 큰 글자로
+  그리고 00에서 최종 합계로 바꾸는 연출만 재현했다. 합계는
+  주사위 눈 합이며, 지력 지원 등 보정은 포함하지 않는다.
+- **주사위 눈**: 원작 주사위 스프라이트를 찾지 못해 기존
+  DieView(흰 주사위, 1은 빨간 점)를 각지게 다듬어 쓴다.
+- **selector.spr 프레임과 속성 대응**: S/P/달 아이콘 3종이
+  어떤 속성인지는 추정이다(검=0, 컵=2, 완드=4, 그 외 빈 칸=6).
+
+## 재포장과 호환
+
+- `pack_dice.py --client-dir extracted/4LEAF`를 주면 위 메인
+  클라이언트 자원이 추가된다. 새 dice.pak은 825항목,
+  23,945,143바이트다(기존 724항목 23,435,736바이트에서
+  +101항목, +509,407바이트). 왕복 검증 통과.
+- 앱은 자원이 없으면 nil을 받아 기존 방식(글자/색상)으로
+  폴백한다. Dice 쪽 자원은 구버전 pak에도 있어 대부분 그대로
+  나오고, 로고만 구버전에서 빠진다. 지문이 달라지므로
+  이어하기/방 대전의 pak 지문 비교는 새 pak끼리 맞추면 된다.

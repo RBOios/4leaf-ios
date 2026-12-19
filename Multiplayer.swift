@@ -553,6 +553,17 @@ struct RoomLobbyView: View {
 
     var body: some View {
         List {
+            Section {
+                // 원작 대기실 배경(D1WaitRoom.gif)
+                ZStack {
+                    DiceTheme.panelDark
+                    DiceResourceImage(entry: "Gif/D1WaitRoom.gif")
+                        .scaledToFill()
+                }
+                .frame(height: 170)
+                .clipped()
+                .listRowInsets(EdgeInsets())
+            }
             Section("로컬 방 대전") {
                 Text("같은 와이파이에 붙은 기기끼리 서버 없이 대전해. 두 기기 모두 같은 dice.pak이 필요해.")
                     .font(.caption)
@@ -679,7 +690,15 @@ struct RoomLobbyView: View {
                         Text("상대와 같은 체스맨이 겹쳐. 한쪽이 바꿔야 시작할 수 있어.")
                             .font(.caption).foregroundStyle(.orange)
                     }
-                    Toggle("준비 완료", isOn: readyBinding)
+                    HStack {
+                        DiceResourceImage(
+                            entry: "Gif/D1BtnReady.gif",
+                            crop: CGRect(x: session.myReady ? 380 : 0,
+                                         y: 0, width: 190, height: 36))
+                            .scaledToFit()
+                            .frame(width: 110, height: 24)
+                        Toggle("준비 완료", isOn: readyBinding)
+                    }
                         .disabled(!canReady && !session.myReady)
                 }
 
@@ -688,11 +707,24 @@ struct RoomLobbyView: View {
                         Button {
                             startGame()
                         } label: {
-                            Text("🎲 START 🎲")
-                                .font(.title2.bold())
-                                .frame(maxWidth: .infinity)
+                            ZStack {
+                                DiceResourceImage(
+                                    entry: "Gif/D1BtnStart.gif",
+                                    crop: CGRect(x: canStart ? 380 : 0,
+                                                 y: 0, width: 190,
+                                                 height: 36))
+                                    .scaledToFit()
+                                    .frame(height: 44)
+                                if store.uiImage(
+                                    entry: "Gif/D1BtnStart.gif") == nil {
+                                    Text("🎲 START 🎲")
+                                        .font(.title2.bold())
+                                }
+                            }
+                            .frame(maxWidth: .infinity)
+                            .opacity(canStart ? 1 : 0.45)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.plain)
                         .disabled(!canStart)
                         if session.isConnected, !canStart {
                             Text("둘 다 파티를 고르고 준비 완료를 누르면 시작할 수 있어.")
@@ -800,12 +832,20 @@ struct RoomLobbyView: View {
         let summon = row.summon
         let ready = row.ready
         HStack(spacing: 8) {
-            Text("\(slot + 1)P")
-                .font(.caption.bold())
-                .foregroundStyle(.white)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(playerColor(slot), in: Capsule())
+            ZStack {
+                DiceResourceImage(entry: "IMG/avatar.spr", frame: slot)
+                    .scaledToFit()
+                if store.uiFrame(entry: "IMG/avatar.spr",
+                                 frame: slot) == nil {
+                    Text("\(slot + 1)P")
+                        .font(.caption.bold())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(playerColor(slot), in: Capsule())
+                }
+            }
+            .frame(width: 34, height: 22)
             Text(name)
             Spacer()
             Text(summon).foregroundStyle(.secondary)

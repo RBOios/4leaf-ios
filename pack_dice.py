@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Dice 자원만 골라 단일 PAK(4LPK)로 재포장하고 검증한다.
+"""Dice 자원과 메인 클라이언트 UI 자원 일부를 단일 PAK(4LPK)로 재포장한다.
 
 4LPK 포맷 (리틀엔디언):
   magic '4LPK', u32 version=1, u32 count
@@ -20,6 +20,29 @@ from extract_pak import read_pak  # noqa: E402
 
 MAGIC = b"4LPK"
 VERSION = 1
+
+
+# 메인 클라이언트 PAK에서 가져오는 UI 자원. Dice 밖 자원이라
+# --client-dir를 줄 때만 들어간다. 없으면 앱이 기존 화면으로 폴백한다.
+# CardData: 체스맨 초상 chm_*.gif 전부. MainFrame: 로고/벽지 일부만.
+CLIENT_ENTRIES = {
+    "CardData.pak": None,  # 전부
+    "MainFrame.pak": {"SnapLogo.gif", "Title.gif", "wallpaper.gif",
+                      "Pannel.gif"},
+}
+
+
+def collect_client(client_dir: Path):
+    items = {}
+    for pak_name, wanted in CLIENT_ENTRIES.items():
+        pak = client_dir / pak_name
+        if not pak.exists():
+            print(f"경고: {pak} 없음, 건너뜀")
+            continue
+        for name, data in read_pak(pak):
+            if wanted is None or name in wanted:
+                items[f"{pak.stem}/{name}"] = data
+    return items
 
 
 def collect(dice_dir: Path):
@@ -78,10 +101,15 @@ def read_4lpk(path: Path):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("dice_dir", help="extracted/4LEAF/Dice 폴더")
+    ap.add_argument("--client-dir",
+                    help="extracted/4LEAF 폴더 (메인 클라이언트 UI 자원)")
     ap.add_argument("--out", default="dice.pak")
     args = ap.parse_args()
 
     items = collect(Path(args.dice_dir))
+    if args.client_dir:
+        items.update(collect_client(Path(args.client_dir)))
+        items = dict(sorted(items.items()))
     total = pack(items, Path(args.out))
     back = read_4lpk(Path(args.out))
     assert back == items, "round-trip mismatch"
