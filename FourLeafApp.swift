@@ -572,6 +572,33 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
         return objectFrame(objectID: objectID)
     }
 
+    // CHR ID -> CardData/chm_N.gif 번호. DBInfo.pak의
+    // CSItemInfo.Dat 레코드(ChrNum)와 이름/능력치 대조로 확정했다.
+    // 근거는 UI_RESOURCES.md 참고. 표에 없는 체스맨은 초상이
+    // 없어 OBS 스프라이트로 폴백한다.
+    private static let portraitNumbers: [Int: Int] = [
+        40: 8, 42: 13, 43: 57, 44: 17, 45: 3, 46: 43, 47: 21, 48: 44,
+        49: 23, 50: 32, 51: 38, 52: 31, 53: 34, 54: 35, 55: 33, 56: 45,
+        58: 40, 59: 4, 60: 15, 61: 5, 62: 49, 63: 59, 64: 30, 65: 58,
+        66: 39, 67: 6, 68: 9, 69: 2, 70: 52, 71: 50, 72: 41, 73: 46,
+        74: 11, 75: 29, 76: 53, 77: 7, 78: 48, 79: 20, 80: 27, 81: 24,
+        82: 1, 83: 37, 84: 19, 85: 28, 86: 16, 87: 22, 88: 25, 89: 18,
+        90: 54, 91: 51, 92: 14, 93: 12, 94: 36, 95: 56, 96: 26, 97: 10,
+        98: 47, 99: 42, 100: 55, 125: 101, 126: 102, 127: 103, 128: 104, 129: 105,
+        130: 106, 131: 107, 132: 108, 133: 109, 134: 110, 135: 111, 136: 112, 137: 113,
+        138: 114, 139: 115, 140: 116, 141: 117, 142: 118, 143: 119, 144: 120, 145: 121,
+        146: 122, 147: 123, 157: 125, 158: 60, 159: 126, 160: 127, 161: 61, 162: 128,
+        163: 129, 164: 62, 165: 130, 166: 131, 167: 132, 168: 133, 169: 63, 170: 135,
+        171: 134,
+    ]
+
+    func chessmanPortrait(_ chessman: Chessman) -> UIImage? {
+        guard let number = Self.portraitNumbers[chessman.id] else {
+            return nil
+        }
+        return uiImage(entry: "CardData/chm_\(number).gif")
+    }
+
     func cardPool() -> [CardKind] {
         guard let archive,
               let listData = try? archive.entryData("CRD/CardList.ini")
@@ -691,247 +718,326 @@ struct DiceResourceImage: View {
     var crop: CGRect? = nil
 
     var body: some View {
-        if entry.hasSuffix(".spr") {
-            if let decoded = store.uiFrame(entry: entry, frame: frame) {
-                Image(uiImage: decoded.image)
+        Group {
+            if let sprite = store.uiFrame(entry: entry, frame: frame) {
+                Image(uiImage: sprite.image)
                     .resizable()
                     .interpolation(.none)
+            } else if let image = store.uiImage(entry: entry, crop: crop) {
+                Image(uiImage: image)
+                    .resizable()
+                    .interpolation(.none)
+            } else {
+                Color.clear
             }
-        } else if let image = store.uiImage(entry: entry, crop: crop) {
-            Image(uiImage: image)
-                .resizable()
-                .interpolation(.none)
         }
     }
 }
 
-// MARK: - 이어하기 저장 슬롯 (앱 샌드박스 Documents/saves)
+// MARK: - 4:3 무대 (공통 래퍼)
+//
+// 원작 800x600 구성을 4:3 무대로 고정한다. 무대는 화면 가운데
+// 두고, 남는 좌우/위아래 공간은 보라색 기둥/배경으로 채운다.
+// 세로 화면에서도 같은 무대를 쓴다(화면을 억지로 늘리지 않는다).
+//
+// - designScaled=true: 내용을 설계 크기(800x600) 그대로 배치하고
+//   통째로 축소한다. 보드/방 로비처럼 원작 구도를 그대로 옮긴
+//   화면이 쓴다.
+// - designScaled=false: 무대 사각형 안에서 실제 포인트 크기로
+//   배치한다. 맵 목록/체스맨 선택처럼 스크롤 목록이 중심인
+//   화면이 쓴다(글자/터치 영역이 축소되지 않는다).
+//
+// 내비게이션 바/툴바/searchable/fileImporter/sheet는 무대 밖
+// (호출 쪽)에 붙이므로 기존 흐름이 그대로 유지된다.
+
+enum StageMetrics {
+    static let designWidth: CGFloat = 800
+    static let designHeight: CGFloat = 600
+}
+
+struct FourLeafStage<Content: View>: View {
+    var designScaled: Bool = false
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        GeometryReader { geometry in
+            let stageW = min(geometry.size.width,
+                             geometry.size.height * 4 / 3)
+            let stageH = stageW * 3 / 4
+            ZStack {
+                stageBackground(size: geometry.size,
+                                stageW: stageW, stageH: stageH)
+                Group {
+                    if designScaled {
+                        content()
+                            .frame(width: StageMetrics.designWidth,
+                                   height: StageMetrics.designHeight)
+                            .scaleEffect(stageW
+                                         / StageMetrics.designWidth)
+                            .frame(width: stageW, height: stageH)
+                    } else {
+                        content()
+                            .frame(width: stageW, height: stageH)
+                    }
+                }
+                .clipped()
+                .overlay(Rectangle().stroke(
+                    DiceTheme.panelLight.opacity(0.8), lineWidth: 1))
+            }
+            .frame(width: geometry.size.width,
+                   height: geometry.size.height)
+        }
+    }
+
+    // 무대 밖 남는 공간: 사진 속 보라색 기둥/배경으로 채운다.
+    @ViewBuilder
+    private func stageBackground(size: CGSize,
+                                 stageW: CGFloat,
+                                 stageH: CGFloat) -> some View {
+        let sideWidth = max(0, (size.width - stageW) / 2)
+        let topHeight = max(0, (size.height - stageH) / 2)
+        ZStack {
+            DiceTheme.deep.ignoresSafeArea()
+            if sideWidth > 4 {
+                HStack(spacing: 0) {
+                    pillar(width: sideWidth)
+                    Spacer()
+                    pillar(width: sideWidth)
+                }
+            }
+            if topHeight > 4 {
+                VStack(spacing: 0) {
+                    letterbox(height: topHeight)
+                    Spacer()
+                    letterbox(height: topHeight)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func pillar(width: CGFloat) -> some View {
+        ZStack {
+            LinearGradient(
+                colors: [DiceTheme.panel, DiceTheme.panelDark,
+                         DiceTheme.panel],
+                startPoint: .leading, endPoint: .trailing)
+            HStack(spacing: 0) {
+                Rectangle().fill(.black.opacity(0.35))
+                    .frame(width: 3)
+                Spacer()
+                Rectangle().fill(DiceTheme.panelLight.opacity(0.55))
+                    .frame(width: 4)
+                Spacer()
+                Rectangle().fill(.black.opacity(0.35))
+                    .frame(width: 3)
+            }
+            .padding(.horizontal, max(2, width * 0.18))
+        }
+        .frame(width: width)
+        .ignoresSafeArea()
+    }
+
+    @ViewBuilder
+    private func letterbox(height: CGFloat) -> some View {
+        ZStack {
+            LinearGradient(
+                colors: [DiceTheme.panelDark, DiceTheme.deep],
+                startPoint: .top, endPoint: .bottom)
+            Rectangle().fill(DiceTheme.panelLight.opacity(0.4))
+                .frame(height: 2)
+        }
+        .frame(height: height)
+        .ignoresSafeArea()
+    }
+}
+
+// MARK: - 이어하기 저장 슬롯
 
 enum SaveStore {
     static let slotCount = 3
 
-    struct SlotSummary: Identifiable {
-        let slot: Int
-        let snapshot: GameSaveSnapshot?
-        let errorMessage: String?
-        var id: Int { slot }
+    struct SlotSummary {
+        var snapshot: GameSaveSnapshot?
+        var errorMessage: String?
     }
 
-    private static var directory: URL {
-        let base = FileManager.default.urls(
-            for: .documentDirectory, in: .userDomainMask)[0]
-        return base.appendingPathComponent("saves", isDirectory: true)
-    }
-
-    private static func fileURL(slot: Int) -> URL {
-        directory.appendingPathComponent("slot\(slot).json")
+    private static func fileURL(slot: Int) -> URL? {
+        guard let documents = FileManager.default.urls(
+            for: .documentDirectory, in: .userDomainMask).first
+        else { return nil }
+        return documents
+            .appendingPathComponent("saves", isDirectory: true)
+            .appendingPathComponent("slot\(slot).json")
     }
 
     static func save(_ snapshot: GameSaveSnapshot, slot: Int) {
-        guard (1...slotCount).contains(slot) else { return }
+        guard let url = fileURL(slot: slot) else { return }
         do {
             try FileManager.default.createDirectory(
-                at: directory, withIntermediateDirectories: true)
-            let encoder = JSONEncoder()
-            encoder.dateEncodingStrategy = .iso8601
-            let data = try encoder.encode(snapshot)
-            // 쓰다 만 파일이 남지 않게 원자적으로 교체한다.
-            try data.write(to: fileURL(slot: slot), options: [.atomic])
+                at: url.deletingLastPathComponent(),
+                withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(snapshot)
+            try data.write(to: url, options: [.atomic])
         } catch {
-            // 저장 실패가 게임을 막지는 않는다.
+            // 저장 실패로 게임을 멈추지 않는다.
         }
     }
 
     static func load(slot: Int) -> SlotSummary {
-        let url = fileURL(slot: slot)
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            return SlotSummary(slot: slot, snapshot: nil, errorMessage: nil)
-        }
+        guard let url = fileURL(slot: slot),
+              FileManager.default.fileExists(atPath: url.path)
+        else { return SlotSummary(snapshot: nil, errorMessage: nil) }
         do {
             let data = try Data(contentsOf: url)
-            // 버전부터 확인해 형식이 바뀌어도 크래시 없이 걸러낸다.
-            struct Header: Decodable { let version: Int }
+            // 버전이 다르면 전체를 풀지 않고 먼저 걸러낸다.
+            struct Header: Decodable { var version: Int }
             let header = try JSONDecoder().decode(Header.self, from: data)
             guard header.version == GameSaveSnapshot.currentVersion else {
                 return SlotSummary(
-                    slot: slot, snapshot: nil,
-                    errorMessage: "저장 버전이 맞지 않아 (\(header.version))")
+                    snapshot: nil,
+                    errorMessage: "저장 버전이 맞지 않아 (저장 \(header.version))")
             }
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601
-            let snapshot = try decoder.decode(
+            let snapshot = try JSONDecoder().decode(
                 GameSaveSnapshot.self, from: data)
-            return SlotSummary(slot: slot, snapshot: snapshot,
-                               errorMessage: nil)
+            return SlotSummary(snapshot: snapshot, errorMessage: nil)
         } catch {
-            return SlotSummary(slot: slot, snapshot: nil,
+            return SlotSummary(snapshot: nil,
                                errorMessage: "저장 파일을 읽을 수 없어")
         }
     }
 
-    static func summaries() -> [SlotSummary] {
-        (1...slotCount).map { load(slot: $0) }
-    }
-
     static func delete(slot: Int) {
-        try? FileManager.default.removeItem(at: fileURL(slot: slot))
+        guard let url = fileURL(slot: slot) else { return }
+        try? FileManager.default.removeItem(at: url)
     }
 }
 
-// MARK: - 화면
+// MARK: - 맵 목록
 
 struct ContentView: View {
     @EnvironmentObject private var store: ArchiveStore
     @State private var showingImporter = false
-    @State private var saveSummaries: [SaveStore.SlotSummary] = []
+    @State private var saveRefresh = 0
 
     var body: some View {
         NavigationStack {
-            Group {
-                if let archive = store.archive {
-                    List {
+            // 맵 목록/이어하기는 4:3 무대 안에서 스크롤한다.
+            // 내비게이션/파일 피커는 무대 밖에 그대로 둔다.
+            FourLeafStage {
+                List {
+                    Section {
+                        ZStack {
+                            DiceTheme.panelDark
+                            DiceResourceImage(entry: "Gif/D1Lobby.gif")
+                                .scaledToFill()
+                                .opacity(0.85)
+                            DiceResourceImage(entry: "MainFrame/SnapLogo.gif")
+                                .scaledToFit()
+                                .frame(height: 54)
+                        }
+                        .frame(height: 104)
+                        .clipped()
+                        .listRowInsets(EdgeInsets())
+                        if let archive = store.archive {
+                            Text("\(archive.fileName) · 항목 \(archive.entryCount)개 · 맵 \(store.maps.count)개")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Button("dice.pak 불러오기") {
+                            showingImporter = true
+                        }
+                        if let errorMessage = store.errorMessage {
+                            Text(errorMessage)
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                    if store.archive != nil {
                         Section {
-                            // 원작 로비 배경(D1Lobby.gif)과 로고
-                            ZStack(alignment: .bottomLeading) {
-                                DiceTheme.panelDark
-                                DiceResourceImage(entry: "Gif/D1Lobby.gif")
-                                    .scaledToFill()
-                                DiceResourceImage(
-                                    entry: "MainFrame/SnapLogo.gif")
-                                    .scaledToFit()
-                                    .frame(width: 130)
-                                    .padding(8)
-                            }
-                            .frame(height: 150)
-                            .clipped()
-                            .listRowInsets(EdgeInsets())
-                            HStack {
-                                VStack(alignment: .leading) {
-                                    Text(archive.fileName).font(.headline)
-                                    Text("항목 \(archive.entryCount)개 · 맵 \(store.maps.count)개")
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Button("다시 불러오기") { showingImporter = true }
-                            }
-                            AudioControlsView(audio: store.audio)
-                        }
-                        if saveSummaries.contains(where: {
-                            $0.snapshot != nil || $0.errorMessage != nil
-                        }) {
-                            Section("이어하기") {
-                                ForEach(saveSummaries) { summary in
-                                    saveRow(summary)
-                                }
-                            }
-                        }
-                        Section("방 대전") {
                             NavigationLink {
                                 RoomLobbyView()
                             } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("로컬 방 대전")
-                                    Text("같은 와이파이에서 기기 2대로 대전해")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
+                                Label("방 대전 (같은 와이파이)",
+                                      systemImage: "person.2.fill")
                             }
                         }
+                        Section("이어하기") {
+                            ForEach(1...SaveStore.slotCount, id: \.self) { slot in
+                                saveRow(slot: slot)
+                            }
+                        }
+                        .id(saveRefresh)
                         Section("맵") {
                             ForEach(store.maps) { info in
-                                NavigationLink(value: info) {
+                                NavigationLink {
+                                    BoardView(info: info)
+                                } label: {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(info.name)
-                                        if let first = info.descriptions.first, !first.isEmpty {
-                                            Text(first)
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
+                                            .font(.headline)
+                                        ForEach(Array(info.descriptions.enumerated()),
+                                                id: \.offset) { _, line in
+                                            if !line.isEmpty {
+                                                Text(line)
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(1)
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
                     }
-                } else {
-                    VStack(spacing: 16) {
-                        // dice.pak이 없을 때는 자원이 없어 글자만 뜬다.
-                        DiceResourceImage(entry: "MainFrame/SnapLogo.gif")
-                            .scaledToFit()
-                            .frame(width: 200)
-                        Text("4LEAF").font(.largeTitle.bold())
-                        Text("dice.pak 파일을 불러와줘")
-                            .foregroundStyle(.secondary)
-                        Button("dice.pak 불러오기") { showingImporter = true }
-                            .buttonStyle(.borderedProminent)
-                        AudioControlsView(audio: store.audio)
-                            .frame(maxWidth: 320)
-                    }
-                    .padding()
                 }
+                .scrollContentBackground(.hidden)
+                .background(LinearGradient(
+                    colors: [DiceTheme.panelDark, DiceTheme.deep],
+                    startPoint: .top, endPoint: .bottom))
+                .environment(\.colorScheme, .dark)
             }
             .navigationTitle("4LEAF")
-            .navigationDestination(for: MapInfo.self) { info in
-                BoardView(info: info)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(DiceTheme.deep,
+                               for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbarColorScheme(.dark, for: .navigationBar)
+            .toolbar {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    AudioToggleButtons(audio: store.audio)
+                }
             }
-            .fileImporter(
-                isPresented: $showingImporter,
-                allowedContentTypes: [.data],
-                allowsMultipleSelection: false
-            ) { result in
-                if case .success(let urls) = result, let url = urls.first {
+            .fileImporter(isPresented: $showingImporter,
+                          allowedContentTypes: [.data]) { result in
+                if case .success(let url) = result {
                     store.load(url: url)
                 }
             }
-            .onAppear {
-                saveSummaries = SaveStore.summaries()
-                if store.archive != nil { store.audio.playMenuBGM() }
-            }
-            .onChange(of: store.archive?.fileName) { _ in
-                if store.archive != nil { store.audio.playMenuBGM() }
-            }
-            .alert("불러오기 실패", isPresented: errorBinding) {
-                Button("확인", role: .cancel) {}
-            } message: {
-                Text(store.errorMessage ?? "")
-            }
+            .onAppear { saveRefresh += 1 }
         }
     }
 
     @ViewBuilder
-    private func saveRow(_ summary: SaveStore.SlotSummary) -> some View {
-        if let snapshot = summary.snapshot {
-            let info = store.maps.first { $0.id == snapshot.mapID }
+    private func saveRow(slot: Int) -> some View {
+        let summary = SaveStore.load(slot: slot)
+        if let snapshot = summary.snapshot,
+           let info = store.maps.first(where: { $0.id == snapshot.mapID }) {
             HStack {
-                if let info {
-                    NavigationLink {
-                        BoardView(info: info, resumeSlot: summary.slot)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("슬롯 \(summary.slot) · \(snapshot.mapName)")
-                            Text("\(snapshot.engine.players.count)명 · \(snapshot.engine.turn)턴 · \(snapshot.savedAt.formatted(date: .abbreviated, time: .shortened))")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            if snapshot.archiveFingerprint
-                                != store.archive?.fingerprint {
-                                Text("dice.pak이 저장할 때와 달라. 맵/체스맨이 같으면 이어할 수 있어")
-                                    .font(.caption)
-                                    .foregroundStyle(.orange)
-                            }
-                        }
-                    }
-                } else {
+                NavigationLink {
+                    BoardView(info: info, resumeSlot: slot)
+                } label: {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("슬롯 \(summary.slot) · \(snapshot.mapName)")
-                        Text("지금 dice.pak에 이 맵이 없어")
-                            .font(.caption).foregroundStyle(.orange)
+                        Text("슬롯 \(slot) · \(snapshot.mapName)")
+                            .font(.subheadline.bold())
+                        Text("\(snapshot.engine.players.count)명 · \(snapshot.engine.turn)턴 · \(snapshot.savedAt.formatted(date: .abbreviated, time: .shortened))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
-                Spacer()
                 Button(role: .destructive) {
-                    SaveStore.delete(slot: summary.slot)
-                    saveSummaries = SaveStore.summaries()
+                    SaveStore.delete(slot: slot)
+                    saveRefresh += 1
                 } label: {
                     Image(systemName: "trash")
                 }
@@ -939,31 +1045,28 @@ struct ContentView: View {
             }
         } else if let errorMessage = summary.errorMessage {
             HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("슬롯 \(summary.slot)")
-                    Text(errorMessage)
-                        .font(.caption).foregroundStyle(.orange)
-                }
+                Text("슬롯 \(slot) · \(errorMessage)")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
                 Spacer()
                 Button(role: .destructive) {
-                    SaveStore.delete(slot: summary.slot)
-                    saveSummaries = SaveStore.summaries()
+                    SaveStore.delete(slot: slot)
+                    saveRefresh += 1
                 } label: {
                     Image(systemName: "trash")
                 }
                 .buttonStyle(.borderless)
             }
+        } else {
+            Text("슬롯 \(slot) · 비어 있음")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
-    }
-
-    private var errorBinding: Binding<Bool> {
-        Binding(
-            get: { store.errorMessage != nil },
-            set: { if !$0 { store.errorMessage = nil } })
     }
 }
 
-// 연출 재생 상태. 엔진 상태와 분리된 표시 전용 값이다.
+// MARK: - 보드 화면 연출 상태
+
 struct PawnKey: Hashable {
     let player: Int
     let unitID: Int
@@ -971,7 +1074,7 @@ struct PawnKey: Hashable {
 
 struct MoveSegment {
     let key: PawnKey
-    let from: CGPoint // 타일 중심(보드 좌표)
+    let from: CGPoint
     let to: CGPoint
     let start: Date
     let duration: Double
@@ -995,47 +1098,18 @@ struct HighlightState {
 struct DiceOverlayState {
     var displayed: [Int]
     var displayedSecondary: [Int]
-    let final: [Int]
-    let finalSecondary: [Int]
-    let label: String
+    var final: [Int]
+    var finalSecondary: [Int]
+    var label: String
     var settled: Bool
 }
 
-// 주사위 한 개. 4면체도 눈 개수만으로 표시한다.
-struct DieView: View {
-    let value: Int
-    var size: CGFloat = 44
-
-    var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 5)
-                .fill(.white)
-                .frame(width: size, height: size)
-                .overlay(RoundedRectangle(cornerRadius: 5)
-                    .stroke(.black.opacity(0.25), lineWidth: 1))
-                .shadow(radius: 3)
-            ForEach(Array(pips.enumerated()), id: \.offset) { _, pip in
-                Circle()
-                    .fill(value == 1 ? Color.red : Color.black)
-                    .frame(width: value == 1 ? size * 0.34 : size * 0.21,
-                           height: value == 1 ? size * 0.34 : size * 0.21)
-                    .offset(x: pip.0, y: pip.1)
-            }
-        }
-    }
-
-    private var pips: [(CGFloat, CGFloat)] {
-        let d: CGFloat = size * 0.27
-        switch value {
-        case 1: return [(0, 0)]
-        case 2: return [(-d, -d), (d, d)]
-        case 3: return [(-d, -d), (0, 0), (d, d)]
-        case 4: return [(-d, -d), (d, -d), (-d, d), (d, d)]
-        case 5: return [(-d, -d), (d, -d), (0, 0), (-d, d), (d, d)]
-        default: return [(-d, -d), (d, -d), (-d, 0), (d, 0), (-d, d), (d, d)]
-        }
-    }
-}
+// MARK: - 보드 화면
+//
+// 원작 800x600 구성을 4:3 무대로 고정한다. 무대 안은 설계
+// 크기(800x600) 그대로 배치하고 통째로 축소해 화면 가운데
+// 두며, 남는 좌우/위아래 공간은 보라색 기둥/배경으로 채운다.
+// 화면을 억지로 늘리지 않는다.
 
 struct BoardView: View {
     @EnvironmentObject private var store: ArchiveStore
@@ -1100,123 +1174,60 @@ struct BoardView: View {
     // 원격 메시지 대기열.
     @State private var pendingGuestAction = false
     @State private var pendingRoomMessages: [RoomMessage] = []
-    // 카메라
+    // 카메라. viewSize는 무대 설계 크기 기준 보드 뷰포트다.
     @State private var viewSize: CGSize = .zero
+    @State private var layoutWide = true
     @State private var fitScale: CGFloat = 1
     @State private var followSuspended = false
 
+    // 무대 설계 크기 (원작 800x600, 공통 래퍼와 공유)
+    private let stageWidth: CGFloat = StageMetrics.designWidth
+    private let stageHeight: CGFloat = StageMetrics.designHeight
+
+    // 하단 패널 설계 높이. 평소 150, 전투/합류 결정 때 168.
+    private var stagePanelHeight: CGFloat {
+        guard let engine else { return 110 }
+        switch engine.phase {
+        case .awaitingBattle, .awaitingJoin:
+            return 168
+        default:
+            return 150
+        }
+    }
+
+    private var stageBoardSize: CGSize {
+        CGSize(width: stageWidth, height: stageHeight - stagePanelHeight)
+    }
+
     var body: some View {
-        GeometryReader { geometry in
-            let wide = geometry.size.width > geometry.size.height
-                && geometry.size.width >= 700
-            ZStack {
-                DiceTheme.deep.ignoresSafeArea()
-                if let mapData {
-                    if isAnimating {
-                        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
-                            boardCanvas(mapData, now: timeline.date)
-                        }
-                    } else {
-                        boardCanvas(mapData, now: Date())
-                    }
-                } else if let loadError {
-                    Text(loadError).foregroundStyle(.white).padding()
-                } else {
-                    ProgressView().tint(.white)
-                }
-                VStack {
-                    HStack {
-                        Button("전체 보기") {
-                            if let mapData { fitBoard(mapData, size: viewSize) }
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(.white)
-                        .disabled(isAnimating)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.top, 8)
-                    Spacer()
-                    gamePanel(wide: wide)
-                }
-                if wide, let engine {
-                    HStack(alignment: .top, spacing: 0) {
-                        playerSidePanel(engine, side: 0)
-                        Spacer()
-                        playerSidePanel(engine, side: 1)
-                    }
-                    .padding(.top, 44)
-                    .padding(.horizontal, 6)
-                    cardHandStrip(engine)
-                    rollButtonOverlay(engine)
-                }
-                if let bannerText {
-                    VStack {
-                        Text(bannerText)
-                            .font(.title3.bold())
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 8)
-                            .background(.black.opacity(0.65),
-                                        in: Capsule())
-                        Spacer()
-                    }
-                    .padding(.top, 56)
-                    .allowsHitTesting(false)
-                }
-                if battleBanner {
-                    VStack {
-                        DiceResourceImage(entry: "IMG/winBattle.spr",
-                                          frame: 0)
-                            .scaledToFit()
-                            .frame(width: min(340, geometry.size.width * 0.55))
-                            .padding(.top, 64)
-                        Spacer()
-                    }
-                    .allowsHitTesting(false)
-                }
-                if showYourTurn {
-                    Text("Your Turn!")
-                        .font(.system(size: 44, weight: .heavy,
-                                      design: .rounded))
-                        .foregroundStyle(.white)
-                        .shadow(color: DiceTheme.pink, radius: 6)
-                        .shadow(color: .black, radius: 3)
-                        .allowsHitTesting(false)
-                }
-                if let winner = engine?.winner, !isAnimating {
-                    winOverlay(winner: winner)
-                        .allowsHitTesting(false)
-                }
-                if let diceOverlay {
-                    diceOverlayView(diceOverlay)
-                        .allowsHitTesting(false)
-                }
+        FourLeafStage(designScaled: true) {
+            stageContent
+        }
+        .onAppear {
+            layoutWide = true
+            viewSize = stageBoardSize
+            if mapData == nil {
+                load(size: stageBoardSize, wide: true)
             }
-            .onAppear {
-                viewSize = geometry.size
-                if mapData == nil { load(size: geometry.size) }
-                // 보드 화면에 들어오기 전에 도착한 원격 행동 처리.
-                drainRoomMessages()
-                store.audio.playBoardBGM(mapID: info.id, category: info.category)
-            }
-            .onDisappear {
-                playbackTask?.cancel()
-                if isRoomGame { room.leave() }
-                if store.archive != nil { store.audio.playMenuBGM() }
-            }
-            .onChange(of: room.inboundVersion) { _ in
-                drainRoomMessages()
-            }
-            .onChange(of: geometry.size) { newSize in
-                viewSize = newSize
-                if let mapData, !hasAdjustedView {
-                    fitBoard(mapData, size: newSize)
-                }
-            }
-            .task(id: "\(engine?.events.count ?? -1)-\(isAnimating)") {
-                await runComputerTurns()
-            }
+            // 보드 화면에 들어오기 전에 도착한 원격 행동 처리.
+            drainRoomMessages()
+            store.audio.playBoardBGM(mapID: info.id, category: info.category)
+        }
+        .onDisappear {
+            playbackTask?.cancel()
+            if isRoomGame { room.leave() }
+            if store.archive != nil { store.audio.playMenuBGM() }
+        }
+        .onChange(of: room.inboundVersion) { _ in
+            drainRoomMessages()
+        }
+        .onChange(of: stagePanelHeight) { _ in
+            // 전투/합류 결정으로 패널 높이가 바뀌면 보드
+            // 뷰포트도 따라간다. 배율은 유지한다.
+            viewSize = stageBoardSize
+        }
+        .task(id: "\(engine?.events.count ?? -1)-\(isAnimating)") {
+            await runComputerTurns()
         }
         .navigationTitle(info.name)
         .navigationBarTitleDisplayMode(.inline)
@@ -1262,20 +1273,133 @@ struct BoardView: View {
         }
     }
 
-@ViewBuilder
-    private func gamePanel(wide: Bool) -> some View {
-        Group {
-            if wide, engine != nil {
-                HStack(alignment: .bottom, spacing: 10) {
-                    minimapView
-                    panelContent(wide: true)
-                    selectorPanel
+    // 4:3 무대 안쪽. 보드 영역 + 하단 패널을 설계 크기로 쌓는다.
+    @ViewBuilder
+    private var stageContent: some View {
+        VStack(spacing: 0) {
+            boardStack(wide: true, boardSize: stageBoardSize)
+                .frame(width: stageWidth, height: stageBoardSize.height)
+            gamePanel(wide: true, panelHeight: stagePanelHeight)
+                .frame(height: stagePanelHeight)
+        }
+        .background(DiceTheme.deep)
+    }
+
+    // 보드 영역: 캔버스 + 전체 보기 + (가로) 사이드 패널/손패/ROLL
+    // + 배너/주사위 오버레이. 가로에서는 하단 패널 위 영역만 쓴다.
+    @ViewBuilder
+    private func boardStack(wide: Bool, boardSize: CGSize) -> some View {
+        ZStack {
+            DiceTheme.deep.ignoresSafeArea()
+            if let mapData {
+                if isAnimating {
+                    TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+                        boardCanvas(mapData, now: timeline.date)
+                    }
+                } else {
+                    boardCanvas(mapData, now: Date())
                 }
+            } else if let loadError {
+                Text(loadError).foregroundStyle(.white).padding()
             } else {
-                panelContent(wide: false)
+                ProgressView().tint(.white)
+            }
+            VStack {
+                HStack {
+                    if wide { Spacer() }
+                    Button("전체 보기") {
+                        if let mapData {
+                            fitBoard(mapData, size: viewSize,
+                                     wide: layoutWide)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+                    .disabled(isAnimating)
+                    Spacer()
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+                Spacer()
+            }
+            if wide, let engine {
+                HStack(alignment: .top, spacing: 0) {
+                    playerSidePanel(engine, side: 0,
+                                    boardHeight: boardSize.height)
+                    Spacer()
+                    playerSidePanel(engine, side: 1,
+                                    boardHeight: boardSize.height)
+                }
+                .padding(.top, 4)
+                .padding(.horizontal, 4)
+                cardHandStrip(engine)
+                rollButtonOverlay(engine)
+            }
+            if let bannerText {
+                VStack {
+                    Text(bannerText)
+                        .font(.title3.bold())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .background(.black.opacity(0.65),
+                                    in: Capsule())
+                    Spacer()
+                }
+                .padding(.top, wide ? 44 : 56)
+                .allowsHitTesting(false)
+            }
+            if battleBanner {
+                VStack {
+                    DiceResourceImage(entry: "IMG/winBattle.spr",
+                                      frame: 0)
+                        .scaledToFit()
+                        .frame(width: min(340, boardSize.width * 0.55))
+                        .padding(.top, wide ? 40 : 64)
+                    Spacer()
+                }
+                .allowsHitTesting(false)
+            }
+            if showYourTurn {
+                Text("Your Turn!")
+                    .font(.system(size: 44, weight: .heavy,
+                                  design: .rounded))
+                    .foregroundStyle(.white)
+                    .shadow(color: DiceTheme.pink, radius: 6)
+                    .shadow(color: .black, radius: 3)
+                    .allowsHitTesting(false)
+            }
+            if let winner = engine?.winner, !isAnimating {
+                winOverlay(winner: winner)
+                    .allowsHitTesting(false)
+            }
+            if let diceOverlay {
+                diceOverlayView(diceOverlay)
+                    .allowsHitTesting(false)
             }
         }
-        .padding(12)
+        .clipped()
+    }
+
+    @ViewBuilder
+    private func gamePanel(wide: Bool, panelHeight: CGFloat) -> some View {
+        Group {
+            if wide, engine != nil {
+                HStack(alignment: .center, spacing: 8) {
+                    minimapView(height: panelHeight - 20)
+                    panelContent(wide: true)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity,
+                               alignment: .topLeading)
+                    selectorPanel(height: panelHeight - 20)
+                }
+            } else {
+                panelContent(wide: wide)
+            }
+        }
+        .padding(wide ? 10 : 12)
+        .frame(maxWidth: .infinity,
+               maxHeight: wide ? panelHeight : nil,
+               alignment: .topLeading)
         .background {
             ZStack {
                 DiceTheme.panelDark.opacity(0.92)
@@ -1287,11 +1411,12 @@ struct BoardView: View {
         }
         .overlay(Rectangle().stroke(DiceTheme.panelLight.opacity(0.7),
                                     lineWidth: 1))
+        .clipped()
     }
 
     @ViewBuilder
     private func panelContent(wide: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: wide ? 6 : 8) {
             if let engine {
                 if isRoomGame {
                     Text(roomStatusText)
@@ -1302,14 +1427,15 @@ struct BoardView: View {
                 Text(isAnimating ? (bannerText ?? "연출 중…") : statusText(engine))
                     .font(.headline)
                     .foregroundStyle(.white)
+                    .lineLimit(1)
                 if !wide { playerListStrip(engine) }
-                ForEach(visibleEvents(engine)) { event in
+                ForEach(visibleEvents(engine, limit: 3)) { event in
                     Text(event.text)
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.85))
                         .lineLimit(1)
                 }
-                if engine.players[localPlayerID].units.count > 1 {
+                if !wide, engine.players[localPlayerID].units.count > 1 {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             ForEach(Array(engine.players[localPlayerID].units.enumerated()),
@@ -1341,7 +1467,19 @@ struct BoardView: View {
                    case .awaitingBattle(let player, let context) = engine.phase {
                     battlePanel(engine: engine, player: player, context: context)
                 }
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    if wide, !isAnimating,
+                       engine.players[localPlayerID].units.count > 1 {
+                        ForEach(Array(engine.players[localPlayerID].units.enumerated()),
+                                id: \.offset) { index, unit in
+                            Button(unitLabel(unit)) {
+                                selectedUnit = index
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(index == selectedUnit ? .blue : .gray)
+                            .lineLimit(1)
+                        }
+                    }
                     if isAnimating {
                         Button("건너뛰기") { skipRequested = true }
                             .buttonStyle(.borderedProminent)
@@ -1399,6 +1537,7 @@ struct BoardView: View {
                     Text("카드 \(engine.players[localPlayerID].cards.count)장 · 게이지 \(engine.players[localPlayerID].abilityGauge)%")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.85))
+                        .lineLimit(1)
                 }
             } else {
                 if let loadError {
@@ -1467,12 +1606,21 @@ struct BoardView: View {
 
 
     // 원작 보드 화면처럼 홀수 플레이어는 왼쪽, 짝수는 오른쪽에 세운다.
+    // 카드 높이는 보드 영역 높이를 인원수로 나눠 정해 8명에서도
+    // 보드 영역 밖으로 나가지 않게 한다.
     @ViewBuilder
     private func playerSidePanel(_ engine: GameEngine,
-                                 side: Int) -> some View {
-        VStack(spacing: 6) {
-            ForEach(engine.players.filter { $0.id % 2 == side }) { player in
-                playerCard(engine, player: player)
+                                 side: Int,
+                                 boardHeight: CGFloat) -> some View {
+        let players = engine.players.filter { $0.id % 2 == side }
+        let count = max(1, players.count)
+        let cardHeight = min(
+            112,
+            max(50, (boardHeight - 8 - CGFloat(count - 1) * 4)
+                / CGFloat(count)))
+        VStack(spacing: 4) {
+            ForEach(players) { player in
+                playerCard(engine, player: player, height: cardHeight)
             }
             Spacer(minLength: 0)
         }
@@ -1481,10 +1629,11 @@ struct BoardView: View {
 
     @ViewBuilder
     private func playerCard(_ engine: GameEngine,
-                            player: PlayerState) -> some View {
+                            player: PlayerState,
+                            height: CGFloat) -> some View {
         let isCurrent = engine.currentPlayer == player.id
             || engine.winner == player.id
-        VStack(spacing: 2) {
+        VStack(spacing: 1) {
             HStack(spacing: 2) {
                 // 1P~8P 배지 (avatar.spr #0~7), 없으면 글자로 폴백
                 ZStack {
@@ -1504,17 +1653,30 @@ struct BoardView: View {
                     .scaledToFit()
                     .frame(width: 18, height: 28)
             }
-            // 리더 초상: OBS 스프라이트 윗부분(머리)을 잘라 보여준다.
-            if let frame = store.chessmanFrame(player.leader) {
+            .frame(height: 28)
+            // 리더 초상: chm 초상이 있으면 쓰고, 없으면 OBS
+            // 스프라이트 윗부분(머리)을 잘라 보여준다.
+            if let portrait = store.chessmanPortrait(player.leader) {
+                Image(uiImage: portrait)
+                    .resizable()
+                    .interpolation(.none)
+                    .scaledToFill()
+                    .frame(width: 60,
+                           height: max(26, height - 62),
+                           alignment: .top)
+                    .clipped()
+            } else if let frame = store.chessmanFrame(player.leader) {
                 Image(uiImage: frame.image)
                     .resizable()
                     .interpolation(.none)
                     .scaledToFill()
-                    .frame(width: 56, height: 52, alignment: .top)
+                    .frame(width: 60,
+                           height: max(26, height - 62),
+                           alignment: .top)
                     .clipped()
             } else {
                 Rectangle().fill(DiceTheme.panel)
-                    .frame(width: 56, height: 52)
+                    .frame(width: 60, height: max(26, height - 62))
             }
             ZStack {
                 DiceResourceImage(entry: "IMG/avatar.spr",
@@ -1528,6 +1690,7 @@ struct BoardView: View {
                     .foregroundStyle(.white)
                     .lineLimit(1)
             }
+            .frame(height: 15)
             // 어빌리티 게이지
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
@@ -1540,12 +1703,15 @@ struct BoardView: View {
                 }
             }
             .frame(height: 6)
-            Text(playerSummary(engine, player: player))
-                .font(.system(size: 9))
-                .foregroundStyle(.white.opacity(0.9))
-                .lineLimit(1)
+            if height >= 92 {
+                Text(playerSummary(engine, player: player))
+                    .font(.system(size: 9))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .lineLimit(1)
+            }
         }
         .padding(4)
+        .frame(width: 96, height: height)
         .background {
             ZStack {
                 DiceTheme.panelDark.opacity(0.92)
@@ -1558,7 +1724,7 @@ struct BoardView: View {
         .overlay(Rectangle().stroke(
             isCurrent ? DiceTheme.pink : DiceTheme.panelLight.opacity(0.6),
             lineWidth: isCurrent ? 3 : 1))
-        .scaleEffect(isCurrent ? 1.04 : 1)
+        .clipped()
     }
 
     // 왼쪽 카드 손패. 원작처럼 보드 왼쪽에 세로로 겹쳐 보여준다.
@@ -1566,7 +1732,7 @@ struct BoardView: View {
     private func cardHandStrip(_ engine: GameEngine) -> some View {
         let cards = engine.players[localPlayerID].cards
         if !cards.isEmpty {
-            VStack(spacing: -18) {
+            VStack(spacing: -32) {
                 ForEach(Array(cards.prefix(6).enumerated()),
                         id: \.offset) { index, card in
                     Button {
@@ -1577,14 +1743,14 @@ struct BoardView: View {
                                 .resizable()
                                 .interpolation(.none)
                                 .scaledToFit()
-                                .frame(width: 44, height: 62)
+                                .frame(width: 40, height: 56)
                                 .rotationEffect(.degrees(
                                     Double(index % 3 - 1) * 4))
                                 .shadow(radius: 3)
                         } else {
                             RoundedRectangle(cornerRadius: 4)
                                 .fill(.white)
-                                .frame(width: 44, height: 62)
+                                .frame(width: 40, height: 56)
                         }
                     }
                     .buttonStyle(.plain)
@@ -1596,9 +1762,9 @@ struct BoardView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity,
-                   alignment: .leading)
-            .padding(.leading, 106)
-            .padding(.top, 60)
+                   alignment: .topLeading)
+            .padding(.leading, 100)
+            .padding(.top, 44)
         }
     }
 
@@ -1637,13 +1803,13 @@ struct BoardView: View {
                 .disabled(!canRoll)
             }
         }
-        .padding(.trailing, 108)
-        .padding(.bottom, 196)
+        .padding(.trailing, 100)
+        .padding(.bottom, 8)
     }
 
     // 하단 미니맵 (minimap.bmp 틀 + 칸/말 점). 원작 위치는 왼쪽 아래다.
     @ViewBuilder
-    private var minimapView: some View {
+    private func minimapView(height: CGFloat) -> some View {
         ZStack {
             DiceTheme.panelDark
             DiceResourceImage(entry: "IMG/minimap.bmp")
@@ -1691,7 +1857,7 @@ struct BoardView: View {
                 }
             }
         }
-        .frame(width: 138, height: 122)
+        .frame(width: min(152, height * 1.13), height: height)
         .clipped()
         .overlay(Rectangle().stroke(DiceTheme.panelLight.opacity(0.7),
                                     lineWidth: 1))
@@ -1699,7 +1865,7 @@ struct BoardView: View {
 
     // 하단 오른쪽 어빌리티 칸 (selector.spr). 게이지 100%면 눌러 발동한다.
     @ViewBuilder
-    private var selectorPanel: some View {
+    private func selectorPanel(height: CGFloat) -> some View {
         if let engine {
             let player = engine.players[localPlayerID]
             let frameIndex: Int = {
@@ -1719,21 +1885,27 @@ struct BoardView: View {
                                       frame: frameIndex)
                         .scaledToFill()
                     VStack(spacing: 2) {
-                        if let frame = store.chessmanFrame(player.leader) {
+                        if let portrait = store.chessmanPortrait(player.leader) {
+                            Image(uiImage: portrait)
+                                .resizable()
+                                .interpolation(.none)
+                                .scaledToFit()
+                                .frame(height: max(28, height * 0.45))
+                        } else if let frame = store.chessmanFrame(player.leader) {
                             Image(uiImage: frame.image)
                                 .resizable()
                                 .interpolation(.none)
                                 .scaledToFit()
-                                .frame(height: 52)
+                                .frame(height: max(28, height * 0.45))
                         }
                         Text("게이지 \(player.abilityGauge)%")
                             .font(.caption2.bold())
                             .foregroundStyle(player.abilityGauge >= 100
                                              ? DiceTheme.pink : .white)
                     }
-                    .padding(.bottom, 14)
+                    .padding(.bottom, 8)
                 }
-                .frame(width: 104, height: 122)
+                .frame(width: max(92, height * 0.92), height: height)
                 .clipped()
                 .overlay(Rectangle().stroke(
                     player.abilityGauge >= 100
@@ -1767,7 +1939,7 @@ struct BoardView: View {
                         .foregroundStyle(.white)
                 }
             }
-            .padding(.bottom, 150)
+            .padding(.bottom, layoutWide ? 0 : 150)
         }
     }
 
@@ -1790,10 +1962,11 @@ struct BoardView: View {
     }
 
     // 연출 중에는 아직 재생하지 않은 이벤트를 숨긴다.
-    private func visibleEvents(_ engine: GameEngine) -> [GameEvent] {
+    private func visibleEvents(_ engine: GameEngine,
+                               limit maxCount: Int = 3) -> [GameEvent] {
         let limit = visibleEventLimit ?? engine.events.count
         return Array(engine.events.prefix(limit)
-            .filter { !$0.text.isEmpty }.suffix(3))
+            .filter { !$0.text.isEmpty }.suffix(maxCount))
     }
 
     @ViewBuilder
@@ -1860,7 +2033,7 @@ struct BoardView: View {
                     .foregroundStyle(.white)
                     .shadow(color: .black, radius: 3)
             }
-            .padding(.bottom, 170)
+            .padding(.bottom, layoutWide ? 0 : 170)
             .scaleEffect(overlay.settled ? 1 : 1.04)
         }
     }
@@ -1891,6 +2064,7 @@ struct BoardView: View {
         Canvas { context, size in
             draw(data, in: &context, size: size, now: now)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .gesture(dragGesture)
         .simultaneousGesture(magnificationGesture)
         .onTapGesture {
@@ -2383,7 +2557,8 @@ struct BoardView: View {
         else { return nil }
         let bounds = boardBounds(mapData)
         let boardCenter = CGPoint(x: bounds.midX, y: bounds.midY)
-        let availableHeight = max(200, viewSize.height - 190)
+        let availableHeight = layoutWide ? viewSize.height
+            : max(200, viewSize.height - 190)
         let screen = CGPoint(
             x: viewSize.width / 2 + offset.width
                 + (center.x - boardCenter.x) * scale,
@@ -2508,13 +2683,13 @@ struct BoardView: View {
         finishPlaybackSideEffects()
     }
 
-    private func load(size: CGSize) {
+    private func load(size: CGSize, wide: Bool) {
         do {
             let data = try store.mapData(for: info)
             mapData = data
             let loadedGraph = try store.routeGraph(for: info, map: data)
             graph = loadedGraph
-            fitBoard(data, size: size)
+            fitBoard(data, size: size, wide: wide)
             if let roomSetup {
                 startRoomGame(setup: roomSetup, graph: loadedGraph)
             } else if let resumeSlot {
@@ -2526,12 +2701,14 @@ struct BoardView: View {
         }
     }
 
-    // 하단 게임 패널(약 190pt)을 제외한 영역에 보드를 맞춘다.
-    private func fitBoard(_ data: MapData, size: CGSize) {
+    // 보드 뷰포트에 보드를 맞춘다. 가로에서는 size가 하단 패널을
+    // 제외한 보드 영역이고 양쪽 사이드 패널 폭을 뺀다. 세로에서는
+    // 하단 패널(약 190pt)을 제외한다.
+    private func fitBoard(_ data: MapData, size: CGSize, wide: Bool) {
         let bounds = boardBounds(data)
-        let availableHeight = max(200, size.height - 190)
-        let wide = size.width > size.height && size.width >= 700
-        let availableWidth = max(200, size.width - (wide ? 216 : 0))
+        let availableHeight = wide ? max(120, size.height - 8)
+            : max(200, size.height - 190)
+        let availableWidth = max(200, size.width - (wide ? 208 : 0))
         guard bounds.width > 0, bounds.height > 0, size.width > 0 else { return }
         let fit = min(availableWidth / bounds.width,
                       availableHeight / bounds.height)
@@ -2572,8 +2749,10 @@ struct BoardView: View {
                 height: segment.fromOffset.height
                     + (segment.toOffset.height - segment.fromOffset.height) * eased)
         }
+        let centerY = layoutWide ? size.height / 2
+            : max(200, size.height - 190) / 2
         context.translateBy(x: size.width / 2 + effectiveOffset.width,
-                            y: max(200, size.height - 190) / 2 + effectiveOffset.height)
+                            y: centerY + effectiveOffset.height)
         context.scaleBy(x: scale, y: scale)
         context.translateBy(x: -boardCenter.x, y: -boardCenter.y)
 
@@ -3036,15 +3215,37 @@ struct PartySelectionView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                header
-                List(visibleChessmen) { chessman in
-                    row(chessman)
+            // 헤더(예산/인원/슬롯/선택 현황)와 체스맨 목록을
+            // 하나의 스크롤 목록으로 4:3 무대 안에 넣는다.
+            // 무대가 작아도 헤더가 무대를 넘지 않고 같이 스크롤된다.
+            // searchable/툴바는 무대 밖 내비게이션 바에 그대로 둔다.
+            FourLeafStage {
+                List {
+                    Section {
+                        header
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
+                    Section {
+                        ForEach(visibleChessmen) { chessman in
+                            row(chessman)
+                        }
+                    }
                 }
                 .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .background(LinearGradient(
+                    colors: [DiceTheme.panelDark, DiceTheme.deep],
+                    startPoint: .top, endPoint: .bottom))
+                .environment(\.colorScheme, .dark)
             }
             .navigationTitle("체스맨 선택")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(DiceTheme.deep,
+                               for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbarColorScheme(.dark, for: .navigationBar)
             .searchable(text: $searchText, prompt: "이름 검색")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -3136,7 +3337,7 @@ struct PartySelectionView: View {
         .padding(12)
         .background {
             ZStack {
-                DiceTheme.panelDark.opacity(0.12)
+                DiceTheme.panelDark.opacity(0.55)
                 DiceResourceImage(entry: "Room/roomback.gif")
                     .scaledToFill()
                     .opacity(0.28)
@@ -3191,7 +3392,13 @@ struct PartySelectionView: View {
 
     @ViewBuilder
     private func thumbnail(_ chessman: Chessman) -> some View {
-        if let frame = store.chessmanFrame(chessman) {
+        if let portrait = store.chessmanPortrait(chessman) {
+            Image(uiImage: portrait)
+                .resizable()
+                .interpolation(.none)
+                .scaledToFit()
+                .frame(width: 44, height: 56)
+        } else if let frame = store.chessmanFrame(chessman) {
             Image(uiImage: frame.image)
                 .resizable()
                 .interpolation(.none)
