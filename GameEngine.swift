@@ -1441,7 +1441,9 @@ struct GameEngine {
                 tileOverrides[players[player].position] = changed
             }
             log("\(name(player)) 랜덤 타일이 \(changed.rawValue)(으)로 바뀜",
-                sound: .tile)
+                sound: .tile,
+                presentation: present(.tile, player: player,
+                                      label: "랜덤 타일"))
             tile = changed
         }
 
@@ -1465,27 +1467,39 @@ struct GameEngine {
                 return
             }
         case .forward3:
-            log("\(name(player)) 3칸 전진", sound: .tile)
+            log("\(name(player)) 3칸 전진", sound: .tile,
+                presentation: present(.tile, player: player,
+                                      label: "3칸 전진"))
             continueMovement(player: player, remainingSteps: 3)
             return
         case .forward4:
-            log("\(name(player)) 4칸 전진", sound: .tile)
+            log("\(name(player)) 4칸 전진", sound: .tile,
+                presentation: present(.tile, player: player,
+                                      label: "4칸 전진"))
             continueMovement(player: player, remainingSteps: 4)
             return
         case .jail:
             players[player].jailedTurns = 3
-            log("\(name(player)) 감옥에 갇힘 (3턴)", sound: .jail)
+            log("\(name(player)) 감옥에 갇힘 (3턴)", sound: .jail,
+                presentation: present(.tile, player: player,
+                                      label: "감옥"))
         case .box:
             drawCards(player: player, count: 1)
         case .blessing:
             drawCards(player: player, count: Self.maxCards - players[player].cards.count)
-            log("\(name(player)) 신의 축복으로 카드 보충", sound: .blessing)
+            log("\(name(player)) 신의 축복으로 카드 보충", sound: .blessing,
+                presentation: present(.tile, player: player,
+                                      label: "신의 축복"))
         case .curse:
             players[player].cards = []
-            log("\(name(player)) 신의 저주로 카드를 전부 잃음", sound: .curse)
+            log("\(name(player)) 신의 저주로 카드를 전부 잃음", sound: .curse,
+                presentation: present(.tile, player: player,
+                                      label: "신의 저주"))
         case .ability:
             players[player].abilityGauge = min(100, players[player].abilityGauge + 25)
-            log("\(name(player)) 어빌리티 게이지 +25%", sound: .ability)
+            log("\(name(player)) 어빌리티 게이지 +25%", sound: .ability,
+                presentation: present(.tile, player: player,
+                                      label: "어빌리티 게이지 +25%"))
         case .soulPool:
             // 채택 기본값: 지력(최대 4)개 주사위 중 하나라도 6이면 100%.
             let count = max(1, min(4, players[player].party.map(\.intellect).max() ?? 1))
@@ -1493,33 +1507,51 @@ struct GameEngine {
             if rolls.contains(6) {
                 players[player].abilityGauge = 100
                 log("\(name(player)) 소울풀 판정 성공 \(rolls), 게이지 100%",
-                    sound: .ability)
+                    sound: .ability,
+                    presentation: present(.tile, player: player,
+                                          label: "소울풀 성공"))
             } else {
-                log("\(name(player)) 소울풀 판정 실패 \(rolls)", sound: .tile)
+                log("\(name(player)) 소울풀 판정 실패 \(rolls)", sound: .tile,
+                    presentation: present(.tile, player: player,
+                                          label: "소울풀 실패"))
             }
         case .clover:
             players[player].nextRollBias = 1
-            log("\(name(player)) 다음 주사위는 높은 눈", sound: .blessing)
+            log("\(name(player)) 다음 주사위는 높은 눈", sound: .blessing,
+                presentation: present(.tile, player: player,
+                                      label: "4리프"))
         case .misfortune:
             players[player].nextRollBias = -1
-            log("\(name(player)) 다음 주사위는 낮은 눈", sound: .curse)
+            log("\(name(player)) 다음 주사위는 낮은 눈", sound: .curse,
+                presentation: present(.tile, player: player,
+                                      label: "불운"))
         case .cup:
             mapAttribute = .cup
-            log("맵 속성이 CUP으로 바뀜", sound: .tile)
+            log("맵 속성이 CUP으로 바뀜", sound: .tile,
+                presentation: present(.tile, player: player,
+                                      label: "맵 속성 CUP"))
         case .sword:
             mapAttribute = .sword
-            log("맵 속성이 SWORD로 바뀜", sound: .tile)
+            log("맵 속성이 SWORD로 바뀜", sound: .tile,
+                presentation: present(.tile, player: player,
+                                      label: "맵 속성 SWORD"))
         case .wand:
             mapAttribute = .wand
-            log("맵 속성이 WAND로 바뀜", sound: .tile)
+            log("맵 속성이 WAND로 바뀜", sound: .tile,
+                presentation: present(.tile, player: player,
+                                      label: "맵 속성 WAND"))
         case .disk:
             mapAttribute = .disk
-            log("맵 속성이 DISK로 바뀜", sound: .tile)
+            log("맵 속성이 DISK로 바뀜", sound: .tile,
+                presentation: present(.tile, player: player,
+                                      label: "맵 속성 DISK"))
         case .doa:
             let a = rng.die(sides: 6)
             let b = rng.die(sides: 6)
             let diff = a - b
-            log("\(name(player)) DOA 판정 (\(a), \(b))", sound: .tile)
+            log("\(name(player)) DOA 판정 (\(a), \(b))", sound: .tile,
+                presentation: present(.tile, player: player,
+                                      label: "DOA 판정"))
             if diff >= 3 {
                 returnToStart(player: player,
                               continuation: [.afterLandMerge(player: player)])
@@ -1534,7 +1566,9 @@ struct GameEngine {
                 return
             }
         case .arena:
-            log("\(name(player)) 아레나 타일", sound: .battle)
+            log("\(name(player)) 아레나 타일", sound: .battle,
+                presentation: present(.tile, player: player,
+                                      label: "아레나"))
         default:
             break
         }

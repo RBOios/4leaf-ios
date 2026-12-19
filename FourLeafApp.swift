@@ -381,9 +381,9 @@ struct SpriteFrame {
     let image: UIImage
 }
 
-// OBS 꼬리 애니메이션 테이블의 한 슬롯. 프레임 레코드(type 0)만
-// 추려 시작 틱/길이/프레임 번호로 들고 있는다. 이벤트 레코드
-// (효과 스폰, 소리 등)는 아직 재생하지 않는다.
+// OBS 꼬리 애니메이션 테이블의 한 슬롯. 프레임 레코드(type 0)와
+// 효과 OBS 스폰 레코드(type 2)를 추려 들고 있는다. 소리 등
+// 나머지 이벤트는 아직 재생하지 않는다.
 // 구조 근거는 SPRITE_DATA.md 참고.
 struct SpriteAnimation {
     struct FrameStep {
@@ -391,8 +391,23 @@ struct SpriteAnimation {
         let duration: Int
         let frame: Int
     }
+    // 종류 2: 효과 OBS 스폰 추정. 매개변수=효과 OBS ID,
+    // 다음 필드=변이(효과 쪽 슬롯 추정), dx/dy=오프셋 추정.
+    // 공격 슬롯 12에서는 114개 중 101개에 붙어 있고 시작 틱은
+    // 대부분 12틱(총 27틱의 약 44%)이다. 전투에서는 ROLL 뒤
+    // 캐릭터 앞에 빛이 나고 공격 연출을 취한다는 사용자 설명에
+    // 맞춰 이 효과를 공격 직전 빛으로 먼저 보여준다.
+    struct EffectStep {
+        let start: Int
+        let duration: Int
+        let effectID: Int
+        let variant: Int
+        let dx: Int
+        let dy: Int
+    }
     let totalTicks: Int
     let steps: [FrameStep]
+    var effects: [EffectStep] = []
 
     var isUsable: Bool { totalTicks > 0 && !steps.isEmpty }
 
@@ -509,11 +524,13 @@ enum SpriteDecoder {
             guard totalTicks > 0, totalTicks <= 100000
             else { return nil }
             var steps: [SpriteAnimation.FrameStep] = []
+            var effects: [SpriteAnimation.EffectStep] = []
             for i in 0..<recordCount {
                 let r = pos + i * 18
                 let startTick = data.i16(at: r)
                 let duration = data.i16(at: r + 2)
                 let kind = data.i16(at: r + 4)
+                let parameter = data.i16(at: r + 6)
                 let frame = data.i16(at: r + 8)
                 guard kind >= 0, kind <= 9, startTick >= 0
                 else { return nil }
@@ -524,11 +541,18 @@ enum SpriteDecoder {
                     steps.append(.init(start: startTick,
                                        duration: duration,
                                        frame: frame))
+                } else if kind == 2 {
+                    effects.append(.init(
+                        start: startTick, duration: duration,
+                        effectID: parameter, variant: frame,
+                        dx: data.i16(at: r + 10),
+                        dy: data.i16(at: r + 12)))
                 }
             }
             pos += recordCount * 18
             result.append(SpriteAnimation(totalTicks: totalTicks,
-                                          steps: steps))
+                                          steps: steps,
+                                          effects: effects))
         }
         // 프레임 레코드가 하나도 없으면 테이블이 아니다.
         guard result.contains(where: { $0.isUsable }) else { return nil }
@@ -789,6 +813,26 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
         if let cached = frameCountCache[objectID] { return cached }
         _ = chessmanAnimations(chessman)
         return frameCountCache[objectID] ?? 0
+    }
+
+    // 효과 OBS(공격 빛 등) 애니메이션 슬롯과 프레임 수.
+    // 효과 OBS도 OBS/OBS2/OBS3 중 하나에 있어 같은 경로로 읽는다.
+    func effectAnimations(effectID: Int) -> [SpriteAnimation] {
+        if let cached = animationCache[effectID] { return cached }
+        var result: [SpriteAnimation] = []
+        if let data = objectData(objectID: effectID) {
+            result = SpriteDecoder.animations(in: data)
+            frameCountCache[effectID]
+                = SpriteDecoder.frameCount(in: data)
+        }
+        animationCache[effectID] = result
+        return result
+    }
+
+    func effectFrameCount(effectID: Int) -> Int {
+        if let cached = frameCountCache[effectID] { return cached }
+        _ = effectAnimations(effectID: effectID)
+        return frameCountCache[effectID] ?? 0
     }
 
     private func objectEntry(objectID: Int) -> String? {
@@ -1421,10 +1465,12 @@ struct DiceOverlayState {
 }
 
 // BATTLE 화면 상태. 엔진 판정과 무관한 표시 전용이다.
-// 순서: 화면 전환 -> ROLL -> 내 캐릭터 공격 연출 -> 내 주사위
-// -> 상대(컴퓨터/몬스터) 공격 자세 -> 상대 주사위 -> 합계 확정
-// -> 결과 표시 -> 보드 복귀. 내 캐릭터가 없으면(컴퓨터끼리)
-// 공격 측부터 같은 순서로 재생한다.
+// 순서: 화면 전환 -> ROLL -> 내 캐릭터 앞에 빛 -> 공격 연출
+// -> 내 주사위 -> 상대(컴퓨터/몬스터) 앞에 빛 -> 공격 연출
+// -> 상대 주사위 -> 합계 확정 -> 결과 표시 -> 보드 복귀.
+// 내 캐릭터가 없으면(컴퓨터끼리) 공격 측부터 같은 순서다.
+// 빛은 공격 슬롯 12의 종류 2 효과 OBS를 캐릭터 앞에 먼저
+// 보여주는 것이다(SPRITE_DATA.md 근거).
 struct BattleScreenState {
     let attacker: Int
     let attackerUnitID: Int
@@ -1439,6 +1485,10 @@ struct BattleScreenState {
     var attackingSide: Int? = nil // 0 공격 측, 1 방어 측
     var attackStartedAt: Date? = nil
     var attackDuration: Double = 0.75
+    // 공격 직전 빛 단계. 양쪽 진영 모두 같은 순서로 재생한다.
+    var glowSide: Int? = nil
+    var glowStartedAt: Date? = nil
+    var glowDuration: Double = 0.45
     var rollingSide: Int? = nil
     var rollingStartedAt: Date? = nil
     // 합계 카운트업 표시값. 최종 합계와 따로 둬서 00에서
@@ -1590,7 +1640,30 @@ struct BoardView: View {
             }
             // 보드 화면에 들어오기 전에 도착한 원격 행동 처리.
             drainRoomMessages()
-            store.audio.playBoardBGM(mapID: info.id, category: info.category)
+            // 이어하기로 전투 중 상태에 바로 들어온 경우만
+            // 전투 BGM(04번), 아니면 보드 BGM이다.
+            if effectiveBattleScreen != nil {
+                store.audio.playBattleBGM()
+            } else {
+                store.audio.playBoardBGM(
+                    mapID: info.id, category: info.category)
+            }
+        }
+        // BATTLE 화면이 열리면 전투 BGM(04번), 닫히면 원래
+        // 보드 BGM으로 돌아간다. 화면은 도착 시점에만 열리므로
+        // 걸어가는 도중에는 바뀌지 않는다.
+        .onChange(of: effectiveBattleScreen == nil) { isClosed in
+            if isClosed {
+                if let winner = engine?.winner,
+                   winner != localPlayerID {
+                    store.audio.playLoseBGM()
+                } else {
+                    store.audio.playBoardBGM(
+                        mapID: info.id, category: info.category)
+                }
+            } else {
+                store.audio.playBattleBGM()
+            }
         }
         .onDisappear {
             playbackTask?.cancel()
@@ -3033,9 +3106,10 @@ struct BoardView: View {
     }
 
     // 전투 주사위 순서(사용자 설명 그대로):
-    // 내 캐릭터 공격 연출 -> 내 주사위 굴러감 -> 00 자리에 내
-    // 합계 카운트업 -> 상대 공격 연출 -> 상대 주사위 -> 상대
-    // 합계 카운트업. 내 캐릭터가 없으면 공격 측부터다.
+    // ROLL -> 내 캐릭터 앞에 빛 -> 공격 연출 -> 내 주사위
+    // 굴러감 -> 00 자리에 내 합계 카운트업 -> 상대(적/몬스터)
+    // 앞에 빛 -> 공격 연출 -> 상대 주사위 -> 상대 합계
+    // 카운트업. 내 캐릭터가 없으면 공격 측부터다.
     @MainActor
     private func playBattleDice(
         _ presentation: PresentationEvent
@@ -3056,12 +3130,23 @@ struct BoardView: View {
         battle.deathStartedAt = nil
         battle.resultText = nil
         battle.bannerText = nil
+        battle.glowSide = nil
+        battle.glowStartedAt = nil
         battle.rollPressed = true
         battleScreen = battle
 
         let firstSide = battleFirstSide(battle)
         for side in [firstSide, 1 - firstSide] {
             if skipRequested { return }
+            // 캐릭터 앞에 빛(공격 슬롯 12의 효과 OBS). 상대
+            // 적/몬스터 차례도 같은 순서다.
+            battleScreen?.glowSide = side
+            battleScreen?.glowStartedAt = Date()
+            battleScreen?.glowDuration = 0.45 * playbackSpeed
+            await wait(0.45)
+            if skipRequested { return }
+            battleScreen?.glowSide = nil
+            battleScreen?.glowStartedAt = nil
             // 공격 자세/연출 + 공격 효과음
             battleScreen?.attackingSide = side
             battleScreen?.attackStartedAt = Date()
@@ -3313,10 +3398,10 @@ struct BoardView: View {
         return false
     }
 
-    // 지금 보여줄 BATTLE 화면. 재생 중 상태가 없으면 엔진 전투
-    // 단계에서 파생한다(이어하기/스냅샷으로 전투 중 진입한 경우).
-    private var effectiveBattleScreen: BattleScreenState? {
-        if let battleScreen { return battleScreen }
+    // 엔진 전투 단계에서 BATTLE 화면 상태를 만든다. 호출 시점은
+    // 전투 연출 단계에 도착했을 때와, 연출 없이 전투 중 상태로
+    // 진입했을 때뿐이다.
+    private func makeBattleScreenFromPhase() -> BattleScreenState? {
         guard let engine,
               case .awaitingBattle(_, let context) = engine.phase
         else { return nil }
@@ -3334,9 +3419,24 @@ struct BoardView: View {
         return battle
     }
 
+    // 지금 보여줄 BATTLE 화면. 엔진은 주사위 숫자가 정해지는
+    // 순간 만나는 지점까지 이미 진행한 상태라, 연출 재생 중에
+    // 엔진 단계만 보고 화면을 파생하면 체스맨이 걸어가는
+    // 도중에 전투 화면이 먼저 나온다. 그래서 연출 중에는
+    // 전투 단계에 도착해 명시적으로 연 화면(battleScreen)만
+    // 보여주고, 파생은 이어하기/스냅샷으로 전투 중 진입한
+    // 경우처럼 연출이 없을 때만 한다.
+    private var effectiveBattleScreen: BattleScreenState? {
+        if let battleScreen { return battleScreen }
+        guard !isAnimating else { return nil }
+        return makeBattleScreenFromPhase()
+    }
+
+    // 전투 연출 단계에 도착했을 때 BATTLE 화면을 연다. 이동
+    // 연출이 만나는 칸까지 재생된 뒤에만 호출된다.
     private func ensureBattleScreen() {
         if battleScreen == nil {
-            battleScreen = effectiveBattleScreen
+            battleScreen = makeBattleScreenFromPhase()
         }
     }
 
@@ -3749,8 +3849,97 @@ struct BoardView: View {
                 .offset(y: battleDeathSink(battle, side: side,
                                            now: now))
             }
+            // 공격 직전 빛: 캐릭터 앞(상대 쪽)에 효과 OBS를
+            // 띄운다. 키퍼(말판 몬스터)도 같은 순서라 빛만
+            // 그려서 대체한다.
+            if battle.glowSide == side {
+                battleGlowView(battle, side: side, now: now)
+            }
         }
         .frame(width: 220, height: 170)
+    }
+
+    // 빛 진행도 0~1. 공격 연출이 시작되면 빛 단계는 끝난다.
+    private func battleGlowProgress(
+        _ battle: BattleScreenState, side: Int, now: Date
+    ) -> Double? {
+        guard battle.glowSide == side,
+              let started = battle.glowStartedAt
+        else { return nil }
+        return min(1, max(0, now.timeIntervalSince(started)
+                          / max(0.1, battle.glowDuration)))
+    }
+
+    @ViewBuilder
+    private func battleGlowView(_ battle: BattleScreenState,
+                                side: Int, now: Date) -> some View {
+        if let progress = battleGlowProgress(battle, side: side,
+                                             now: now) {
+            // 상대 쪽(왼쪽 진영은 오른쪽, 오른쪽 진영은 왼쪽)
+            // 앞자리에 빛을 둔다.
+            let frontX: CGFloat = side == 0 ? 165 : 55
+            let participant = battleParticipant(battle, side: side)
+            let effect = participant.flatMap {
+                battleGlowEffect(member: $0, progress: progress)
+            }
+            ZStack {
+                // 빛 번짐 바탕. 효과 OBS가 있어도 앞에 빛이
+                // 나는 느낌을 보강하고, 없으면 이것만으로 대체한다.
+                Circle()
+                    .fill(RadialGradient(
+                        colors: [.white.opacity(0.9),
+                                 .yellow.opacity(0.55),
+                                 .clear],
+                        center: .center, startRadius: 2,
+                        endRadius: 62))
+                    .frame(width: 124, height: 124)
+                    .scaleEffect(0.55 + 0.65 * progress)
+                    .opacity(sin(progress * .pi))
+                if let effect {
+                    Image(uiImage: effect.image)
+                        .resizable()
+                        .interpolation(.none)
+                        .scaledToFit()
+                        .frame(width: 150, height: 150)
+                        .scaleEffect(x: side == 0 ? -1 : 1, y: 1)
+                        .opacity(0.35 + 0.65 * sin(progress * .pi))
+                }
+            }
+            .position(x: frontX, y: 92)
+            .allowsHitTesting(false)
+        }
+    }
+
+    // 참가자 공격 슬롯 12의 종류 2 효과 OBS 프레임. 진행도에
+    // 비례해 효과 쪽 슬롯(변이, 없으면 0번)을 재생한다.
+    private func battleGlowEffect(
+        member: Chessman, progress: Double
+    ) -> SpriteFrame? {
+        let animations = store.chessmanAnimations(member)
+        guard animations.indices.contains(12),
+              let step = animations[12].effects.first
+        else { return nil }
+        let effectAnimations = store.effectAnimations(
+            effectID: step.effectID)
+        let slot = effectAnimations.indices.contains(step.variant)
+            && effectAnimations[step.variant].isUsable
+            ? step.variant : 0
+        if effectAnimations.indices.contains(slot),
+           effectAnimations[slot].isUsable {
+            let total = effectAnimations[slot].totalTicks
+            let tick = Int(progress * Double(max(1, total - 1)))
+            if let frame = effectAnimations[slot].frameIndex(
+                atTick: tick, loop: false) {
+                return store.objectFrame(objectID: step.effectID,
+                                         frameIndex: frame)
+            }
+        }
+        let count = store.effectFrameCount(effectID: step.effectID)
+        guard count > 0 else { return nil }
+        let frame = min(count - 1,
+                        Int(progress * Double(count)))
+        return store.objectFrame(objectID: step.effectID,
+                                 frameIndex: frame)
     }
 
     private func battleDeathProgress(
@@ -3805,8 +3994,13 @@ struct BoardView: View {
                 + width / 2
             let centerY = foot.y + CGFloat(frame.anchorY) * scaleY
                 + height / 2
-            // 오른쪽 진영은 왼쪽을 보게 거울상.
-            let flip = side == 1
+            // 원본 옆 대기 슬롯 1과 공격 슬롯 12는 왼쪽을 보는
+            // 방향이다(샘플 렌더링 대조, 공격 프레임은 앵커가
+            // 오른쪽에 있어 동작이 왼쪽으로 뻗는다). 그래서
+            // 왼쪽 진영만 거울상으로 뒤집어 오른쪽을 보게 하고,
+            // 오른쪽 진영은 원본 그대로 왼쪽을 본다. 양쪽이
+            // 서로 마주 본다(빌드 #26 피드백: 뒤돌아 보고 있었다).
+            let flip = side == 0
             Image(uiImage: frame.image)
                 .resizable()
                 .interpolation(.none)
@@ -3840,7 +4034,8 @@ struct BoardView: View {
             return (tick / 3) % count
         }
         // 공격 중이면 공격 슬롯 12를 연출 시간에 비례 재생,
-        // 평소에는 옆 대기 슬롯 1(오른쪽 진영은 거울상)이다.
+        // 평소에는 옆 대기 슬롯 1이다. 둘 다 원본은 왼쪽을
+        // 보므로 왼쪽 진영만 거울상으로 뒤집는다(위 flip).
         if isParticipant, battle.attackingSide == side,
            animations.indices.contains(12),
            animations[12].isUsable,

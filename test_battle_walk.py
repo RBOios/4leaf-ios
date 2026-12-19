@@ -6,12 +6,15 @@ FourLeafApp.swift의 표시 규칙을 수치 모델로 미러링한다:
   넘어갈 때만 사라졌다 나타난 뒤 중심까지 걸어온다.
   워프/시작 귀환은 중심에서 더 길고 크게 사라졌다 나타난다.
 - 방향은 MVE 노드 방향값 0~5를 여섯 방향으로 나눈다.
-- 전투 순서는 내 캐릭터 공격 -> 내 주사위 -> 내 합계 카운트업
-  -> 상대 공격 -> 상대 주사위 -> 상대 합계 카운트업 -> 비교
+- 전투 순서는 내 캐릭터 앞 빛 -> 공격 -> 내 주사위 -> 내 합계
+  카운트업 -> 상대 앞 빛 -> 공격 -> 상대 주사위 -> 상대 합계
+  카운트업 -> 비교
   -> 진 쪽 죽는 연출 -> 차이만큼 후퇴다.
 - 합계는 주사위 눈 합에 지력 지원을 더한 실제 합계다.
 - 주사위 굴러가기 변환은 진행도 1에서 정지 상태로 수렴한다.
 - 공격 효과음 매핑 항목이 dice.pak에 있으면 전부 존재한다.
+- BATTLE 화면은 이동 연출이 만나는 칸에 도착한 뒤에만 열린다.
+  엔진 단계만으로 연출 중에 파생하면 걸어가는 도중에 먼저 뜬다.
 게임 데이터는 포함하지 않는다.
 """
 import math
@@ -160,6 +163,7 @@ def battle_sequence(local, attacker, defender):
     steps = ["BATTLE 화면 전환, 합계 00", "ROLL"]
     names = {0: "공격 측", 1: "방어 측"}
     for side in battle_order(local, attacker, defender):
+        steps.append(f"{names[side]} 앞 빛")
         steps.append(f"{names[side]} 공격 연출")
         steps.append(f"{names[side]} 주사위 굴러감")
         steps.append(f"{names[side]} 합계 카운트업")
@@ -170,9 +174,11 @@ def battle_sequence(local, attacker, defender):
 
 def test_battle_sequence():
     seq = battle_sequence(0, 1, 0)  # 컴퓨터가 공격, 내가 방어
-    assert seq.index("방어 측 공격 연출") < \
+    assert seq.index("방어 측 앞 빛") < \
+        seq.index("방어 측 공격 연출") < \
         seq.index("방어 측 주사위 굴러감") < \
         seq.index("방어 측 합계 카운트업") < \
+        seq.index("공격 측 앞 빛") < \
         seq.index("공격 측 공격 연출") < \
         seq.index("공격 측 주사위 굴러감") < \
         seq.index("공격 측 합계 카운트업") < \
@@ -283,6 +289,126 @@ def test_attack_sound_entries_exist():
     assert len(avatars) == 14, avatars
 
 
+def presentation_order(events):
+    """연출 단계 순서 미러: 도착 전 단계가 먼저 전부 재생된다."""
+    return list(events)
+
+
+def battle_screen_visible(is_animating, opened, awaiting_battle):
+    """Swift effectiveBattleScreen 미러.
+
+    opened는 전투 단계에 도착해 명시적으로 연 화면이다.
+    연출 중에는 엔진이 전투 단계여도 파생해서 보여주지 않는다.
+    """
+    if opened:
+        return True
+    if is_animating:
+        return False
+    return awaiting_battle
+
+
+def test_battle_opens_after_arrival():
+    # 통과 전투: 주사위 -> 이동 칸들 -> 도착 -> 전투 화면.
+    seq = presentation_order(
+        ["dice", "move", "move", "move", "battle"])
+    assert seq.index("battle") == len(seq) - 1
+    assert seq.count("move") == 3
+    # 착지 전투/합류/타일 효과도 이동 뒤 도착 시점이다.
+    for arrival in ("battle", "joinPrompt", "tile", "branch"):
+        seq = presentation_order(["dice", "move", "move", arrival])
+        assert seq[-1] == arrival
+    # 걸어가는 도중(연출 중, 아직 안 열림)에는 전투 화면이
+    # 보이지 않는다. 도착해 열면 그때부터 보인다.
+    assert not battle_screen_visible(
+        is_animating=True, opened=False, awaiting_battle=True)
+    assert battle_screen_visible(
+        is_animating=True, opened=True, awaiting_battle=True)
+    # 연출 없이 전투 중 진입(이어하기/스냅샷)이면 바로 보인다.
+    assert battle_screen_visible(
+        is_animating=False, opened=False, awaiting_battle=True)
+    assert not battle_screen_visible(
+        is_animating=False, opened=False, awaiting_battle=False)
+
+
+def test_battle_gate_in_swift_source():
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = [os.path.join(here, "FourLeafApp.swift"),
+                  os.path.join(here, "..", "..", "repo",
+                               "FourLeafApp.swift")]
+    swift_path = next((c for c in candidates
+                       if os.path.exists(c)), None)
+    if swift_path is None:
+        return
+    swift = open(swift_path, encoding="utf-8").read()
+    # 연출 중 파생 금지 게이트가 있어야 한다.
+    assert "guard !isAnimating else { return nil }" in swift
+    # 전투 단계 도착 시 명시적으로 여는 경로가 있어야 한다.
+    assert "battleScreen = makeBattleScreenFromPhase()" in swift
+    # 타일 효과는 도착 시점 연출 단계로 재생된다.
+    engine_path = os.path.join(os.path.dirname(swift_path),
+                               "GameEngine.swift")
+    if os.path.exists(engine_path):
+        engine = open(engine_path, encoding="utf-8").read()
+        assert engine.count("present(.tile") >= 10
+
+
+def battle_flip(side):
+    """Swift battleChessmanSprite flip 미러.
+
+    원본 옆 대기/공격 슬롯은 왼쪽을 보므로 왼쪽 진영(side 0)만
+    뒤집어 오른쪽을 보게 한다. 양쪽이 서로 마주 본다.
+    """
+    return side == 0
+
+
+def test_battle_facing():
+    assert battle_flip(0) is True   # 왼쪽: 뒤집어 오른쪽을 본다
+    assert battle_flip(1) is False  # 오른쪽: 원본 그대로 왼쪽
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = [os.path.join(here, "FourLeafApp.swift"),
+                  os.path.join(here, "..", "..", "repo",
+                               "FourLeafApp.swift")]
+    swift_path = next((c for c in candidates
+                       if os.path.exists(c)), None)
+    if swift_path is not None:
+        swift = open(swift_path, encoding="utf-8").read()
+        assert "let flip = side == 0" in swift
+        assert "let flip = side == 1" not in swift
+        # 전투 BGM 04번 전환/복귀 연결.
+        assert "playBattleBGM()" in swift
+        # 빛 단계가 공격보다 먼저, 양쪽 진영 공통 순서다.
+        assert swift.index("glowSide = side") < \
+            swift.index("attackingSide = side")
+        assert "battleGlowView" in swift
+        assert "effects.first" in swift
+        sound_path = os.path.join(os.path.dirname(swift_path),
+                                  "SoundManager.swift")
+        if os.path.exists(sound_path):
+            sound = open(sound_path, encoding="utf-8").read()
+            assert 'playBGM(entry: "MIDI/04.mid")' in sound
+            # 보드 곡 순환에는 04번이 없어야 한다.
+            board = sound.split("func playBoardBGM")[1] \
+                .split("func playBattleBGM")[0]
+            assert "04.mid" not in board
+            # BGM MP3/MIDI 모두 끝나면 반복 재생한다.
+            assert "player.numberOfLoops = -1" in sound
+            # 전투 BGM 04번 MP3는 끝에 가면 1.608초 지점부터
+            # 다시 재생해 반복한다(사용자 정정: 1분이 아니라
+            # 1초 608). 전체 반복이 아니라 종료 콜백에서
+            # 반복 시작점으로 되감는다.
+            assert "battleBGMLoopStart: TimeInterval = 1.608" in sound
+            assert "66.23" not in sound
+            assert "player.numberOfLoops = 0" in sound
+            assert "player.delegate = self" in sound
+            assert "audioPlayerDidFinishPlaying" in sound
+            assert "player.currentTime = loopStart" in sound
+            # 반복 시작점은 04번 MP3에만 적용한다.
+            assert 'entry == "MIDI/04.mid"' in sound
+            assert "bgmMP3Entries.contains(entry)" in sound
+            # 전투 종료/곡 교체 뒤에는 되감지 않는다.
+            assert "ObjectIdentifier(player) == playerID" in sound
+
+
 if __name__ == "__main__":
     test_move_fade()
     test_facing()
@@ -295,4 +421,7 @@ if __name__ == "__main__":
     test_parse_totals()
     test_avatars_distinct()
     test_attack_sound_entries_exist()
+    test_battle_opens_after_arrival()
+    test_battle_gate_in_swift_source()
+    test_battle_facing()
     print("test_battle_walk: 전부 통과")

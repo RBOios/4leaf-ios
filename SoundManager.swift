@@ -33,6 +33,11 @@ final class SoundManager: NSObject, ObservableObject {
     private var effectDataCache: [String: Data] = [:]
     private var bgmPlayer: AVAudioPlayer?
     private var bgmDataCache: [String: Data] = [:]
+    // 캐시된 BGM 중 MP3 렌더링본인 항목. 전투곡 반복 시작점은
+    // 04번 MP3 기준이라 MIDI 신스 폴백에는 적용하지 않는다.
+    private var bgmMP3Entries: Set<String> = []
+    // 반복 시작점(초). nil이면 곡 전체를 반복한다.
+    private var bgmLoopStart: TimeInterval?
     private var currentBGM: String?
     private var bgmRenderToken = 0
     private var sessionConfigured = false
@@ -48,6 +53,7 @@ final class SoundManager: NSObject, ObservableObject {
         self.archive = archive
         effectDataCache = [:]
         bgmDataCache = [:]
+        bgmMP3Entries = []
         stopBGM()
         currentBGM = nil
     }
@@ -168,9 +174,24 @@ final class SoundManager: NSObject, ObservableObject {
     }
 
     func playBoardBGM(mapID: Int, category: Int) {
-        let tracks = ["MIDI/01.mid", "MIDI/02.mid", "MIDI/04.mid",
+        // 04번은 전투 전용이라 보드 곡 순환에서 뺀다.
+        let tracks = ["MIDI/01.mid", "MIDI/02.mid",
                       "MIDI/05.mid", "MIDI/00.mid", "MIDI/03.mid"]
         playBGM(entry: tracks[abs(mapID + category) % tracks.count])
+    }
+
+    // 전투 중 BGM은 04번이다(사용자 확인). 같은 번호 MP3가
+    // pak에 있으면 그쪽이 재생되고, 없으면 MIDI 신스로 간다.
+    // 04번 MP3는 처음부터 재생하다 끝에 가면 1.608초 지점부터
+    // 다시 재생해 그 구간을 반복한다(사용자 확인). 원본 파일
+    // 대조: 04.mp3는 78.402초이고 1.608초에 큰 온셋이 시작되며
+    // 이후 25.6초 프레이즈가 반복되는 구조라 반복 시작점으로
+    // 맞는다. 전투가 끝나면 맵 노래로 돌아가고, 다시 진입하면
+    // 04번을 처음부터 틀어 같은 방식으로 반복한다.
+    private static let battleBGMLoopStart: TimeInterval = 1.608
+
+    func playBattleBGM() {
+        playBGM(entry: "MIDI/04.mid")
     }
 
     func playLoseBGM() {
@@ -190,6 +211,7 @@ final class SoundManager: NSObject, ObservableObject {
         let mp3Entry = entry.replacingOccurrences(of: ".mid", with: ".mp3")
         if let mp3 = try? archive.entryData(mp3Entry) {
             bgmDataCache[entry] = mp3
+            bgmMP3Entries.insert(entry)
             startBGM(data: mp3, entry: entry)
             return
         }
@@ -203,6 +225,7 @@ final class SoundManager: NSObject, ObservableObject {
             guard let self, self.bgmRenderToken == token,
                   self.currentBGM == entry, let wav else { return }
             self.bgmDataCache[entry] = wav
+            self.bgmMP3Entries.remove(entry)
             if self.bgmEnabled {
                 self.startBGM(data: wav, entry: entry)
             }
@@ -213,8 +236,24 @@ final class SoundManager: NSObject, ObservableObject {
 
     private func startBGM(data: Data, entry: String) {
         guard let player = try? AVAudioPlayer(data: data) else { return }
+        bgmPlayer?.delegate = nil
         bgmPlayer?.stop()
-        player.numberOfLoops = -1
+        // BGM은 MP3/MIDI 신스 모두 끝나면 반복 재생한다.
+        // 전투 BGM 04번 MP3만 전체 반복이 아니라 끝에 가면
+        // 1.608초 지점으로 돌아가 그 구간을 반복한다. 그래서
+        // numberOfLoops를 0으로 두고 재생 종료 콜백에서
+        // 반복 시작점으로 되감아 다시 재생한다. 다른 곡은
+        // 기존대로 곡 전체를 반복한다.
+        if entry == "MIDI/04.mid", bgmMP3Entries.contains(entry),
+           player.duration > Self.battleBGMLoopStart {
+            bgmLoopStart = Self.battleBGMLoopStart
+            player.numberOfLoops = 0
+            player.delegate = self
+        } else {
+            bgmLoopStart = nil
+            player.numberOfLoops = -1
+            player.delegate = nil
+        }
         player.volume = 0.5
         player.prepareToPlay()
         player.play()
@@ -222,11 +261,40 @@ final class SoundManager: NSObject, ObservableObject {
         playingBGMEntry = entry
     }
 
+    // 반복 시작점이 있는 곡(전투 BGM 04번 MP3)이 끝까지
+    // 재생되면 시작점으로 되감아 다시 재생한다. 그 사이 전투가
+    // 끝나 맵 노래로 바뀌었거나 BGM을 껐으면 아무것도 하지
+    // 않는다(플레이어 동일성/항목/토글 확인).
+    private func restartBGMFromLoopStart(playerID: ObjectIdentifier) {
+        guard bgmEnabled, let player = bgmPlayer,
+              ObjectIdentifier(player) == playerID,
+              playingBGMEntry == "MIDI/04.mid",
+              let loopStart = bgmLoopStart,
+              player.duration > loopStart else { return }
+        player.currentTime = loopStart
+        player.prepareToPlay()
+        player.play()
+    }
+
     private func stopBGM() {
         bgmRenderToken += 1
+        bgmPlayer?.delegate = nil
         bgmPlayer?.stop()
         bgmPlayer = nil
         playingBGMEntry = nil
+        bgmLoopStart = nil
+    }
+}
+
+extension SoundManager: AVAudioPlayerDelegate {
+    nonisolated func audioPlayerDidFinishPlaying(
+        _ player: AVAudioPlayer, successfully flag: Bool
+    ) {
+        guard flag else { return }
+        let playerID = ObjectIdentifier(player)
+        Task { @MainActor [weak self] in
+            self?.restartBGMFromLoopStart(playerID: playerID)
+        }
     }
 }
 
