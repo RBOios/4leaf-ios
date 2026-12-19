@@ -1605,8 +1605,10 @@ struct BoardView: View {
     // ROLL 버튼 (roll.spr). 내 차례에 주사위를 굴릴 때만 눌린다.
     @ViewBuilder
     private func rollButtonOverlay(_ engine: GameEngine) -> some View {
-        var awaitingRoll = false
-        if case .awaitingRoll = engine.phase { awaitingRoll = true }
+        let awaitingRoll: Bool = {
+            if case .awaitingRoll = engine.phase { return true }
+            return false
+        }()
         let canRoll = !isAnimating && canDecide
             && engine.currentPlayer == localPlayerID && awaitingRoll
         VStack {
@@ -1700,13 +1702,14 @@ struct BoardView: View {
     private var selectorPanel: some View {
         if let engine {
             let player = engine.players[localPlayerID]
-            let frameIndex: Int
-            switch player.leader.attribute {
-            case .sword: frameIndex = 0
-            case .cup: frameIndex = 2
-            case .wand: frameIndex = 4
-            default: frameIndex = 6
-            }
+            let frameIndex: Int = {
+                switch player.leader.attribute {
+                case .sword: return 0
+                case .cup: return 2
+                case .wand: return 4
+                default: return 6
+                }
+            }()
             Button {
                 if !isAnimating { showingAbilities = true }
             } label: {
