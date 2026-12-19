@@ -696,6 +696,9 @@ struct PresentationEvent: Equatable, Codable {
     let to: NodeRef?
     var rolls: [Int] = []
     var secondaryRolls: [Int] = [] // 전투 주사위의 방어 측
+    // 전투 최종 합계(주사위 눈 + 지력 지원 등 보정). UI 표시 전용.
+    var primaryTotal: Int? = nil
+    var secondaryTotal: Int? = nil
     var sides: Int = 6
     var label: String? = nil
 }
@@ -1854,6 +1857,8 @@ struct GameEngine {
             presentation: present(.dice, player: attacker,
                                   rolls: context.attackRolls,
                                   secondaryRolls: context.defenseRolls,
+                                  primaryTotal: context.attackTotal,
+                                  secondaryTotal: context.defenseTotal,
                                   label: "전투 주사위"))
         context.stage = .response
         context.decisionPlayer = attacker
@@ -2418,6 +2423,8 @@ struct GameEngine {
     private func present(_ kind: PresentationKind, player: Int,
                          from: NodeRef? = nil, to: NodeRef? = nil,
                          rolls: [Int] = [], secondaryRolls: [Int] = [],
+                         primaryTotal: Int? = nil,
+                         secondaryTotal: Int? = nil,
                          sides: Int = 6, label: String? = nil)
         -> PresentationEvent {
         let unit = players[player].activeUnit
@@ -2425,6 +2432,8 @@ struct GameEngine {
             kind: kind, player: player, unitID: unit.id,
             from: from, to: to ?? unit.position,
             rolls: rolls, secondaryRolls: secondaryRolls,
+            primaryTotal: primaryTotal,
+            secondaryTotal: secondaryTotal,
             sides: sides, label: label)
     }
 }

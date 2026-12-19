@@ -64,8 +64,36 @@ final class SoundManager: NSObject, ObservableObject {
     // MARK: 효과음
 
     func play(_ cue: SoundCue) {
+        playEntry(Self.effectEntry(for: cue),
+                  volume: Self.effectVolume(for: cue))
+    }
+
+    // 전투 공격 효과음. 캐릭터 목소리는 없고 전부 효과음이다.
+    // 파일과 체스맨의 정확한 대응표가 없어 속성 기반 추정으로
+    // 붙인다. voice_mapping.csv의 길이/스펙트럼 중심/피치로
+    // 골랐다: 검=고역 짧은 금속성, 완드=중고역 긴 소리,
+    // 컵=저역 긴 소리, 디스크=저중역 타격, 무속성/키퍼=
+    // 저피치 괴성 계열. 체스맨 ID로 고정해 같은 체스맨은
+    // 항상 같은 소리가 난다. 근거와 미확정은 RULES.md 참고.
+    func playAttack(attribute: ChessmanAttribute?, seed: Int) {
+        let entries: [String]
+        switch attribute {
+        case .sword:
+            entries = ["SND/2144.snd", "SND/2121.snd", "SND/2141.snd"]
+        case .wand:
+            entries = ["SND/2135.snd", "SND2/2178.snd", "SND3/2195.snd"]
+        case .cup:
+            entries = ["SND/2148.snd", "SND/2137.snd", "SND/2159.snd"]
+        case .disk:
+            entries = ["SND/2131.snd", "SND/2163.snd", "SND/2124.snd"]
+        case .some(.none), nil:
+            entries = ["SND/2132.snd", "SND2/2181.snd", "SND3/2191.snd"]
+        }
+        playEntry(entries[abs(seed) % entries.count], volume: 0.85)
+    }
+
+    private func playEntry(_ entry: String, volume: Float) {
         guard soundEnabled, let archive else { return }
-        let entry = Self.effectEntry(for: cue)
         let data: Data
         if let cached = effectDataCache[entry] {
             data = cached
@@ -79,7 +107,7 @@ final class SoundManager: NSObject, ObservableObject {
         configureSession()
         effectPlayers.removeAll { !$0.isPlaying }
         guard let player = try? AVAudioPlayer(data: data) else { return }
-        player.volume = Self.effectVolume(for: cue)
+        player.volume = volume
         player.prepareToPlay()
         player.play()
         effectPlayers.append(player)

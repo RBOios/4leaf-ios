@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""걷기 이동과 BATTLE 화면 순서 검증.
+
+FourLeafApp.swift의 표시 규칙을 수치 모델로 미러링한다:
+- 일반 이동/후퇴는 점프 없이 등속으로 걷고, 한 칸 진행도에
+  걷기 한 주기를 맞춘다. 워프/시작 귀환만 점프한다.
+- 전투 순서는 내 캐릭터 공격 -> 내 주사위 -> 내 합계 카운트업
+  -> 상대 공격 -> 상대 주사위 -> 상대 합계 카운트업 -> 비교
+  -> 진 쪽 죽는 연출 -> 차이만큼 후퇴다.
+- 합계는 주사위 눈 합에 지력 지원을 더한 실제 합계다.
+- 주사위 굴러가기 변환은 진행도 1에서 정지 상태로 수렴한다.
+- 공격 효과음 매핑 항목이 dice.pak에 있으면 전부 존재한다.
+게임 데이터는 포함하지 않는다.
+"""
+import math
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+
+def move_style(kind):
+    """Swift playMove 미러: (시간, 점프높이, 등속 여부)."""
+    if kind == "warp":
+        return (0.5, 64, False)
+    if kind == "returnToStart":
+        return (0.65, 90, False)
+    if kind == "retreat":
+        return (0.4, 0, True)
+    return (0.45, 0, True)
+
+
+def test_walk_no_hop():
+    for kind in ("move", "retreat"):
+        duration, hop, linear = move_style(kind)
+        assert hop == 0 and linear and duration > 0
+    for kind in ("warp", "returnToStart"):
+        _, hop, linear = move_style(kind)
+        assert hop > 0 and not linear
+
+
+def walk_tick(progress, total_ticks):
+    """한 칸 진행도 -> 걷기 슬롯 틱. 칸마다 한 주기다."""
+    return int(progress * total_ticks)
+
+
+def test_walk_frame_sync():
+    total = 18  # 이동 슬롯 전형값(18틱 주기)
+    assert walk_tick(0, total) == 0
+    assert walk_tick(0.5, total) == 9
+    assert walk_tick(1, total) == 18  # 루프하면 다음 칸 0과 이어짐
+    # 등속이라 진행도와 거리가 비례한다(발 미끄러짐 없음).
+    for p in (0.25, 0.5, 0.75):
+        # 틱 단위 양자화 오차 안에서 진행도와 비례한다.
+        assert abs(p - walk_tick(p, total) / total) <= 1 / total
+
+
+def battle_order(local, attacker, defender):
+    """내 캐릭터 먼저, 없으면 공격 측 먼저. 0=공격 측, 1=방어 측."""
+    if local == attacker:
+        first = 0
+    elif defender is not None and local == defender:
+        first = 1
+    else:
+        first = 0
+    return [first, 1 - first]
+
+
+def test_battle_order():
+    assert battle_order(0, 0, 1) == [0, 1]   # 내가 공격
+    assert battle_order(0, 1, 0) == [1, 0]   # 내가 방어, 내 먼저
+    assert battle_order(0, 0, None) == [0, 1]  # 몬스터 상대
+    assert battle_order(0, 1, 2) == [0, 1]   # 컴퓨터끼리
+
+
+def battle_sequence(local, attacker, defender):
+    steps = ["BATTLE 화면 전환, 합계 00", "ROLL"]
+    names = {0: "공격 측", 1: "방어 측"}
+    for side in battle_order(local, attacker, defender):
+        steps.append(f"{names[side]} 공격 연출")
+        steps.append(f"{names[side]} 주사위 굴러감")
+        steps.append(f"{names[side]} 합계 카운트업")
+    steps += ["합계 비교", "진 쪽 죽는 연출", "차이만큼 후퇴",
+              "보드 복귀"]
+    return steps
+
+
+def test_battle_sequence():
+    seq = battle_sequence(0, 1, 0)  # 컴퓨터가 공격, 내가 방어
+    assert seq.index("방어 측 공격 연출") < \
+        seq.index("방어 측 주사위 굴러감") < \
+        seq.index("방어 측 합계 카운트업") < \
+        seq.index("공격 측 공격 연출") < \
+        seq.index("공격 측 주사위 굴러감") < \
+        seq.index("공격 측 합계 카운트업") < \
+        seq.index("합계 비교") < seq.index("진 쪽 죽는 연출") < \
+        seq.index("차이만큼 후퇴") < seq.index("보드 복귀")
+
+
+def count_up(start, total, steps=14):
+    return [start + (total - start) * i / steps
+            for i in range(1, steps + 1)]
+
+
+def test_count_up():
+    values = count_up(0, 17)
+    assert values[-1] == 17
+    assert all(a < b for a, b in zip(values, values[1:]))
+    assert round(values[0]) >= 1  # 00에서 바로 올라가기 시작
+
+
+def test_total_includes_intellect():
+    attack_rolls = [4, 5, 6]
+    intellect_support = 3
+    total = sum(attack_rolls) + intellect_support
+    assert total == 18 and total != sum(attack_rolls)
+    # 차이만큼 후퇴, 7 이상이면 시작 지점(기존 규칙).
+    assert abs(18 - 11) == 7
+
+
+def dice_roll_transform(progress, index):
+    """Swift diceRollTransform 미러."""
+    p = min(1, max(0, progress))
+    energy = 1 - p
+    phase = index * 1.7
+    rotation = math.sin(p * math.pi * 6 + phase) * 160 * energy
+    bounce = -abs(math.sin(p * math.pi * 5 + phase)) * 26 * energy
+    scale = 1 + math.sin(p * math.pi * 4 + phase) * 0.12 * energy
+    return rotation, bounce, scale
+
+
+def test_dice_roll_settles():
+    for index in range(6):
+        rotation, bounce, scale = dice_roll_transform(1, index)
+        assert abs(rotation) < 1e-9
+        assert abs(bounce) < 1e-9
+        assert abs(scale - 1) < 1e-9
+        # 중간에는 실제로 회전/튐이 있다.
+        mid = [dice_roll_transform(p, index)
+               for p in (0.1, 0.2, 0.3, 0.4, 0.5, 0.6)]
+        assert any(abs(r) > 5 for r, _, _ in mid)
+        assert any(b < -2 for _, b, _ in mid)
+
+
+def parse_totals(text):
+    for pattern in (r"\((\d+) vs (\d+)\)",
+                    r"합 (\d+) vs .* 합 (\d+)"):
+        m = re.search(pattern, text)
+        if m:
+            return int(m.group(1)), int(m.group(2))
+    return None
+
+
+def test_parse_totals():
+    assert parse_totals("체인지 사용: 최종값 교환 (9 vs 14)") == (9, 14)
+    assert parse_totals("전투 나 [4, 5] 합 12 vs 컴퓨터 [3] 합 8") \
+        == (12, 8)
+    assert parse_totals("전투 시작") is None
+
+
+def avatar_index(player, local, chosen, count=14):
+    if player == local:
+        return chosen
+    others = [i for i in range(count) if i != chosen]
+    order = player if player < local else player - 1
+    return others[order % len(others)]
+
+
+def test_avatars_distinct():
+    for chosen in range(14):
+        assigned = [avatar_index(p, 0, chosen) for p in range(8)]
+        assert assigned[0] == chosen
+        assert len(set(assigned)) == 8  # 8명 전부 다른 아바타
+
+
+def test_attack_sound_entries_exist():
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = [os.path.join(here, "SoundManager.swift"),
+                  os.path.join(here, "..", "..", "repo",
+                               "SoundManager.swift")]
+    swift_path = next((c for c in candidates if os.path.exists(c)),
+                      None)
+    if swift_path is None:
+        return
+    swift = open(swift_path, encoding="utf-8").read()
+    entries = re.findall(r'"(SND\d?/\d+\.snd)"', swift)
+    assert len(entries) >= 15
+    pak = os.path.join(here, "..", "dice.pak")
+    if not os.path.exists(pak):
+        pak = os.path.join(here, "..", "..", "dice.pak")
+    if not os.path.exists(pak):
+        return  # 게임 데이터 없는 환경에서는 매핑 존재만 확인
+    from pack_dice import read_4lpk
+    from pathlib import Path
+    items = read_4lpk(Path(pak))
+    for entry in entries:
+        assert entry in items, entry
+    # 아바타 자원 14종도 들어 있어야 한다.
+    avatars = [n for n in items if n.startswith("Registry/BAva")]
+    assert len(avatars) == 14, avatars
+
+
+if __name__ == "__main__":
+    test_walk_no_hop()
+    test_walk_frame_sync()
+    test_battle_order()
+    test_battle_sequence()
+    test_count_up()
+    test_total_includes_intellect()
+    test_dice_roll_settles()
+    test_parse_totals()
+    test_avatars_distinct()
+    test_attack_sound_entries_exist()
+    print("test_battle_walk: 전부 통과")

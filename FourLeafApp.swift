@@ -784,6 +784,31 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
         171: 134,
     ]
 
+    // 플레이어 아바타. 양옆 패널은 체스맨 초상이 아니라 자기
+    // 아바타다. 원본 Registry.pak의 전신 일러스트 BAva 14종을
+    // 머리/상반신으로 잘라 쓴다. 원작 패널의 치비 아바타는
+    // 머리/몸/옷 파츠 합성이라 파츠 프레임 대응 해석이 따로
+    // 필요하다(UI_RESOURCES.md 구분). 구버전 pak에는 없어
+    // 체스맨 초상으로 폴백한다.
+    static let avatarEntries: [String] = [
+        "Registry/BAva00.gif", "Registry/BAva01.gif",
+        "Registry/BAva02.gif", "Registry/BAva03.gif",
+        "Registry/BAva04.gif", "Registry/BAva05.gif",
+        "Registry/BAva06.gif", "Registry/BAva80.gif",
+        "Registry/BAva81.gif", "Registry/BAva82.gif",
+        "Registry/BAva83.gif", "Registry/BAva84.gif",
+        "Registry/BAva85.gif", "Registry/BAva86.gif",
+    ]
+
+    func avatarImage(index: Int) -> UIImage? {
+        let entries = Self.avatarEntries
+        guard entries.indices.contains(index) else { return nil }
+        // 316x340 전신에서 머리/상반신 영역만 잘라 패널에 맞춘다.
+        return uiImage(entry: entries[index],
+                       crop: CGRect(x: 78, y: 0, width: 160,
+                                    height: 175))
+    }
+
     func chessmanPortrait(_ chessman: Chessman) -> UIImage? {
         guard let number = Self.portraitNumbers[chessman.id] else {
             return nil
@@ -917,6 +942,10 @@ enum DiceTheme {
 struct DieView: View {
     let value: Int
     var size: CGFloat = 48
+    // 굴러가는 연출용 회전/튐. 멈추면 전부 0이다.
+    var rollRotation: Double = 0
+    var rollOffsetY: CGFloat = 0
+    var rollScale: CGFloat = 1
 
     var body: some View {
         ZStack {
@@ -932,6 +961,9 @@ struct DieView: View {
             }
         }
         .frame(width: size, height: size)
+        .rotationEffect(.degrees(rollRotation))
+        .offset(y: rollOffsetY)
+        .scaleEffect(rollScale)
     }
 
     private var pipOffsets: [CGPoint] {
@@ -1267,6 +1299,9 @@ struct MoveSegment {
     let start: Date
     let duration: Double
     let hopHeight: CGFloat
+    // 걷기 이동은 등속(선형)으로 움직여 걷기 프레임 주기와
+    // 발이 미끄러지지 않게 맞춘다. 워프/귀환만 가속 곡선이다.
+    var linear: Bool = false
     let fromOffset: CGSize
     let toOffset: CGSize
 
@@ -1293,6 +1328,56 @@ struct DiceOverlayState {
     var finalSecondary: [Int]
     var label: String
     var settled: Bool
+    var startedAt: Date = Date()
+}
+
+// BATTLE 화면 상태. 엔진 판정과 무관한 표시 전용이다.
+// 순서: 화면 전환 -> ROLL -> 내 캐릭터 공격 연출 -> 내 주사위
+// -> 상대(컴퓨터/몬스터) 공격 자세 -> 상대 주사위 -> 합계 확정
+// -> 결과 표시 -> 보드 복귀. 내 캐릭터가 없으면(컴퓨터끼리)
+// 공격 측부터 같은 순서로 재생한다.
+struct BattleScreenState {
+    let attacker: Int
+    let attackerUnitID: Int
+    let defenderPlayer: Int?
+    let defenderUnitID: Int?
+    let keeperName: String?
+    let keeperDefenseDice: Int
+    var attackDice: [Int] = []
+    var defenseDice: [Int] = []
+    var attackTotal: Int? = nil // nil이면 00으로 표시
+    var defenseTotal: Int? = nil
+    var attackingSide: Int? = nil // 0 공격 측, 1 방어 측
+    var attackStartedAt: Date? = nil
+    var attackDuration: Double = 0.75
+    var rollingSide: Int? = nil
+    var rollingStartedAt: Date? = nil
+    // 합계 카운트업 표시값. 최종 합계와 따로 둬서 00에서
+    // 최종값까지 숫자가 올라가는 연출을 만든다.
+    var attackCountUp: Double = 0
+    var defenseCountUp: Double = 0
+    var rollPressed: Bool = false
+    var deathSide: Int? = nil // 진 쪽 죽는 연출
+    var deathStartedAt: Date? = nil
+    var resultText: String? = nil
+    var bannerText: String? = nil
+
+    init(context: BattleContext) {
+        attacker = context.attacker
+        attackerUnitID = context.attackerUnitID
+        defenderPlayer = context.defenderPlayer
+        defenderUnitID = context.defenderUnitID
+        keeperName = context.keeperName
+        keeperDefenseDice = context.keeperDefenseDice
+        if context.stage == .response {
+            attackDice = context.attackRolls
+            defenseDice = context.defenseRolls
+            attackTotal = context.attackTotal
+            defenseTotal = context.defenseTotal
+            attackCountUp = Double(context.attackTotal)
+            defenseCountUp = Double(context.defenseTotal)
+        }
+    }
 }
 
 // MARK: - 보드 화면
@@ -1338,6 +1423,7 @@ struct BoardView: View {
     @State private var showingCards = false
     @State private var showingAbilities = false
     @State private var selectedUnit = 0
+    @AppStorage("avatarIndex") private var localAvatarIndex = 0
     @State private var lastRoster: [Chessman] = []
     @State private var lastBudget = PartyRules.defaultBudget
     @State private var lastPlayerCount = 2
@@ -1358,7 +1444,12 @@ struct BoardView: View {
     @State private var highlight: HighlightState?
     @State private var diceOverlay: DiceOverlayState?
     @State private var bannerText: String?
-    @State private var battleBanner = false
+    @State private var battleScreen: BattleScreenState?
+    @State private var selectedBattleCardID: Int?
+    // 전투가 끝나는 행동에서 캡처한 최종 합계/결과 문구.
+    // 결과 표시 단계에서 화면에 반영한다.
+    @State private var pendingBattleTotals: (Int, Int)?
+    @State private var pendingBattleResult: String?
     @State private var showYourTurn = false
     @State private var announcedTurnKey = ""
     @State private var isAnimating = false
@@ -1529,7 +1620,7 @@ struct BoardView: View {
             } else {
                 ProgressView().tint(.white)
             }
-            if wide, let engine {
+            if wide, let engine, effectiveBattleScreen == nil {
                 HStack(alignment: .top, spacing: 0) {
                     playerSidePanel(engine, side: 0,
                                     boardHeight: boardSize.height)
@@ -1542,7 +1633,7 @@ struct BoardView: View {
                 cardHandStrip(engine)
                 rollButtonOverlay(engine)
             }
-            if let bannerText {
+            if let bannerText, effectiveBattleScreen == nil {
                 VStack {
                     Text(bannerText)
                         .font(.title3.bold())
@@ -1556,18 +1647,11 @@ struct BoardView: View {
                 .padding(.top, wide ? 8 : 56)
                 .allowsHitTesting(false)
             }
-            if battleBanner {
-                VStack {
-                    DiceResourceImage(entry: "IMG/winBattle.spr",
-                                      frame: 0)
-                        .scaledToFit()
-                        .frame(width: min(340, boardSize.width * 0.55))
-                        .padding(.top, wide ? 12 : 64)
-                    Spacer()
-                }
-                .allowsHitTesting(false)
+            if let battle = effectiveBattleScreen, let engine {
+                battleScreenView(battle, engine: engine,
+                                 boardSize: boardSize)
             }
-            if showYourTurn {
+            if showYourTurn, effectiveBattleScreen == nil {
                 Text("Your Turn!")
                     .font(.system(size: 44, weight: .heavy,
                                   design: .rounded))
@@ -1576,7 +1660,8 @@ struct BoardView: View {
                     .shadow(color: .black, radius: 3)
                     .allowsHitTesting(false)
             }
-            if let winner = engine?.winner, !isAnimating {
+            if let winner = engine?.winner, !isAnimating,
+               effectiveBattleScreen == nil {
                 winOverlay(winner: winner)
                     .allowsHitTesting(false)
             }
@@ -1833,6 +1918,18 @@ struct BoardView: View {
         .frame(width: 96, height: boardHeight)
     }
 
+    // 내 아바타는 파티 선택에서 고른 것, 컴퓨터/상대는 서로
+    // 겹치지 않게 나머지 아바타를 순서대로 배정한다.
+    private func avatarIndex(for playerID: Int) -> Int {
+        let count = ArchiveStore.avatarEntries.count
+        let mine = min(max(0, localAvatarIndex), count - 1)
+        if playerID == localPlayerID { return mine }
+        let others = (0..<count).filter { $0 != mine }
+        let order = playerID < localPlayerID
+            ? playerID : playerID - 1
+        return others[order % others.count]
+    }
+
     @ViewBuilder
     private func playerCard(_ engine: GameEngine,
                             player: PlayerState,
@@ -1844,10 +1941,17 @@ struct BoardView: View {
             DiceResourceImage(entry: "IMG/avatarBack.bmp")
                 .scaledToFill()
                 .opacity(0.85)
-            // 리더 초상은 카드 오른쪽에 크게. chm 초상이 없으면
-            // OBS 스프라이트 윗부분을 잘라 폴백한다.
+            // 양옆 패널은 체스맨이 아니라 플레이어 아바타다.
+            // 아바타 자원이 없는 구버전 pak에서는 리더 초상,
+            // 그다음 OBS 스프라이트로 폴백한다.
             Group {
-                if let portrait = store.chessmanPortrait(player.leader) {
+                if let avatar = store.avatarImage(
+                    index: avatarIndex(for: player.id)) {
+                    Image(uiImage: avatar)
+                        .resizable()
+                        .interpolation(.none)
+                        .scaledToFill()
+                } else if let portrait = store.chessmanPortrait(player.leader) {
                     Image(uiImage: portrait)
                         .resizable()
                         .interpolation(.none)
@@ -2304,6 +2408,8 @@ struct BoardView: View {
 
     @ViewBuilder
     private func diceOverlayView(_ overlay: DiceOverlayState) -> some View {
+        // 이동 주사위만 여기서 그린다. 전투 주사위는 BATTLE
+        // 화면(battleScreenView)이 양쪽 순서대로 재생한다.
         if overlay.finalSecondary.isEmpty {
             // 이동 주사위는 사진처럼 오른쪽 아래 ROLL 위에 뜬다.
             VStack {
@@ -2311,10 +2417,22 @@ struct BoardView: View {
                 HStack {
                     Spacer()
                     VStack(spacing: 4) {
-                        HStack(spacing: 8) {
-                            ForEach(Array(overlay.displayed.enumerated()),
-                                    id: \.offset) { _, value in
-                                DieView(value: value, size: 54)
+                        TimelineView(.animation(
+                            minimumInterval: 1.0 / 30.0)) { timeline in
+                            HStack(spacing: 8) {
+                                ForEach(Array(overlay.displayed.enumerated()),
+                                        id: \.offset) { index, value in
+                                    let progress = overlay.settled ? 1
+                                        : min(1, timeline.date
+                                            .timeIntervalSince(
+                                                overlay.startedAt) / 0.55)
+                                    let t = Self.diceRollTransform(
+                                        progress: progress, index: index)
+                                    DieView(value: value, size: 54,
+                                            rollRotation: t.rotation,
+                                            rollOffsetY: t.offsetY,
+                                            rollScale: t.scale)
+                                }
                             }
                         }
                         Text(overlay.label)
@@ -2328,68 +2446,57 @@ struct BoardView: View {
             }
             .padding(.trailing, 118)
             .padding(.bottom, 96)
-        } else {
-            // 전투 주사위: 원작처럼 BATTLE 글자, 양쪽 합계(00에서
-            // 최종값으로), VS 받침, 각자 주사위 눈을 나열한다.
-            VStack(spacing: 4) {
-                ZStack {
-                    Text("BATTLE")
-                        .font(.system(size: 40, weight: .heavy,
-                                      design: .rounded))
-                        .foregroundStyle(.yellow)
-                        .shadow(color: .red, radius: 4)
-                    DiceResourceImage(entry: "IMG/winBattle.spr", frame: 0)
-                        .scaledToFit()
-                        .frame(width: 280)
-                }
-                HStack(spacing: 90) {
-                    battleTotal(overlay.settled
-                                ? overlay.final.reduce(0, +) : 0)
-                    battleTotal(overlay.settled
-                                ? overlay.finalSecondary.reduce(0, +) : 0)
-                }
-                ZStack {
-                    Text("VS")
-                        .font(.system(size: 34, weight: .heavy,
-                                      design: .rounded))
-                        .foregroundStyle(.red)
-                    DiceResourceImage(entry: "IMG/winBattle.spr", frame: 1)
-                        .scaledToFit()
-                        .frame(width: 380)
-                }
-                HStack(alignment: .top, spacing: 70) {
-                    diceGrid(overlay.displayed)
-                    diceGrid(overlay.displayedSecondary)
-                }
-                Text(overlay.label)
-                    .font(.caption.bold())
-                    .foregroundStyle(.white)
-                    .shadow(color: .black, radius: 3)
-            }
-            .padding(.bottom, layoutWide ? 0 : 170)
-            .scaleEffect(overlay.settled ? 1 : 1.04)
         }
     }
 
-    private func battleTotal(_ value: Int) -> some View {
-        Text(String(format: "%02d", value))
-            .font(.system(size: 58, weight: .heavy, design: .rounded))
+    // 합계 숫자 폰트 자원은 원본에서 찾지 못해 그려서 대체한다.
+    // 값은 주사위 눈 합에 지력 지원 등 보정을 더한 실제 합계다.
+    private func battleTotal(_ value: Int?) -> some View {
+        Text(String(format: "%02d", value ?? 0))
+            .font(.system(size: 64, weight: .heavy, design: .rounded))
             .foregroundStyle(.white)
             .shadow(color: .red, radius: 3)
-            .shadow(color: .red, radius: 6)
+            .shadow(color: .red, radius: 7)
+            .shadow(color: .black, radius: 2)
+    }
+
+    // 주사위 굴러가는 연출: 회전하며 튀다가 최종 눈으로 멈춘다.
+    // 진행도 0~1에서 회전/튐이 줄어들어 정지 상태로 수렴한다.
+    static func diceRollTransform(progress: Double, index: Int)
+        -> (rotation: Double, offsetY: CGFloat, scale: CGFloat) {
+        let p = min(1, max(0, progress))
+        let energy = 1 - p
+        let phase = Double(index) * 1.7
+        let rotation = sin(p * .pi * 6 + phase) * 160 * energy
+        let bounce = -abs(sin(p * .pi * 5 + phase)) * 26 * energy
+        let scale = 1 + sin(p * .pi * 4 + phase) * 0.12 * energy
+        return (rotation, CGFloat(bounce), CGFloat(scale))
     }
 
     @ViewBuilder
-    private func diceGrid(_ values: [Int]) -> some View {
+    private func diceGrid(_ values: [Int],
+                          rollingProgress: Double? = nil) -> some View {
+        // 주사위 눈 스프라이트는 원본에서 찾지 못해 그려서 쓴다.
+        let size: CGFloat = values.count <= 4 ? 48
+            : values.count <= 6 ? 42 : 34
         let columns = Array(
-            repeating: GridItem(.fixed(42), spacing: 6),
+            repeating: GridItem(.fixed(size), spacing: 6),
             count: max(1, min(3, values.count)))
         LazyVGrid(columns: columns, spacing: 6) {
-            ForEach(Array(values.enumerated()), id: \.offset) { _, value in
-                DieView(value: value, size: 42)
+            ForEach(Array(values.enumerated()), id: \.offset) { index, value in
+                if let rollingProgress {
+                    let t = Self.diceRollTransform(
+                        progress: rollingProgress, index: index)
+                    DieView(value: value, size: size,
+                            rollRotation: t.rotation,
+                            rollOffsetY: t.offsetY,
+                            rollScale: t.scale)
+                } else {
+                    DieView(value: value, size: size)
+                }
             }
         }
-        .frame(width: 140)
+        .frame(width: 160)
     }
 
     @ViewBuilder
@@ -2405,40 +2512,21 @@ struct BoardView: View {
         }
     }
 
+    // 하단 패널의 전투 표시는 정보 전용이다. 카드 선택과 ROLL은
+    // BATTLE 화면에서 한다.
     @ViewBuilder
     private func battlePanel(engine: GameEngine, player: Int,
                              context: BattleContext) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if context.stage == .response {
-                Text("공격 \(context.attackRolls) 합 \(context.attackTotal) vs 방어 \(context.defenseRolls) 합 \(context.defenseTotal)")
-                    .font(.subheadline.bold())
-                    .foregroundStyle(.white)
-            } else {
-                Text("전투 카드를 낼 수 있어 (발키리의창/자폭)")
-                    .font(.subheadline)
-                    .foregroundStyle(.white)
-            }
-            if player == localPlayerID, canDecide {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(Array(engine.battleCards(player: player)
-                            .enumerated()), id: \.offset) { _, card in
-                            Button(card.name) {
-                                apply(.battleCard(cardID: card.id))
-                            }
-                            .buttonStyle(.borderedProminent)
-                        }
-                        Button("카드 안 냄") { apply(.passBattle) }
-                            .buttonStyle(.bordered)
-                    }
-                }
-            } else {
-                Text(player == localPlayerID
-                     ? "연결을 기다리는 중이야"
-                     : "\(engine.players[player].displayName)가 전투 카드를 고르는 중")
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.85))
-            }
+        if context.stage == .response {
+            Text("전투 합계 \(context.attackTotal) vs \(context.defenseTotal)")
+                .font(.subheadline.bold())
+                .foregroundStyle(.white)
+        } else {
+            Text(player == localPlayerID
+                 ? "BATTLE 화면에서 카드를 고르고 ROLL을 눌러"
+                 : "\(engine.players[player].displayName) 전투 차례")
+                .font(.subheadline)
+                .foregroundStyle(.white)
         }
     }
 
@@ -2506,6 +2594,10 @@ struct BoardView: View {
         highlight = nil
         diceOverlay = nil
         bannerText = nil
+        battleScreen = nil
+        selectedBattleCardID = nil
+        pendingBattleTotals = nil
+        pendingBattleResult = nil
         visibleEventLimit = nil
         displayPositions = [:]
         let seed = UInt64.random(in: 1...UInt64.max)
@@ -2582,10 +2674,26 @@ struct BoardView: View {
         }
         let engine = probe
         let newEvents = Array(engine.events.dropFirst(before))
+        captureBattleOutcome(newEvents: newEvents,
+                             battleEnded: !isAwaitingBattle(probe))
         let steps = newEvents.filter { $0.presentation != nil }
         if steps.isEmpty {
             store.audio.play(cues: newEvents.compactMap(\.sound))
             syncDisplayPositions()
+            if battleScreen != nil,
+               !isAwaitingBattle(engine) {
+                // 연출 단계 없이 전투가 끝난 경우(키퍼 격파 등)도
+                // 죽는 연출/결과를 보여준 뒤 보드로 돌아간다.
+                skipRequested = false
+                isAnimating = true
+                playbackTask = Task { @MainActor in
+                    await showBattleResultThenClose()
+                    isAnimating = false
+                    finishPlaybackSideEffects()
+                    processPendingRoomMessages()
+                }
+                return true
+            }
             finishPlaybackSideEffects()
             processPendingRoomMessages()
             return true
@@ -2667,6 +2775,10 @@ struct BoardView: View {
                 highlight = nil
                 diceOverlay = nil
                 bannerText = nil
+                battleScreen = nil
+                selectedBattleCardID = nil
+                pendingBattleTotals = nil
+                pendingBattleResult = nil
                 visibleEventLimit = nil
                 engine = snapshotEngine
                 room.resetAppliedSeq(seq)
@@ -2729,8 +2841,24 @@ struct BoardView: View {
         for event in steps {
             if skipRequested || Task.isCancelled { break }
             guard let presentation = event.presentation else { continue }
+            // 전투가 끝난 뒤의 단계(후진/귀환/이동/승리 등)는
+            // 죽는 연출과 결과를 BATTLE 화면에서 먼저 보여주고
+            // 보드로 돌아가 재생한다.
+            if battleScreen != nil,
+               presentation.kind != .battle,
+               presentation.kind != .dice,
+               presentation.kind != .card,
+               let engine, !isAwaitingBattle(engine) {
+                await showBattleResultThenClose()
+                if skipRequested || Task.isCancelled { break }
+            }
             visibleEventLimit = event.id + 1
-            if let sound = event.sound { store.audio.play(sound) }
+            // 전투 주사위 소리는 양쪽 굴리기 시작에 맞춰 따로 낸다.
+            let isBattleDice = presentation.kind == .dice
+                && !presentation.secondaryRolls.isEmpty
+            if let sound = event.sound, !isBattleDice {
+                store.audio.play(sound)
+            }
             await playStep(presentation)
         }
         // 건너뛰기/취소/완료 모두 최종 엔진 상태로 맞춘다.
@@ -2738,6 +2866,7 @@ struct BoardView: View {
         highlight = nil
         diceOverlay = nil
         bannerText = nil
+        syncBattleScreenAfterPlayback()
         syncDisplayPositions()
         visibleEventLimit = nil
         isAnimating = false
@@ -2777,6 +2906,10 @@ struct BoardView: View {
     @MainActor
     private func playDice(_ presentation: PresentationEvent) async {
         bannerText = nil
+        if !presentation.secondaryRolls.isEmpty {
+            await playBattleDice(presentation)
+            return
+        }
         if let graph, let to = presentation.to {
             let node = graph.node(to)
             focusCamera(
@@ -2785,29 +2918,134 @@ struct BoardView: View {
         }
         diceOverlay = DiceOverlayState(
             displayed: presentation.rolls,
-            displayedSecondary: presentation.secondaryRolls,
+            displayedSecondary: [],
             final: presentation.rolls,
-            finalSecondary: presentation.secondaryRolls,
+            finalSecondary: [],
             label: presentation.label ?? "주사위",
-            settled: false)
-        // 눈이 바뀌다 멈추는 연출. 무작위 표시는 UI 전용이라
-        // 엔진 RNG와 행동 로그 재현성에 영향을 주지 않는다.
-        for _ in 0..<7 {
+            settled: false,
+            startedAt: Date())
+        // 눈이 바뀌며 굴러가다 최종 눈으로 멈춘다. 무작위 표시는
+        // UI 전용이라 엔진 RNG/행동 로그 재현성에 영향이 없다.
+        for _ in 0..<8 {
             if skipRequested { return }
             diceOverlay?.displayed = presentation.rolls.map { _ in
                 Int.random(in: 1...max(2, presentation.sides))
             }
-            diceOverlay?.displayedSecondary
-                = presentation.secondaryRolls.map { _ in
-                    Int.random(in: 1...6)
-                }
             await wait(0.07)
         }
         diceOverlay?.displayed = presentation.rolls
-        diceOverlay?.displayedSecondary = presentation.secondaryRolls
         diceOverlay?.settled = true
         await wait(0.38)
         diceOverlay = nil
+    }
+
+    // 전투 주사위 순서(사용자 설명 그대로):
+    // 내 캐릭터 공격 연출 -> 내 주사위 굴러감 -> 00 자리에 내
+    // 합계 카운트업 -> 상대 공격 연출 -> 상대 주사위 -> 상대
+    // 합계 카운트업. 내 캐릭터가 없으면 공격 측부터다.
+    @MainActor
+    private func playBattleDice(
+        _ presentation: PresentationEvent
+    ) async {
+        ensureBattleScreen()
+        guard var battle = battleScreen else { return }
+        // 동점 다시 굴리기면 합계를 00으로 되돌리고 같은 순서를
+        // 다시 재생한다(엔진이 자동으로 다시 굴린 상태다).
+        battle.attackDice = Array(
+            repeating: 1, count: presentation.rolls.count)
+        battle.defenseDice = Array(
+            repeating: 1, count: presentation.secondaryRolls.count)
+        battle.attackTotal = nil
+        battle.defenseTotal = nil
+        battle.attackCountUp = 0
+        battle.defenseCountUp = 0
+        battle.deathSide = nil
+        battle.deathStartedAt = nil
+        battle.resultText = nil
+        battle.bannerText = nil
+        battle.rollPressed = true
+        battleScreen = battle
+
+        let firstSide = battleFirstSide(battle)
+        for side in [firstSide, 1 - firstSide] {
+            if skipRequested { return }
+            // 공격 자세/연출 + 공격 효과음
+            battleScreen?.attackingSide = side
+            battleScreen?.attackStartedAt = Date()
+            battleScreen?.attackDuration = 0.75 * playbackSpeed
+            playBattleAttackSound(side: side)
+            await wait(0.75)
+            if skipRequested { return }
+            // 주사위 굴러가기(회전/튐 + 눈 바뀜)
+            battleScreen?.attackingSide = nil
+            battleScreen?.rollingSide = side
+            battleScreen?.rollingStartedAt = Date()
+            store.audio.play(.dice)
+            let finalRolls = side == 0
+                ? presentation.rolls : presentation.secondaryRolls
+            for _ in 0..<8 {
+                if skipRequested { return }
+                let rolling = finalRolls.map { _ in
+                    Int.random(in: 1...6)
+                }
+                if side == 0 {
+                    battleScreen?.attackDice = rolling
+                } else {
+                    battleScreen?.defenseDice = rolling
+                }
+                await wait(0.07)
+            }
+            if side == 0 {
+                battleScreen?.attackDice = finalRolls
+            } else {
+                battleScreen?.defenseDice = finalRolls
+            }
+            await wait(0.3)
+            battleScreen?.rollingSide = nil
+            battleScreen?.rollingStartedAt = nil
+            // 00 자리에 합계가 카운트업으로 올라간다. 값은 주사위
+            // 눈 합에 지력 지원 등 보정을 더한 실제 합계다.
+            let total = side == 0
+                ? (presentation.primaryTotal
+                   ?? finalRolls.reduce(0, +))
+                : (presentation.secondaryTotal
+                   ?? finalRolls.reduce(0, +))
+            if side == 0 {
+                battleScreen?.attackTotal = total
+            } else {
+                battleScreen?.defenseTotal = total
+            }
+            await countUpBattleTotal(side: side, to: total)
+            await wait(0.25)
+        }
+        battleScreen?.rollPressed = false
+    }
+
+    // 합계 숫자 카운트업. 숫자 폰트 자원은 원본에서 찾지 못해
+    // 큰 글자로 그리고, 00에서 최종값까지 올라가는 연출만
+    // 재현한다(UI_RESOURCES.md 구분).
+    @MainActor
+    private func countUpBattleTotal(side: Int, to total: Int) async {
+        let start = side == 0
+            ? (battleScreen?.attackCountUp ?? 0)
+            : (battleScreen?.defenseCountUp ?? 0)
+        let steps = 14
+        for step in 1...steps {
+            if skipRequested { break }
+            let value = start
+                + (Double(total) - start) * Double(step) / Double(steps)
+            if side == 0 {
+                battleScreen?.attackCountUp = value
+            } else {
+                battleScreen?.defenseCountUp = value
+            }
+            await wait(0.035)
+        }
+        if side == 0 {
+            battleScreen?.attackCountUp = Double(total)
+        } else {
+            battleScreen?.defenseCountUp = Double(total)
+        }
     }
 
     // 화면 이동 벡터 -> 방향. 아래로 가면 앞, 위로 가면 뒤,
@@ -2836,23 +3074,27 @@ struct BoardView: View {
         displayPositions[key] = from
         let duration: Double
         let hop: CGFloat
+        let linear: Bool
         switch presentation.kind {
         case .warp:
-            duration = 0.5; hop = 64
+            duration = 0.5; hop = 64; linear = false
             bannerText = presentation.label
         case .returnToStart:
-            duration = 0.65; hop = 90
+            duration = 0.65; hop = 90; linear = false
             bannerText = presentation.label
         case .retreat:
-            duration = 0.22; hop = 30
+            // 후퇴도 발이 땅에 닿은 채 걸어서 물러난다.
+            duration = 0.4; hop = 0; linear = true
         default:
-            duration = 0.27; hop = 38
+            // 일반 이동은 점프 없이 걸어서 간다. 한 칸에 걷기
+            // 한 주기를 맞춰 발이 미끄러지지 않게 한다.
+            duration = 0.45; hop = 0; linear = true
         }
         let targetOffset = followTarget(for: toCenter) ?? offset
         activeSegment = MoveSegment(
             key: key, from: fromCenter, to: toCenter,
             start: Date(), duration: duration * playbackSpeed,
-            hopHeight: hop,
+            hopHeight: hop, linear: linear,
             fromOffset: offset, toOffset: targetOffset)
         await wait(duration)
         displayPositions[key] = to
@@ -2867,6 +3109,43 @@ struct BoardView: View {
 
     @MainActor
     private func playHighlight(_ presentation: PresentationEvent) async {
+        // 전투 시작: BATTLE 화면으로 전환한다. 합계는 00부터다.
+        if presentation.kind == .battle {
+            ensureBattleScreen()
+            if var battle = battleScreen {
+                battle.attackTotal = nil
+                battle.defenseTotal = nil
+                battle.attackCountUp = 0
+                battle.defenseCountUp = 0
+                battle.resultText = nil
+                battle.deathSide = nil
+                battle.bannerText = nil
+                if battle.attackDice.isEmpty {
+                    battle.attackDice = Array(
+                        repeating: 1,
+                        count: estimatedBattleDiceCount(
+                            battle, side: 0))
+                }
+                if battle.defenseDice.isEmpty {
+                    battle.defenseDice = Array(
+                        repeating: 1,
+                        count: estimatedBattleDiceCount(
+                            battle, side: 1))
+                }
+                battleScreen = battle
+            }
+            bannerText = nil
+            await wait(0.8)
+            return
+        }
+        // 전투 중 카드: BATTLE 화면 안에서 보여준다.
+        if presentation.kind == .card, battleScreen != nil {
+            battleScreen?.bannerText = presentation.label
+            syncBattleTotalsFromPhase()
+            await wait(0.55)
+            battleScreen?.bannerText = nil
+            return
+        }
         guard let graph, let to = presentation.to else { return }
         let node = graph.node(to)
         let center = MapData.center(x: node.x, y: node.y)
@@ -2883,14 +3162,8 @@ struct BoardView: View {
             dragStart = target
             activeSegment = nil
         }
-        let duration: Double = presentation.kind == .win ? 1.0
-            : presentation.kind == .battle ? 0.8 : 0.45
-        if presentation.kind == .battle {
-            battleBanner = true
-            bannerText = nil
-        } else {
-            bannerText = presentation.label
-        }
+        let duration: Double = presentation.kind == .win ? 1.0 : 0.45
+        bannerText = presentation.label
         highlight = HighlightState(
             center: center,
             kind: presentation.kind,
@@ -2901,7 +3174,655 @@ struct BoardView: View {
         await wait(duration)
         highlight = nil
         bannerText = nil
-        battleBanner = false
+    }
+
+    // MARK: BATTLE 화면
+
+    private func isAwaitingBattle(_ engine: GameEngine) -> Bool {
+        if case .awaitingBattle = engine.phase { return true }
+        return false
+    }
+
+    // 지금 보여줄 BATTLE 화면. 재생 중 상태가 없으면 엔진 전투
+    // 단계에서 파생한다(이어하기/스냅샷으로 전투 중 진입한 경우).
+    private var effectiveBattleScreen: BattleScreenState? {
+        if let battleScreen { return battleScreen }
+        guard let engine,
+              case .awaitingBattle(_, let context) = engine.phase
+        else { return nil }
+        var battle = BattleScreenState(context: context)
+        if battle.attackDice.isEmpty {
+            battle.attackDice = Array(
+                repeating: 1,
+                count: estimatedBattleDiceCount(battle, side: 0))
+        }
+        if battle.defenseDice.isEmpty {
+            battle.defenseDice = Array(
+                repeating: 1,
+                count: estimatedBattleDiceCount(battle, side: 1))
+        }
+        return battle
+    }
+
+    private func ensureBattleScreen() {
+        if battleScreen == nil {
+            battleScreen = effectiveBattleScreen
+        }
+    }
+
+    private func battleUnit(_ battle: BattleScreenState,
+                            side: Int) -> UnitState? {
+        guard let engine else { return nil }
+        if side == 0 {
+            return engine.players[battle.attacker].units
+                .first { $0.id == battle.attackerUnitID }
+        }
+        guard let defender = battle.defenderPlayer else { return nil }
+        return engine.players[defender].units
+            .first { $0.id == battle.defenderUnitID }
+    }
+
+    // 직접 전투에 참가하는 체스맨. 공격 측은 members[0], 방어
+    // 측은 2인 이상일 때 members[1]이다(엔진 지력 지원 규칙과 같다).
+    private func battleParticipant(
+        _ battle: BattleScreenState, side: Int
+    ) -> Chessman? {
+        guard let unit = battleUnit(battle, side: side) else {
+            return nil
+        }
+        if side == 1, unit.members.count > 1 {
+            return unit.members[1]
+        }
+        return unit.members.first
+    }
+
+    private func estimatedBattleDiceCount(
+        _ battle: BattleScreenState, side: Int
+    ) -> Int {
+        if side == 1, battle.defenderPlayer == nil {
+            return max(0, battle.keeperDefenseDice)
+        }
+        guard let unit = battleUnit(battle, side: side) else {
+            return 1
+        }
+        return max(0, side == 0
+                   ? unit.attackDiceCount : unit.defenseDiceCount)
+    }
+
+    // 내 캐릭터가 먼저 공격/주사위, 그다음 상대다. 내 캐릭터가
+    // 전투에 없으면 공격 측부터다.
+    private func battleFirstSide(_ battle: BattleScreenState) -> Int {
+        if battle.attacker == localPlayerID { return 0 }
+        if battle.defenderPlayer == localPlayerID { return 1 }
+        return 0
+    }
+
+    private func playBattleAttackSound(side: Int) {
+        guard let battle = battleScreen else { return }
+        if let participant = battleParticipant(battle, side: side) {
+            store.audio.playAttack(
+                attribute: participant.attribute, seed: participant.id)
+        } else {
+            // 말판 몬스터(키퍼)는 무속성 괴성 계열로 붙인다.
+            store.audio.playAttack(attribute: nil, seed: 7)
+        }
+    }
+
+    private func syncBattleTotalsFromPhase() {
+        guard let engine,
+              case .awaitingBattle(_, let context) = engine.phase,
+              context.stage == .response
+        else { return }
+        battleScreen?.attackTotal = context.attackTotal
+        battleScreen?.defenseTotal = context.defenseTotal
+        battleScreen?.attackCountUp = Double(context.attackTotal)
+        battleScreen?.defenseCountUp = Double(context.defenseTotal)
+        battleScreen?.attackDice = context.attackRolls
+        battleScreen?.defenseDice = context.defenseRolls
+    }
+
+    // 전투가 끝나는 행동의 새 이벤트에서 최종 합계와 결과 문구를
+    // 캡처한다. 판정 자체는 엔진이 이미 끝낸 상태다.
+    private func captureBattleOutcome(newEvents: [GameEvent],
+                                      battleEnded: Bool) {
+        guard battleEnded,
+              battleScreen != nil || effectiveBattleScreen != nil
+        else { return }
+        pendingBattleTotals = nil
+        pendingBattleResult = nil
+        for event in newEvents.reversed() {
+            let text = event.text
+            if pendingBattleTotals == nil,
+               let totals = Self.parseBattleTotals(text) {
+                pendingBattleTotals = totals
+            }
+            if pendingBattleResult == nil {
+                if text.contains("자폭으로 양쪽 모두") {
+                    pendingBattleResult = "자폭! 양쪽 모두 시작 지점으로"
+                } else if text.contains("전투 무효화") {
+                    pendingBattleResult = "전투 무효화"
+                } else if text.contains("격파") {
+                    pendingBattleResult = text
+                }
+            }
+            if pendingBattleTotals != nil,
+               pendingBattleResult != nil { break }
+        }
+    }
+
+    static func parseBattleTotals(_ text: String) -> (Int, Int)? {
+        // "(12 vs 9)" 또는 "합 12 vs ... 합 9" 형태를 찾는다.
+        let patterns = [
+            "\\((\\d+) vs (\\d+)\\)",
+            "합 (\\d+) vs .* 합 (\\d+)",
+        ]
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(
+                pattern: pattern),
+                  let match = regex.firstMatch(
+                    in: text,
+                    range: NSRange(text.startIndex..., in: text)),
+                  let first = Range(match.range(at: 1), in: text),
+                  let second = Range(match.range(at: 2), in: text),
+                  let a = Int(text[first]), let b = Int(text[second])
+            else { continue }
+            return (a, b)
+        }
+        return nil
+    }
+
+    // 합계 비교 -> 진 쪽 죽는 연출 -> BATTLE 화면 닫기.
+    // 후진/귀환은 그다음 보드에서 재생된다. 차이만큼 후퇴하고,
+    // 차이 7 이상이면 시작 지점으로 돌아간다(기존 규칙).
+    @MainActor
+    private func showBattleResultThenClose() async {
+        guard var battle = battleScreen else { return }
+        if let totals = pendingBattleTotals {
+            battle.attackTotal = totals.0
+            battle.defenseTotal = totals.1
+            battle.attackCountUp = Double(totals.0)
+            battle.defenseCountUp = Double(totals.1)
+        }
+        let attack = battle.attackTotal ?? 0
+        let defense = battle.defenseTotal ?? 0
+        let special = pendingBattleResult
+        if let special, special.contains("무효화") {
+            battle.resultText = special
+            battleScreen = battle
+            await wait(0.7)
+        } else if let special, special.contains("자폭") {
+            battle.resultText = special
+            battle.deathSide = battleFirstSide(battle)
+            battle.deathStartedAt = Date()
+            battleScreen = battle
+            store.audio.play(.battle)
+            await wait(0.9)
+        } else if attack != defense {
+            let loserSide = attack > defense ? 1 : 0
+            let diff = abs(attack - defense)
+            battle.deathSide = loserSide
+            battle.deathStartedAt = Date()
+            battle.resultText = special
+                ?? (diff >= 7
+                    ? "차이 \(diff) · 시작 지점으로"
+                    : "차이 \(diff)만큼 후퇴")
+            battleScreen = battle
+            store.audio.play(.lose)
+            await wait(0.95)
+        } else {
+            battle.resultText = special ?? "동점! 다시 굴리기"
+            battleScreen = battle
+            await wait(0.7)
+        }
+        battleScreen = nil
+        selectedBattleCardID = nil
+        pendingBattleTotals = nil
+        pendingBattleResult = nil
+    }
+
+    private func syncBattleScreenAfterPlayback() {
+        guard let engine else {
+            battleScreen = nil
+            return
+        }
+        if isAwaitingBattle(engine) {
+            ensureBattleScreen()
+            battleScreen?.attackingSide = nil
+            battleScreen?.rollingSide = nil
+            battleScreen?.rollingStartedAt = nil
+            battleScreen?.rollPressed = false
+            syncBattleTotalsFromPhase()
+        } else if battleScreen != nil {
+            // 건너뛰기 등으로 결과 단계를 못 본 경우 바로 닫는다.
+            battleScreen = nil
+            selectedBattleCardID = nil
+            pendingBattleTotals = nil
+            pendingBattleResult = nil
+        }
+    }
+
+    // BATTLE 화면 ROLL. 고른 카드가 있으면 그 카드를 내고,
+    // 없으면 카드 없이 진행한다. 컴퓨터 차례는 자동으로
+    // 눌린 것처럼 진행된다(runComputerTurns).
+    private func battleRollPressed() {
+        guard !isAnimating, canDecide, let engine,
+              case .awaitingBattle(let player, _) = engine.phase,
+              player == localPlayerID
+        else { return }
+        battleScreen?.rollPressed = true
+        let cardID = selectedBattleCardID
+        selectedBattleCardID = nil
+        if let cardID,
+           engine.battleCards(player: player)
+               .contains(where: { $0.id == cardID }) {
+            apply(.battleCard(cardID: cardID))
+        } else {
+            apply(.passBattle)
+        }
+    }
+
+    private func battleSideName(_ battle: BattleScreenState,
+                                side: Int) -> String {
+        guard let engine else { return "" }
+        if side == 0 {
+            return engine.players[battle.attacker].displayName
+        }
+        if let defender = battle.defenderPlayer {
+            return engine.players[defender].displayName
+        }
+        return battle.keeperName ?? "몬스터"
+    }
+
+    private func battleStatusText(_ battle: BattleScreenState,
+                                  engine: GameEngine) -> String {
+        if let result = battle.resultText { return result }
+        if let banner = battle.bannerText { return banner }
+        if let side = battle.attackingSide {
+            return "\(battleSideName(battle, side: side)) 공격!"
+        }
+        if let side = battle.rollingSide {
+            return "\(battleSideName(battle, side: side)) 주사위"
+        }
+        if case .awaitingBattle(let player, let context)
+            = engine.phase {
+            if player == localPlayerID, canDecide, !isAnimating {
+                let cards = engine.battleCards(player: player)
+                if context.stage == .preRoll {
+                    return cards.isEmpty
+                        ? "ROLL을 눌러"
+                        : "카드를 고르고 ROLL을 눌러"
+                }
+                return cards.isEmpty
+                    ? "ROLL을 눌러 결과 보기"
+                    : "카드를 고르고 ROLL을 눌러"
+            }
+            return "\(engine.players[player].displayName) 차례"
+        }
+        return ""
+    }
+
+    // 사진 구도: 보드 위에 어둡게 덮고 BATTLE 글자, 양쪽 합계,
+    // 대좌 위 체스맨, VS, 양쪽 주사위, 왼쪽 카드 손패, 아래 ROLL.
+    @ViewBuilder
+    private func battleScreenView(_ battle: BattleScreenState,
+                                  engine: GameEngine,
+                                  boardSize: CGSize) -> some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) {
+            timeline in
+            let now = timeline.date
+            ZStack {
+                Color.black.opacity(0.45)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if isAnimating { skipRequested = true }
+                    }
+                // 대좌 + VS (winBattle.spr #1). 없으면 그려서 대체.
+                ZStack {
+                    if store.uiFrame(entry: "IMG/winBattle.spr",
+                                     frame: 1) == nil {
+                        HStack(spacing: 130) {
+                            battlePedestalFallback
+                            battlePedestalFallback
+                        }
+                        Text("VS")
+                            .font(.system(size: 44, weight: .heavy,
+                                          design: .rounded))
+                            .foregroundStyle(.red)
+                            .shadow(color: .black, radius: 3)
+                    }
+                    DiceResourceImage(entry: "IMG/winBattle.spr",
+                                      frame: 1)
+                        .scaledToFit()
+                        .frame(width: 610, height: 180)
+                }
+                .position(x: boardSize.width / 2, y: 205)
+                // BATTLE 글자 (winBattle.spr #0)
+                ZStack {
+                    if store.uiFrame(entry: "IMG/winBattle.spr",
+                                     frame: 0) == nil {
+                        Text("BATTLE")
+                            .font(.system(size: 44, weight: .heavy,
+                                          design: .rounded))
+                            .foregroundStyle(.yellow)
+                            .shadow(color: .red, radius: 4)
+                    }
+                    DiceResourceImage(entry: "IMG/winBattle.spr",
+                                      frame: 0)
+                        .scaledToFit()
+                        .frame(width: 300, height: 50)
+                }
+                .position(x: boardSize.width / 2, y: 28)
+                // 양쪽 합계 (00에서 카운트업)
+                battleTotal(Int(battle.attackCountUp.rounded()))
+                    .position(x: boardSize.width / 2 - 145, y: 78)
+                battleTotal(Int(battle.defenseCountUp.rounded()))
+                    .position(x: boardSize.width / 2 + 145, y: 78)
+                Text(battleSideName(battle, side: 0))
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black, radius: 2)
+                    .position(x: boardSize.width / 2 - 145, y: 110)
+                Text(battleSideName(battle, side: 1))
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black, radius: 2)
+                    .position(x: boardSize.width / 2 + 145, y: 110)
+                // 대좌 위 체스맨 (합류 멤버는 뒤에 작게)
+                battleChessmen(battle, side: 0, now: now)
+                    .position(x: boardSize.width / 2 - 145, y: 187)
+                battleChessmen(battle, side: 1, now: now)
+                    .position(x: boardSize.width / 2 + 145, y: 187)
+                // 양쪽 주사위
+                diceGrid(battle.attackDice,
+                         rollingProgress: battleRollingProgress(
+                            battle, side: 0, now: now))
+                    .position(x: boardSize.width / 2 - 145, y: 332)
+                diceGrid(battle.defenseDice,
+                         rollingProgress: battleRollingProgress(
+                            battle, side: 1, now: now))
+                    .position(x: boardSize.width / 2 + 145, y: 332)
+                // 왼쪽 카드 손패
+                battleCardHand(battle, engine: engine)
+                    .position(x: 52, y: 250)
+                // 상태 문구
+                Text(battleStatusText(battle, engine: engine))
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black, radius: 3)
+                    .position(x: boardSize.width / 2, y: 392)
+                // 아래 ROLL
+                battleRollButton(battle, engine: engine)
+                    .position(x: boardSize.width / 2, y: 348)
+            }
+            .frame(width: boardSize.width, height: boardSize.height)
+            .clipped()
+        }
+    }
+
+    private var battlePedestalFallback: some View {
+        VStack(spacing: 0) {
+            Rectangle().fill(Color(red: 0.25, green: 0.75,
+                                   blue: 0.35))
+                .frame(width: 200, height: 10)
+            Rectangle().fill(Color.gray.opacity(0.85))
+                .frame(width: 190, height: 44)
+        }
+    }
+
+    private func battleRollingProgress(
+        _ battle: BattleScreenState, side: Int, now: Date
+    ) -> Double? {
+        guard battle.rollingSide == side,
+              let started = battle.rollingStartedAt
+        else { return nil }
+        return min(1, now.timeIntervalSince(started)
+                   / max(0.1, 0.86 * playbackSpeed))
+    }
+
+    @ViewBuilder
+    private func battleChessmen(_ battle: BattleScreenState,
+                                side: Int, now: Date) -> some View {
+        let unit = battleUnit(battle, side: side)
+        ZStack {
+            if let unit {
+                // 참가자 외 멤버는 뒤쪽에 작게 세운다.
+                ForEach(Array(unit.members.enumerated()),
+                        id: \\.offset) { index, member in
+                    let isParticipant = battleParticipant(
+                        battle, side: side)?.id == member.id
+                    battleChessmanSprite(
+                        battle, side: side, member: member,
+                        isParticipant: isParticipant, now: now)
+                        .offset(
+                            x: isParticipant ? 0
+                                : CGFloat(index - 1) * 52
+                                    * (side == 0 ? -1 : 1),
+                            y: isParticipant ? 0 : 10)
+                        .opacity(isParticipant ? 1 : 0.9)
+                }
+            } else {
+                // 말판 몬스터(키퍼): 이름표로 세운다.
+                VStack(spacing: 4) {
+                    Image(systemName: "pawprint.fill")
+                        .font(.system(size: 54))
+                        .foregroundStyle(.white)
+                        .shadow(color: .red, radius: 5)
+                    Text(battle.keeperName ?? "몬스터")
+                        .font(.system(size: 16, weight: .heavy))
+                        .foregroundStyle(.white)
+                        .shadow(color: .black, radius: 2)
+                }
+                .rotationEffect(.degrees(
+                    battleDeathRotation(battle, side: side, now: now)))
+                .opacity(battleDeathOpacity(battle, side: side,
+                                            now: now))
+                .offset(y: battleDeathSink(battle, side: side,
+                                           now: now))
+            }
+        }
+        .frame(width: 220, height: 170)
+    }
+
+    private func battleDeathProgress(
+        _ battle: BattleScreenState, side: Int, now: Date
+    ) -> Double {
+        guard battle.deathSide == side,
+              let started = battle.deathStartedAt
+        else { return 0 }
+        return min(1, max(0, now.timeIntervalSince(started)
+                          / max(0.1, 0.9 * playbackSpeed)))
+    }
+
+    private func battleDeathRotation(
+        _ battle: BattleScreenState, side: Int, now: Date
+    ) -> Double {
+        // 죽는 연출: 옆으로 쓰러진다. 전용 사망 슬롯을 확정하지
+        // 못해 회전/가라앉음/페이드로 그려서 대체한다.
+        let p = battleDeathProgress(battle, side: side, now: now)
+        return (side == 0 ? -1 : 1) * 78 * p * p
+    }
+
+    private func battleDeathOpacity(
+        _ battle: BattleScreenState, side: Int, now: Date
+    ) -> Double {
+        1 - 0.45 * battleDeathProgress(battle, side: side, now: now)
+    }
+
+    private func battleDeathSink(
+        _ battle: BattleScreenState, side: Int, now: Date
+    ) -> CGFloat {
+        CGFloat(16 * battleDeathProgress(battle, side: side, now: now))
+    }
+
+    @ViewBuilder
+    private func battleChessmanSprite(
+        _ battle: BattleScreenState, side: Int,
+        member: Chessman, isParticipant: Bool, now: Date
+    ) -> some View {
+        let height: CGFloat = isParticipant ? 132 : 96
+        let frameIndex = battleFrameIndex(
+            battle, side: side, member: member,
+            isParticipant: isParticipant, now: now)
+        if let frame = store.chessmanFrame(
+            member, frameIndex: frameIndex) {
+            let width = height * CGFloat(frame.width)
+                / max(1, CGFloat(frame.height))
+            let scaleX = width / max(1, CGFloat(frame.width))
+            let scaleY = height / max(1, CGFloat(frame.height))
+            // 발밑 원점이 대좌 중심(컨테이너 중심 아래)에 오게 한다.
+            let foot = CGPoint(x: 110, y: 150)
+            let centerX = foot.x + CGFloat(frame.anchorX) * scaleX
+                + width / 2
+            let centerY = foot.y + CGFloat(frame.anchorY) * scaleY
+                + height / 2
+            // 오른쪽 진영은 왼쪽을 보게 거울상.
+            let flip = side == 1
+            Image(uiImage: frame.image)
+                .resizable()
+                .interpolation(.none)
+                .frame(width: width, height: height)
+                .scaleEffect(x: flip ? -1 : 1, y: 1)
+                .rotationEffect(
+                    .degrees(isParticipant
+                             ? battleDeathRotation(
+                                battle, side: side, now: now) : 0),
+                    anchor: .bottom)
+                .opacity(isParticipant
+                         ? battleDeathOpacity(
+                            battle, side: side, now: now) : 1)
+                .offset(y: isParticipant
+                        ? battleDeathSink(battle, side: side,
+                                          now: now) : 0)
+                .position(x: flip ? 2 * foot.x - centerX : centerX,
+                          y: centerY)
+        }
+    }
+
+    private func battleFrameIndex(
+        _ battle: BattleScreenState, side: Int,
+        member: Chessman, isParticipant: Bool, now: Date
+    ) -> Int {
+        let animations = store.chessmanAnimations(member)
+        guard !animations.isEmpty else {
+            let count = store.chessmanFrameCount(member)
+            guard count > 0 else { return 0 }
+            let tick = Int(now.timeIntervalSinceReferenceDate * 30)
+            return (tick / 3) % count
+        }
+        // 공격 중이면 공격 슬롯 12를 연출 시간에 비례 재생,
+        // 평소에는 옆 대기 슬롯 1(오른쪽 진영은 거울상)이다.
+        if isParticipant, battle.attackingSide == side,
+           animations.indices.contains(12),
+           animations[12].isUsable,
+           let started = battle.attackStartedAt {
+            let raw = min(1, max(0, now.timeIntervalSince(started)
+                                 / max(0.1, battle.attackDuration)))
+            let at = Int(raw
+                         * Double(animations[12].totalTicks - 1))
+            if let frame = animations[12].frameIndex(
+                atTick: at, loop: false) {
+                return frame
+            }
+        }
+        let tick = Int(now.timeIntervalSinceReferenceDate * 30)
+            + member.id * 3
+        for slot in [1, 2, 0, 4, 5, 3]
+        where animations.indices.contains(slot)
+            && animations[slot].isUsable {
+            if let frame = animations[slot].frameIndex(
+                atTick: tick, loop: true) {
+                return frame
+            }
+        }
+        return 0
+    }
+
+    @ViewBuilder
+    private func battleCardHand(_ battle: BattleScreenState,
+                                engine: GameEngine) -> some View {
+        let cards = engine.players[localPlayerID].cards
+        let usableIDs: Set<Int> = {
+            guard !isAnimating, canDecide,
+                  case .awaitingBattle(let player, _) = engine.phase,
+                  player == localPlayerID
+            else { return [] }
+            return Set(engine.battleCards(player: player).map(\\.id))
+        }()
+        if !cards.isEmpty {
+            VStack(spacing: -34) {
+                ForEach(Array(cards.prefix(5).enumerated()),
+                        id: \\.offset) { index, card in
+                    let usable = usableIDs.contains(card.id)
+                    Button {
+                        if usable {
+                            selectedBattleCardID =
+                                selectedBattleCardID == card.id
+                                ? nil : card.id
+                        }
+                    } label: {
+                        Group {
+                            if let frame = store.cardFrame(id: card.id) {
+                                Image(uiImage: frame.image)
+                                    .resizable()
+                                    .interpolation(.none)
+                                    .scaledToFit()
+                            } else {
+                                RoundedRectangle(cornerRadius: 4)
+                                    .fill(.white)
+                            }
+                        }
+                        .frame(width: 58, height: 80)
+                        .rotationEffect(.degrees(
+                            Double(index % 3 - 1) * 3))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4)
+                                .stroke(
+                                    selectedBattleCardID == card.id
+                                        ? DiceTheme.pink : .clear,
+                                    lineWidth: 3))
+                        .opacity(usable || usableIDs.isEmpty
+                                 ? 1 : 0.45)
+                        .shadow(color: .black.opacity(0.45),
+                                radius: 3)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!usable)
+                    .accessibilityLabel(card.name)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func battleRollButton(_ battle: BattleScreenState,
+                                  engine: GameEngine) -> some View {
+        let canRoll: Bool = {
+            guard !isAnimating, canDecide,
+                  case .awaitingBattle(let player, _) = engine.phase
+            else { return false }
+            return player == localPlayerID
+        }()
+        Button {
+            battleRollPressed()
+        } label: {
+            ZStack {
+                DiceResourceImage(entry: "IMG/roll.spr", frame: 0)
+                    .scaledToFit()
+                if store.uiFrame(entry: "IMG/roll.spr") == nil {
+                    Text("ROLL")
+                        .font(.title.bold())
+                        .foregroundStyle(.white)
+                }
+            }
+            .frame(width: 118, height: 75)
+            .opacity(canRoll || battle.rollPressed
+                     || battle.attackingSide != nil
+                     || battle.rollingSide != nil ? 1 : 0.45)
+            .scaleEffect(battle.rollPressed ? 0.92 : 1)
+        }
+        .buttonStyle(.plain)
+        .disabled(!canRoll)
+        .accessibilityLabel("전투 주사위 굴리기")
     }
 
     // MARK: 카메라 (원작 줌인 + 현재 말 중심)
@@ -3229,7 +4150,8 @@ struct BoardView: View {
     // 14 어빌리티/승리. 틱은 1/30초로 추정한다(프레임 길이
     // 3틱=0.1초). 근거와 미확정은 SPRITE_DATA.md 참고.
     private func pawnFrameSelection(
-        leader: Chessman, key: PawnKey, isMoving: Bool, now: Date
+        leader: Chessman, key: PawnKey, isMoving: Bool, now: Date,
+        walkProgress: CGFloat? = nil
     ) -> (frame: Int, flip: Bool) {
         let facing = pawnFacings[key] ?? 2
         let direction = facing == 3 ? 1 : facing
@@ -3273,8 +4195,17 @@ struct BoardView: View {
         for slot in candidates
         where animations.indices.contains(slot)
             && animations[slot].isUsable {
+            // 걷기 이동은 한 칸 진행도에 걷기 한 주기를 맞춰
+            // 발이 땅에서 미끄러지지 않게 한다.
+            let atTick: Int
+            if isMoving, let walkProgress {
+                atTick = Int(walkProgress
+                             * CGFloat(animations[slot].totalTicks))
+            } else {
+                atTick = tick
+            }
             if let frame = animations[slot].frameIndex(
-                atTick: tick, loop: true) {
+                atTick: atTick, loop: true) {
                 return (frame, flip)
             }
         }
@@ -3296,7 +4227,8 @@ struct BoardView: View {
         var effectiveOffset = offset
         if let segment = activeSegment {
             let raw = segment.progress(at: now)
-            let eased = raw * raw * (3 - 2 * raw)
+            let eased = segment.linear
+                ? raw : raw * raw * (3 - 2 * raw)
             effectiveOffset = CGSize(
                 width: segment.fromOffset.width
                     + (segment.toOffset.width - segment.fromOffset.width) * eased,
@@ -3410,6 +4342,7 @@ struct BoardView: View {
                 let hop: CGFloat
                 let stretch: CGFloat
                 let isMoving: Bool
+                let walkProgress: CGFloat?
             }
             var pawns: [PawnDraw] = []
             for player in engine.players {
@@ -3421,26 +4354,36 @@ struct BoardView: View {
                     var hop: CGFloat = 0
                     var stretch: CGFloat = 1
                     var isMoving = false
+                    var walkProgress: CGFloat? = nil
                     if let segment = activeSegment, segment.key == key {
                         isMoving = true
                         let raw = segment.progress(at: now)
-                        let eased = raw * raw * (3 - 2 * raw)
+                        let eased = segment.linear
+                            ? raw : raw * raw * (3 - 2 * raw)
                         center = CGPoint(
                             x: segment.from.x
                                 + (segment.to.x - segment.from.x) * eased,
                             y: segment.from.y
                                 + (segment.to.y - segment.from.y) * eased)
-                        // 통통 튀는 이동: 포물선 점프 + 정점에서
-                        // 살짝 늘어남. 프레임은 이동 애니메이션을
-                        // 시간 기준으로 재생한다.
-                        hop = sin(raw * .pi) * segment.hopHeight
-                        stretch = 1 + sin(raw * .pi) * 0.08
+                        if segment.linear {
+                            // 걷기: 발이 땅에 닿은 채 등속 이동.
+                            // 점프/늘어남 없이 걷기 프레임만
+                            // 진행도에 맞춰 재생한다.
+                            hop = 0
+                            stretch = 1
+                            walkProgress = raw
+                        } else {
+                            // 워프/시작 귀환만 포물선 점프를 유지한다.
+                            hop = sin(raw * .pi) * segment.hopHeight
+                            stretch = 1 + sin(raw * .pi) * 0.08
+                        }
                     }
                     pawns.append(PawnDraw(
                         key: key, playerID: player.id, unit: unit,
                         displayRef: displayRef, center: center,
                         hop: hop, stretch: stretch,
-                        isMoving: isMoving))
+                        isMoving: isMoving,
+                        walkProgress: walkProgress))
                 }
             }
             // 같은 칸 정지 말들의 중심 기준 오프셋. 이동 중인
@@ -3493,7 +4436,8 @@ struct BoardView: View {
                         Double(max(0.08, 0.32 - pawn.hop / 220)))))
                 let selection = pawnFrameSelection(
                     leader: pawn.unit.leader, key: pawn.key,
-                    isMoving: pawn.isMoving, now: now)
+                    isMoving: pawn.isMoving, now: now,
+                    walkProgress: pawn.walkProgress)
                 if let frame = store.chessmanFrame(
                     pawn.unit.leader, frameIndex: selection.frame) {
                     // 표시 높이 96에 맞춰 키우되, 앵커도 같은
@@ -4072,6 +5016,7 @@ struct PartySelectionView: View {
     @State private var selected: [Chessman] = []
     @State private var searchText = ""
     @State private var sort: SortOrder = .summonPoint
+    @AppStorage("avatarIndex") private var avatarIndex = 0
 
     enum SortOrder: String, CaseIterable {
         case summonPoint = "소환"
@@ -4452,15 +5397,47 @@ struct PartySelectionView: View {
                 .fill(.white))
             .overlay(RoundedRectangle(cornerRadius: 6)
                 .stroke(DiceTheme.panelLight, lineWidth: 1.5))
-            LazyVGrid(
-                columns: [GridItem(.flexible(), alignment: .leading),
-                          GridItem(.flexible(), alignment: .leading)],
-                alignment: .leading, spacing: 4) {
-                ForEach(0..<playerCount, id: \.self) { slot in
-                    Text(slot == 0 ? "주인공" : "컴퓨터\(slot)")
-                        .font(.system(size: 14))
-                        .foregroundStyle(.black)
-                        .lineLimit(1)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("내 아바타")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.black)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(
+                            Array(ArchiveStore.avatarEntries.indices),
+                            id: \.self) { index in
+                            Button {
+                                avatarIndex = index
+                            } label: {
+                                Group {
+                                    if let avatar = store.avatarImage(
+                                        index: index) {
+                                        Image(uiImage: avatar)
+                                            .resizable()
+                                            .interpolation(.none)
+                                            .scaledToFill()
+                                    } else {
+                                        Rectangle()
+                                            .fill(DiceTheme.panel)
+                                    }
+                                }
+                                .frame(width: 44, height: 54)
+                                .clipped()
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 4)
+                                        .stroke(
+                                            avatarIndex == index
+                                                ? DiceTheme.pink
+                                                : Color.black
+                                                    .opacity(0.25),
+                                            lineWidth:
+                                                avatarIndex == index
+                                                ? 3 : 1))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("아바타 \(index + 1)")
+                        }
+                    }
                 }
             }
             .padding(10)
