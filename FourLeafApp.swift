@@ -128,6 +128,9 @@ struct ArchiveEntry {
 
 final class DiceArchive {
     let fileName: String
+    // 항목 이름/크기/CRC로 만든 지문. 이어하기 저장이 지금 pak과
+    // 같은 데이터에서 만들어졌는지 확인하는 데 쓴다.
+    let fingerprint: String
     private let data: Data
     private let entries: [String: ArchiveEntry]
     var entryCount: Int { entries.count }
@@ -161,6 +164,11 @@ final class DiceArchive {
         self.data = data
         self.entries = entries
         self.fileName = fileName
+        let summary = entries.keys.sorted().map { name in
+            let entry = entries[name]!
+            return "\(name):\(entry.size):\(entry.crc)"
+        }.joined(separator: "|")
+        self.fingerprint = String(format: "%08x", crc32(Data(summary.utf8)))
     }
 
     func contains(_ name: String) -> Bool { entries[name] != nil }
@@ -609,11 +617,99 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
     }
 }
 
+// 플레이어별 구분 색. 사람(0)은 파랑, 컴퓨터는 순서대로 다른 색이다.
+func playerColor(_ id: Int) -> Color {
+    switch id % 8 {
+    case 0: return .blue
+    case 1: return .red
+    case 2: return .orange
+    case 3: return .green
+    case 4: return .purple
+    case 5: return .pink
+    case 6: return .teal
+    default: return .yellow
+    }
+}
+
+// MARK: - 이어하기 저장 슬롯 (앱 샌드박스 Documents/saves)
+
+enum SaveStore {
+    static let slotCount = 3
+
+    struct SlotSummary: Identifiable {
+        let slot: Int
+        let snapshot: GameSaveSnapshot?
+        let errorMessage: String?
+        var id: Int { slot }
+    }
+
+    private static var directory: URL {
+        let base = FileManager.default.urls(
+            for: .documentDirectory, in: .userDomainMask)[0]
+        return base.appendingPathComponent("saves", isDirectory: true)
+    }
+
+    private static func fileURL(slot: Int) -> URL {
+        directory.appendingPathComponent("slot\(slot).json")
+    }
+
+    static func save(_ snapshot: GameSaveSnapshot, slot: Int) {
+        guard (1...slotCount).contains(slot) else { return }
+        do {
+            try FileManager.default.createDirectory(
+                at: directory, withIntermediateDirectories: true)
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            let data = try encoder.encode(snapshot)
+            // 쓰다 만 파일이 남지 않게 원자적으로 교체한다.
+            try data.write(to: fileURL(slot: slot), options: [.atomic])
+        } catch {
+            // 저장 실패가 게임을 막지는 않는다.
+        }
+    }
+
+    static func load(slot: Int) -> SlotSummary {
+        let url = fileURL(slot: slot)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            return SlotSummary(slot: slot, snapshot: nil, errorMessage: nil)
+        }
+        do {
+            let data = try Data(contentsOf: url)
+            // 버전부터 확인해 형식이 바뀌어도 크래시 없이 걸러낸다.
+            struct Header: Decodable { let version: Int }
+            let header = try JSONDecoder().decode(Header.self, from: data)
+            guard header.version == GameSaveSnapshot.currentVersion else {
+                return SlotSummary(
+                    slot: slot, snapshot: nil,
+                    errorMessage: "저장 버전이 맞지 않아 (\(header.version))")
+            }
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            let snapshot = try decoder.decode(
+                GameSaveSnapshot.self, from: data)
+            return SlotSummary(slot: slot, snapshot: snapshot,
+                               errorMessage: nil)
+        } catch {
+            return SlotSummary(slot: slot, snapshot: nil,
+                               errorMessage: "저장 파일을 읽을 수 없어")
+        }
+    }
+
+    static func summaries() -> [SlotSummary] {
+        (1...slotCount).map { load(slot: $0) }
+    }
+
+    static func delete(slot: Int) {
+        try? FileManager.default.removeItem(at: fileURL(slot: slot))
+    }
+}
+
 // MARK: - 화면
 
 struct ContentView: View {
     @EnvironmentObject private var store: ArchiveStore
     @State private var showingImporter = false
+    @State private var saveSummaries: [SaveStore.SlotSummary] = []
 
     var body: some View {
         NavigationStack {
@@ -632,6 +728,15 @@ struct ContentView: View {
                                 Button("다시 불러오기") { showingImporter = true }
                             }
                             AudioControlsView(audio: store.audio)
+                        }
+                        if saveSummaries.contains(where: {
+                            $0.snapshot != nil || $0.errorMessage != nil
+                        }) {
+                            Section("이어하기") {
+                                ForEach(saveSummaries) { summary in
+                                    saveRow(summary)
+                                }
+                            }
                         }
                         Section("맵") {
                             ForEach(store.maps) { info in
@@ -676,6 +781,7 @@ struct ContentView: View {
                 }
             }
             .onAppear {
+                saveSummaries = SaveStore.summaries()
                 if store.archive != nil { store.audio.playMenuBGM() }
             }
             .onChange(of: store.archive?.fileName) { _ in
@@ -685,6 +791,63 @@ struct ContentView: View {
                 Button("확인", role: .cancel) {}
             } message: {
                 Text(store.errorMessage ?? "")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func saveRow(_ summary: SaveStore.SlotSummary) -> some View {
+        if let snapshot = summary.snapshot {
+            let info = store.maps.first { $0.id == snapshot.mapID }
+            HStack {
+                if let info {
+                    NavigationLink {
+                        BoardView(info: info, resumeSlot: summary.slot)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("슬롯 \(summary.slot) · \(snapshot.mapName)")
+                            Text("\(snapshot.engine.players.count)명 · \(snapshot.engine.turn)턴 · \(snapshot.savedAt.formatted(date: .abbreviated, time: .shortened))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            if snapshot.archiveFingerprint
+                                != store.archive?.fingerprint {
+                                Text("dice.pak이 저장할 때와 달라. 맵/체스맨이 같으면 이어할 수 있어")
+                                    .font(.caption)
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("슬롯 \(summary.slot) · \(snapshot.mapName)")
+                        Text("지금 dice.pak에 이 맵이 없어")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
+                }
+                Spacer()
+                Button(role: .destructive) {
+                    SaveStore.delete(slot: summary.slot)
+                    saveSummaries = SaveStore.summaries()
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .buttonStyle(.borderless)
+            }
+        } else if let errorMessage = summary.errorMessage {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("슬롯 \(summary.slot)")
+                    Text(errorMessage)
+                        .font(.caption).foregroundStyle(.orange)
+                }
+                Spacer()
+                Button(role: .destructive) {
+                    SaveStore.delete(slot: summary.slot)
+                    saveSummaries = SaveStore.summaries()
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .buttonStyle(.borderless)
             }
         }
     }
@@ -770,6 +933,7 @@ struct DieView: View {
 struct BoardView: View {
     @EnvironmentObject private var store: ArchiveStore
     let info: MapInfo
+    var resumeSlot: Int? = nil
 
     @State private var mapData: MapData?
     @State private var graph: RouteGraph?
@@ -781,6 +945,10 @@ struct BoardView: View {
     @State private var selectedUnit = 0
     @State private var lastRoster: [Chessman] = []
     @State private var lastBudget = PartyRules.defaultBudget
+    @State private var lastPlayerCount = 2
+    @State private var saveSlot = 1
+    // 컴퓨터 연출 속도 배율(작을수록 빠름). 다인전에서 답답하지 않게.
+    @State private var playbackSpeed: Double = 1
     @State private var hasAdjustedView = false
     @State private var offset: CGSize = .zero
     @State private var dragStart: CGSize = .zero
@@ -889,8 +1057,12 @@ struct BoardView: View {
         }
         .sheet(isPresented: $showingPartySelection) {
             PartySelectionView(initialRoster: lastRoster,
-                               initialBudget: lastBudget) { roster, budget in
-                startGame(roster: roster, budget: budget)
+                               initialBudget: lastBudget,
+                               initialPlayerCount: lastPlayerCount,
+                               initialSlot: saveSlot) {
+                roster, budget, playerCount, slot in
+                startGame(roster: roster, budget: budget,
+                          playerCount: playerCount, slot: slot)
             }
         }
         .sheet(isPresented: $showingCards) {
@@ -916,6 +1088,7 @@ struct BoardView: View {
                 Text(isAnimating ? (bannerText ?? "연출 중…") : statusText(engine))
                     .font(.headline)
                     .foregroundStyle(.white)
+                playerListStrip(engine)
                 ForEach(visibleEvents(engine)) { event in
                     Text(event.text)
                         .font(.caption)
@@ -993,7 +1166,9 @@ struct BoardView: View {
                     }
                     if !isAnimating, engine.winner != nil {
                         Button("다시 시작") {
-                            startGame(roster: lastRoster, budget: lastBudget)
+                            startGame(roster: lastRoster, budget: lastBudget,
+                                      playerCount: lastPlayerCount,
+                                      slot: saveSlot)
                         }
                         .buttonStyle(.borderedProminent)
                         Button("파티 바꾸기") { showingPartySelection = true }
@@ -1005,6 +1180,11 @@ struct BoardView: View {
                         .foregroundStyle(.white.opacity(0.85))
                 }
             } else {
+                if let loadError {
+                    Text(loadError)
+                        .font(.subheadline)
+                        .foregroundStyle(.orange)
+                }
                 HStack {
                     Button("체스맨 선택하고 게임 시작") {
                         showingPartySelection = true
@@ -1017,6 +1197,67 @@ struct BoardView: View {
         }
         .padding(12)
         .background(.black.opacity(0.55))
+    }
+
+    // 플레이어 목록: 순서, 현재 차례, 목표까지 거리, 손패/게이지.
+    @ViewBuilder
+    private func playerListStrip(_ engine: GameEngine) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(engine.players) { player in
+                    let isCurrent = engine.currentPlayer == player.id
+                        || engine.winner == player.id
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(playerColor(player.id))
+                            .frame(width: 10, height: 10)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(player.displayName.isEmpty
+                                 ? "플레이어 \(player.id + 1)"
+                                 : player.displayName)
+                                .font(.caption.bold())
+                            Text(playerSummary(engine, player: player))
+                                .font(.caption2)
+                                .opacity(0.85)
+                        }
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(.white.opacity(isCurrent ? 0.22 : 0.08),
+                                in: Capsule())
+                    .overlay(
+                        Capsule().stroke(
+                            isCurrent ? playerColor(player.id)
+                                : Color.clear, lineWidth: 2))
+                }
+            }
+        }
+    }
+
+    private func playerSummary(_ engine: GameEngine,
+                               player: PlayerState) -> String {
+        let distance = engine.bestGoalDistance(player: player.id)
+            .map { "목표 \($0)칸" } ?? "목표 -"
+        return "\(distance) · 카드 \(player.cards.count) · 게이지 \(player.abilityGauge)%"
+    }
+
+    // 진행 중 게임을 슬롯에 자동 저장한다. 끝나면 슬롯을 비운다.
+    private func persistSave() {
+        guard let engine else { return }
+        if engine.winner != nil {
+            SaveStore.delete(slot: saveSlot)
+            return
+        }
+        let snapshot = GameSaveSnapshot(
+            version: GameSaveSnapshot.currentVersion,
+            savedAt: Date(),
+            mapID: info.id,
+            mapName: info.name,
+            budget: lastBudget,
+            archiveFingerprint: store.archive?.fingerprint ?? "",
+            engine: engine)
+        SaveStore.save(snapshot, slot: saveSlot)
     }
 
     // 연출 중에는 아직 재생하지 않은 이벤트를 숨긴다.
@@ -1099,7 +1340,7 @@ struct BoardView: View {
                     }
                 }
             } else {
-                Text("컴퓨터가 전투 카드를 고르는 중")
+                Text("\(engine.players[player].displayName)가 전투 카드를 고르는 중")
                     .font(.caption)
                     .foregroundStyle(.white.opacity(0.85))
             }
@@ -1108,7 +1349,8 @@ struct BoardView: View {
 
     private func statusText(_ engine: GameEngine) -> String {
         if let winner = engine.winner {
-            return winner == 0 ? "승리!" : "컴퓨터 승리"
+            return winner == 0 ? "승리!"
+                : "\(engine.players[winner].displayName) 승리"
         }
         let current = engine.currentPlayer ?? 0
         if case .awaitingBattle(_, let context) = engine.phase {
@@ -1116,10 +1358,12 @@ struct BoardView: View {
             return "\(engine.turn)턴 · 전투 · \(stage)"
         }
         if case .awaitingJoin = engine.phase {
-            let who = engine.players[current].kind == .computer ? "컴퓨터" : "내"
+            let who = engine.players[current].kind == .computer
+                ? engine.players[current].displayName : "내"
             return "\(engine.turn)턴 · \(who) 차례 · 합류 선택"
         }
-        let who = engine.players[current].kind == .computer ? "컴퓨터" : "내"
+        let who = engine.players[current].kind == .computer
+            ? engine.players[current].displayName : "내"
         let party = engine.players[current].party.map(\.name)
             .joined(separator: ", ")
         return "\(engine.turn)턴 · \(who) 차례 · \(party)"
@@ -1136,7 +1380,8 @@ struct BoardView: View {
         return "\(node.tile.displayName) 쪽"
     }
 
-    private func startGame(roster: [Chessman], budget: Int) {
+    private func startGame(roster: [Chessman], budget: Int,
+                           playerCount: Int, slot: Int) {
         guard let graph else { return }
         guard PartyRules.isValid(roster: roster, budget: budget) else {
             loadError = "파티 구성이 소환 수치 제한을 넘었어"
@@ -1144,6 +1389,8 @@ struct BoardView: View {
         }
         lastRoster = roster
         lastBudget = budget
+        lastPlayerCount = min(8, max(2, playerCount))
+        saveSlot = min(SaveStore.slotCount, max(1, slot))
         selectedUnit = 0
         playbackTask?.cancel()
         isAnimating = false
@@ -1155,23 +1402,46 @@ struct BoardView: View {
         visibleEventLimit = nil
         displayPositions = [:]
         let seed = UInt64.random(in: 1...UInt64.max)
-        let computer = PartyRules.computerRoster(
-            from: store.chessmen(), budget: budget, seed: seed)
+        // 컴퓨터 파티는 사람 파티와 먼저 짜인 컴퓨터 파티를 피해
+        // 같은 체스맨이 중복되지 않게 구성한다.
+        var usedIDs = Set(roster.map(\.id))
+        var parties: [[Chessman]] = [roster]
+        for index in 1..<lastPlayerCount {
+            let computer = PartyRules.computerRoster(
+                from: store.chessmen(), budget: budget,
+                seed: seed &+ UInt64(index) &* 0x9E37_79B9,
+                excluding: usedIDs)
+            usedIDs.formUnion(computer.map(\.id))
+            parties.append(computer)
+        }
         engine = GameEngine(
             graph: graph,
-            playerKinds: [.human, .computer],
-            parties: [roster, computer],
+            playerKinds: [.human]
+                + Array(repeating: .computer, count: lastPlayerCount - 1),
+            parties: parties,
             cardPool: store.cardPool(),
-            seed: seed)
+            seed: seed,
+            playerNames: ["나"] + (1..<lastPlayerCount).map {
+                "컴퓨터 \($0)"
+            })
         syncDisplayPositions()
+        persistSave()
     }
 
     private func apply(_ action: GameAction) {
         guard !isAnimating, engine != nil else { return }
         if displayPositions.isEmpty { syncDisplayPositions() }
         let before = engine?.events.count ?? 0
+        // 컴퓨터 행동 연출은 인원이 많을수록 빠르게 재생한다.
+        if let actor = engine?.currentPlayer,
+           engine?.players[actor].kind == .computer {
+            playbackSpeed = (engine?.players.count ?? 2) > 4 ? 0.55 : 0.75
+        } else {
+            playbackSpeed = 1
+        }
         engine?.apply(action)
         guard let engine else { return }
+        persistSave()
         if selectedUnit >= engine.players[0].units.count {
             selectedUnit = max(0, engine.players[0].units.count - 1)
         }
@@ -1257,7 +1527,8 @@ struct BoardView: View {
     }
 
     @MainActor
-    private func wait(_ seconds: Double) async {
+    private func wait(_ rawSeconds: Double) async {
+        let seconds = rawSeconds * playbackSpeed
         var elapsed = 0.0
         while elapsed < seconds {
             if skipRequested || Task.isCancelled { return }
@@ -1326,7 +1597,8 @@ struct BoardView: View {
         let targetOffset = followTarget(for: toCenter) ?? offset
         activeSegment = MoveSegment(
             key: key, from: fromCenter, to: toCenter,
-            start: Date(), duration: duration, hopHeight: hop,
+            start: Date(), duration: duration * playbackSpeed,
+            hopHeight: hop,
             fromOffset: offset, toOffset: targetOffset)
         await wait(duration)
         displayPositions[key] = to
@@ -1349,7 +1621,7 @@ struct BoardView: View {
             let segment = MoveSegment(
                 key: PawnKey(player: -1, unitID: -1),
                 from: center, to: center, start: Date(),
-                duration: 0.35, hopHeight: 0,
+                duration: 0.35 * playbackSpeed, hopHeight: 0,
                 fromOffset: offset, toOffset: target)
             activeSegment = segment
             await wait(0.35)
@@ -1362,7 +1634,8 @@ struct BoardView: View {
         bannerText = presentation.label
         highlight = HighlightState(center: center,
                                    kind: presentation.kind,
-                                   start: Date(), duration: duration)
+                                   start: Date(),
+                                   duration: duration * playbackSpeed)
         await wait(duration)
         highlight = nil
         bannerText = nil
@@ -1404,7 +1677,7 @@ struct BoardView: View {
               let player = current.currentPlayer,
               current.players[player].kind == .computer,
               let action = current.computerAction() {
-            try? await Task.sleep(nanoseconds: 450_000_000)
+            try? await Task.sleep(nanoseconds: 200_000_000)
             if Task.isCancelled || isAnimating { return }
             let before = engine?.events.count ?? 0
             apply(action)
@@ -1435,12 +1708,44 @@ struct BoardView: View {
             .onEnded { _ in scaleStart = scale }
     }
 
+    private func resumeGame(slot: Int, graph: RouteGraph) {
+        let summary = SaveStore.load(slot: slot)
+        guard let snapshot = summary.snapshot else {
+            loadError = summary.errorMessage
+                ?? "이어할 저장이 없어"
+            return
+        }
+        guard snapshot.mapID == info.id else {
+            loadError = "이 슬롯은 다른 맵의 저장이야"
+            return
+        }
+        if let error = snapshot.validationError(
+            currentGraph: graph,
+            chessmanIDs: Set(store.chessmen().map(\.id)),
+            cardIDs: Set(store.cardPool().map(\.id))) {
+            // 깨진/맞지 않는 저장은 지우지 않고 이유만 보여준다.
+            loadError = error
+            return
+        }
+        engine = snapshot.engine
+        saveSlot = slot
+        lastBudget = snapshot.budget
+        lastPlayerCount = snapshot.engine.players.count
+        lastRoster = snapshot.engine.players.first?.roster ?? []
+        selectedUnit = 0
+        syncDisplayPositions()
+    }
+
     private func load(size: CGSize) {
         do {
             let data = try store.mapData(for: info)
             mapData = data
-            graph = try store.routeGraph(for: info, map: data)
+            let loadedGraph = try store.routeGraph(for: info, map: data)
+            graph = loadedGraph
             fitBoard(data, size: size)
+            if let resumeSlot {
+                resumeGame(slot: resumeSlot, graph: loadedGraph)
+            }
         } catch {
             loadError = (error as? LocalizedError)?.errorDescription
                 ?? error.localizedDescription
@@ -1532,7 +1837,7 @@ struct BoardView: View {
             context.draw(Image(uiImage: item.frame.image), in: rect)
         }
 
-        // 플레이어 말 표시. 사람은 파랑, 컴퓨터는 빨강 링.
+        // 플레이어 말 표시. 플레이어마다 다른 색 링과 번호 배지.
         // 합류한 파티는 리더 스프라이트에 인원수를 붙여 보여준다.
         if let engine, let graph {
             // 강조 링(합류/전투/카드/어빌리티/승리)
@@ -1584,9 +1889,12 @@ struct BoardView: View {
                         hop = sin(raw * .pi) * segment.hopHeight
                         stretch = 1 + sin(raw * .pi) * 0.08
                     }
-                    let shiftX = CGFloat(player.id * 44 + unitIndex * 22 - 33)
+                    // 같은 칸에 여러 명이 있어도 겹치지 않게 4열로 편다.
+                    let shiftX = CGFloat(player.id % 4) * 34 - 51
+                        + CGFloat(unitIndex) * 12
+                    let shiftY = CGFloat(player.id / 4) * 20
                     let baseCenter = CGPoint(x: center.x + shiftX,
-                                             y: center.y - 34)
+                                             y: center.y - 34 + shiftY)
                     let pawnCenter = CGPoint(x: baseCenter.x,
                                              y: baseCenter.y - hop)
                     // 그림자/링은 땅에 남고 점프할수록 옅어진다.
@@ -1609,8 +1917,19 @@ struct BoardView: View {
                     }
                     context.stroke(
                         Path(ellipseIn: shadowRect),
-                        with: .color(player.id == 0 ? .blue : .red),
-                        lineWidth: 4)
+                        with: .color(playerColor(player.id)),
+                        lineWidth: 5)
+                    // 플레이어 번호 배지
+                    let badgeRect = CGRect(
+                        x: pawnCenter.x - 34, y: pawnCenter.y - 48,
+                        width: 26, height: 26)
+                    context.fill(Path(ellipseIn: badgeRect),
+                                 with: .color(playerColor(player.id)))
+                    context.draw(
+                        Text("\(player.id + 1)")
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundColor(.white),
+                        at: CGPoint(x: badgeRect.midX, y: badgeRect.midY))
                     if unit.members.count > 1 {
                         context.draw(
                             Text("\(unit.members.count)")
@@ -1627,7 +1946,8 @@ struct BoardView: View {
                 let rect = CGRect(x: center.x - 26, y: center.y - 62,
                                   width: 52, height: 52)
                 context.fill(Path(ellipseIn: rect),
-                             with: .color(.purple.opacity(0.85)))
+                             with: .color(playerColor(keeper.owner)
+                                 .opacity(0.85)))
                 context.draw(
                     Text("K\(keeper.defenseDice)")
                         .font(.system(size: 24, weight: .bold))
@@ -1642,7 +1962,8 @@ struct BoardView: View {
                 context.fill(Path(ellipseIn: rect),
                              with: .color(.black.opacity(0.9)))
                 context.stroke(Path(ellipseIn: rect),
-                               with: .color(.orange), lineWidth: 4)
+                               with: .color(playerColor(bomb.owner)),
+                               lineWidth: 5)
             }
         }
     }
@@ -1846,9 +2167,13 @@ struct PartySelectionView: View {
     @Environment(\.dismiss) private var dismiss
     let initialRoster: [Chessman]
     let initialBudget: Int
-    let onStart: ([Chessman], Int) -> Void
+    let initialPlayerCount: Int
+    let initialSlot: Int
+    let onStart: ([Chessman], Int, Int, Int) -> Void
 
     @State private var budget: Int
+    @State private var playerCount: Int
+    @State private var slot: Int
     @State private var selected: [Chessman] = []
     @State private var searchText = ""
     @State private var sort: SortOrder = .summonPoint
@@ -1862,11 +2187,17 @@ struct PartySelectionView: View {
     }
 
     init(initialRoster: [Chessman], initialBudget: Int,
-         onStart: @escaping ([Chessman], Int) -> Void) {
+         initialPlayerCount: Int, initialSlot: Int,
+         onStart: @escaping ([Chessman], Int, Int, Int) -> Void) {
         self.initialRoster = initialRoster
         self.initialBudget = initialBudget
+        self.initialPlayerCount = initialPlayerCount
+        self.initialSlot = initialSlot
         self.onStart = onStart
         _budget = State(initialValue: initialBudget)
+        _playerCount = State(initialValue: min(8, max(2, initialPlayerCount)))
+        _slot = State(initialValue: min(SaveStore.slotCount,
+                                        max(1, initialSlot)))
         _selected = State(initialValue: initialRoster)
     }
 
@@ -1913,7 +2244,7 @@ struct PartySelectionView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("게임 시작") {
-                        onStart(selected, budget)
+                        onStart(selected, budget, playerCount, slot)
                         dismiss()
                     }
                     .disabled(!isValid)
@@ -1930,6 +2261,21 @@ struct PartySelectionView: View {
                 }
             }
             .pickerStyle(.segmented)
+
+            Stepper("전체 인원 \(playerCount)명 (나 + 컴퓨터 \(playerCount - 1)명)",
+                    value: $playerCount, in: 2...8)
+            HStack {
+                Text("저장 슬롯")
+                Picker("저장 슬롯", selection: $slot) {
+                    ForEach(1...SaveStore.slotCount, id: \.self) { value in
+                        Text("\(value)").tag(value)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
+            Text("진행 중 게임은 고른 슬롯에 자동 저장돼. 같은 슬롯의 이전 저장은 덮어써.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
 
             HStack {
                 Text("선택 \(selected.count)/\(PartyRules.maxRoster)명")

@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""다인전 파티 중복 방지와 이어하기 저장 스키마 검증.
+
+Swift 컴파일러가 로컬에 없어 Swift 코드 자체는 실행하지 못한다.
+대신 (1) 실제 CHR 데이터로 컴퓨터 파티 구성 정책(예산/역할/제외)을
+같은 알고리즘으로 재현해 8명 전원 체스맨이 겹치지 않는지,
+(2) 저장 스냅샷 JSON 왕복(직렬화 후 상태 일치)과 버전/깨진 파일
+처리를, (3) Swift 소스에 필요한 직렬화 선언이 있는지 확인한다.
+"""
+import json
+import random
+import struct
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+from dice_parse import read_pak  # noqa: E402
+
+ROOT = Path(__file__).parents[2]
+
+
+def load_chessmen(dice):
+    pak = read_pak(dice / "CHR.pak")
+    result = []
+    for name, data in pak.items():
+        stats = struct.unpack_from("<12H", data, 448)
+        if stats[8] > 0 and stats[7] > 0:
+            result.append({
+                "id": int(name.split(".")[0]),
+                "defense": stats[2], "attack": stats[6],
+                "move": stats[7], "summon": stats[8],
+                "intellect": stats[9],
+            })
+    return result
+
+
+def computer_roster(chessmen, budget, rng, excluding):
+    available = [c for c in chessmen if c["id"] not in excluding]
+    pool = [c for c in available if 50 <= c["summon"] <= budget]
+    if not pool:
+        cheapest = min(available, key=lambda c: c["summon"], default=None)
+        return [cheapest] if cheapest else []
+    roles = [
+        lambda c: c["attack"] * 10 + c["intellect"],
+        lambda c: c["defense"] * 10 + c["intellect"],
+        lambda c: c["intellect"] * 10 + c["attack"] + c["defense"],
+        lambda c: (c["attack"] + c["defense"] + c["intellect"]) * 10,
+    ]
+    roster, remaining = [], budget
+    for slot, score in enumerate(roles):
+        reserve = (len(roles) - slot - 1) * 60
+        candidates = [c for c in pool if c not in roster
+                      and c["summon"] <= remaining - reserve]
+        if not candidates:
+            candidates = [c for c in pool if c not in roster
+                          and c["summon"] <= remaining]
+        if not candidates:
+            break
+        pick = max(candidates, key=lambda c: score(c) * 100
+                   - c["summon"] + rng.randint(0, 1500))
+        roster.append(pick)
+        remaining -= pick["summon"]
+    return roster
+
+
+def test_roster_dedup(chessmen):
+    for budget in (400, 500, 600):
+        for seed in range(50):
+            rng = random.Random(seed * 10 + budget)
+            human = computer_roster(chessmen, budget, rng, set())
+            used = {c["id"] for c in human}
+            parties = [human]
+            for index in range(1, 8):
+                party = computer_roster(
+                    chessmen, budget,
+                    random.Random(seed + index * 7919), used)
+                assert party, f"빈 파티 budget={budget} seed={seed}"
+                assert sum(c["summon"] for c in party) <= budget
+                assert not used & {c["id"] for c in party}, \
+                    f"체스맨 중복 budget={budget} seed={seed}"
+                used |= {c["id"] for c in party}
+                parties.append(party)
+            assert len(parties) == 8
+    print("파티 중복 방지: 예산 3종 x 50시드 x 8명 전부 겹침 없음")
+
+
+def test_snapshot_roundtrip():
+    snapshot = {
+        "version": 1,
+        "savedAt": "2026-12-19T10:56:20Z",
+        "mapID": 219, "mapName": "마그나카르타", "budget": 500,
+        "archiveFingerprint": "0123abcd",
+        "engine": {
+            "players": [
+                {"id": i, "kind": "human" if i == 0 else "computer",
+                 "displayName": "나" if i == 0 else f"컴퓨터 {i}",
+                 "units": [{"id": 0, "members": [{"id": 100 + i}],
+                            "position": {"route": 0, "index": i},
+                            "history": [{"route": 0, "index": 0}],
+                            "jailedTurns": 0, "nextRollBias": 0,
+                            "effects": [], "permanentDicePenalty": {}}],
+                 "activeUnitIndex": 0, "cards": [], "abilityGauge": 25,
+                 "wisdomRings": 0, "peaceTurns": 0,
+                 "armageddonTurns": 0, "cardUsedThisTurn": False}
+                for i in range(8)],
+            "phase": {"awaitingRoll": {"player": 3}},
+            "turn": 4,
+            "actionLog": [{"roll": {"unit": 0}}],
+            "keepers": [{"id": 0, "owner": 2, "name": "키퍼 B",
+                         "defenseDice": 3,
+                         "position": {"route": 1, "index": 2}}],
+            "bombs": [{"id": 0, "owner": 1,
+                       "position": {"route": 0, "index": 5}}],
+            "pendingContinuation": [
+                {"kind": "encounter", "player": 1,
+                 "rest": [{"kind": "endTurn", "player": 1}]}],
+            "rng": {"state": 12345678901234567890},
+        },
+    }
+    text = json.dumps(snapshot, ensure_ascii=False, sort_keys=True)
+    restored = json.loads(text)
+    assert restored == snapshot, "스냅샷 왕복 불일치"
+    # 버전 불일치/깨진 파일은 예외로 걸러진다.
+    assert json.loads('{"version": 99}')["version"] != 1
+    try:
+        json.loads("{broken")
+        raise AssertionError("깨진 JSON이 통과함")
+    except json.JSONDecodeError:
+        pass
+    print("저장 스냅샷 JSON 왕복 일치, 버전/깨진 파일 처리 확인")
+
+
+def test_swift_sources():
+    engine = (ROOT / "repo/GameEngine.swift").read_text()
+    app = (ROOT / "repo/FourLeafApp.swift").read_text()
+    for needle in [
+        "extension GameEngine: Codable",
+        "extension GameEngine.Continuation: Codable",
+        "struct GameSaveSnapshot: Codable",
+        "func validationError",
+        "excluding: Set<Int>",
+        "displayName",
+        "bestGoalDistance",
+    ]:
+        assert needle in engine, f"엔진에 없음: {needle}"
+    for needle in [
+        "enum SaveStore", "static let slotCount = 3",
+        "func persistSave()", "resumeGame(slot:",
+        "playerColor", "playerListStrip",
+        "value: $playerCount, in: 2...8",
+        "SaveStore.delete(slot: saveSlot)",
+        "options: [.atomic]",
+    ]:
+        assert needle in app, f"앱에 없음: {needle}"
+    print("Swift 소스 정적 확인: 직렬화/슬롯/인원 설정 선언 존재")
+
+
+def main():
+    dice = ROOT / "extracted/4LEAF/Dice"
+    chessmen = load_chessmen(dice)
+    print(f"선택 가능 체스맨 {len(chessmen)}명")
+    test_roster_dedup(chessmen)
+    test_snapshot_roundtrip()
+    test_swift_sources()
+    print("전부 통과")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

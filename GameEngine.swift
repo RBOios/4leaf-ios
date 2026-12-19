@@ -309,7 +309,7 @@ struct TimedEffect: Codable, Equatable {
     var position: NodeRef? = nil // Keeper 어빌리티의 발동 타일
 }
 
-struct RouteNode: Hashable, Codable {
+struct RouteNode: Hashable, Codable, Equatable {
     let x: Int
     let y: Int
     let tile: TileKind
@@ -318,12 +318,12 @@ struct RouteNode: Hashable, Codable {
     let linkNode: Int
 }
 
-struct NodeRef: Hashable, Codable {
+struct NodeRef: Hashable, Codable, Equatable {
     let route: Int
     let index: Int
 }
 
-struct RouteGraph: Codable {
+struct RouteGraph: Codable, Equatable {
     let routes: [[RouteNode]]
 
     var start: NodeRef { NodeRef(route: 0, index: 0) }
@@ -506,6 +506,7 @@ struct UnitState: Identifiable, Codable {
 struct PlayerState: Identifiable, Codable {
     let id: Int
     let kind: PlayerKind
+    var displayName: String = "" // 나 / 컴퓨터 1 / 컴퓨터 2 ...
     var units: [UnitState] // 데려온 체스맨이 따로 출발한 말들
     var activeUnitIndex: Int
     var cards: [CardKind]
@@ -565,12 +566,16 @@ enum PartyRules {
 
     // 컴퓨터 파티 구성: 같은 예산 안에서 공격/방어/지력 역할을
     // 골고루 채우는 균형 정책. 시드가 같으면 같은 구성이 나온다.
+    // excluding에 든 체스맨(사람 파티와 먼저 짜인 컴퓨터 파티)은
+    // 고르지 않는다. 다인전에서 같은 체스맨이 중복되지 않게 하기 위함이다.
     static func computerRoster(from chessmen: [Chessman],
-                               budget: Int, seed: UInt64) -> [Chessman] {
+                               budget: Int, seed: UInt64,
+                               excluding: Set<Int> = []) -> [Chessman] {
         var rng = SeededRNG(seed: seed)
-        let pool = chessmen.filter { $0.summonPoint >= 50 && $0.summonPoint <= budget }
+        let available = chessmen.filter { !excluding.contains($0.id) }
+        let pool = available.filter { $0.summonPoint >= 50 && $0.summonPoint <= budget }
         guard !pool.isEmpty else {
-            return chessmen.min { $0.summonPoint < $1.summonPoint }
+            return available.min { $0.summonPoint < $1.summonPoint }
                 .map { [$0] } ?? []
         }
         var roster: [Chessman] = []
@@ -609,7 +614,7 @@ enum PartyRules {
     }
 }
 
-struct JoinPrompt: Equatable {
+struct JoinPrompt: Equatable, Codable {
     let player: Int
     let activeUnitID: Int
     let candidateUnitID: Int
@@ -635,7 +640,7 @@ struct BombState: Identifiable, Codable, Equatable {
 
 // 전투 진행 상태. 주사위를 굴리기 전(발키리/자폭)과 굴린 뒤
 // (체인지/오리발/홀짝 저주/자폭)에 양쪽이 한 번씩 카드를 낼 수 있다.
-struct BattleContext: Equatable {
+struct BattleContext: Equatable, Codable {
     enum Stage: Equatable {
         case preRoll, response
     }
@@ -663,7 +668,7 @@ struct BattleContext: Equatable {
     var defenderLabel: String { keeperName ?? "상대" }
 }
 
-enum GamePhase: Equatable {
+enum GamePhase: Equatable, Codable {
     case awaitingRoll(player: Int)
     case awaitingBranch(player: Int, unit: Int, options: [NodeRef], remainingSteps: Int)
     case awaitingJoin(player: Int, prompt: JoinPrompt)
@@ -674,13 +679,13 @@ enum GamePhase: Equatable {
 // UI 연출용 이벤트. 규칙 판정에는 쓰이지 않고, 행동이 끝난 뒤
 // UI가 순서대로 재생한다. 중단 지점(합류/분기/전투 결정)에서는
 // 엔진이 그 단계에서 멈추므로 연출도 자연히 거기서 끊긴다.
-enum PresentationKind: Equatable {
+enum PresentationKind: String, Equatable, Codable {
     case dice, move, warp, retreat, returnToStart
     case branch, joinPrompt, join, decline
     case battle, card, ability, tile, win
 }
 
-struct PresentationEvent: Equatable {
+struct PresentationEvent: Equatable, Codable {
     let kind: PresentationKind
     let player: Int
     let unitID: Int?
@@ -692,7 +697,7 @@ struct PresentationEvent: Equatable {
     var label: String? = nil
 }
 
-struct GameEvent: Identifiable, Equatable {
+struct GameEvent: Identifiable, Equatable, Codable {
     let id: Int
     let text: String
     let sound: SoundCue?
@@ -725,7 +730,7 @@ struct GameEngine {
     // 같은 상대를 다시 만나도 다시 묻지 않는다.
     private var declinedJoins: Set<String> = []
 
-    private indirect enum Continuation {
+    indirect enum Continuation {
         case movement(player: Int, remainingSteps: Int)
         // 한 칸 이동 뒤 폭탄/키퍼/강제 전투 판정. rest는 남은 처리다.
         case encounter(player: Int, rest: [Continuation])
@@ -744,7 +749,8 @@ struct GameEngine {
          playerKinds: [PlayerKind],
          parties: [[Chessman]],
          cardPool: [CardKind],
-         seed: UInt64) {
+         seed: UInt64,
+         playerNames: [String] = []) {
         self.graph = graph
         self.cardPool = cardPool
         self.rng = SeededRNG(seed: seed)
@@ -769,8 +775,12 @@ struct GameEngine {
                     position: graph.start, history: [graph.start],
                     jailedTurns: 0, nextRollBias: 0)
             }
+            let fallbackName = kind == .human ? "나" : "컴퓨터 \(index)"
             return PlayerState(
-                id: index, kind: kind, units: units, activeUnitIndex: 0,
+                id: index, kind: kind,
+                displayName: playerNames.indices.contains(index)
+                    ? playerNames[index] : fallbackName,
+                units: units, activeUnitIndex: 0,
                 cards: cards, abilityGauge: 0)
         }
         self.rng = rngCopy
@@ -790,6 +800,13 @@ struct GameEngine {
     var winner: Int? {
         if case .finished(let winner) = phase { return winner }
         return nil
+    }
+
+    // 플레이어 말 중 목표까지 가장 가까운 거리(칸). UI 진행도 표시용.
+    func bestGoalDistance(player: Int) -> Int? {
+        guard players.indices.contains(player) else { return nil }
+        return players[player].units
+            .compactMap { goalDistances[$0.position] }.min()
     }
 
     func tile(at ref: NodeRef) -> TileKind {
@@ -2041,7 +2058,7 @@ struct GameEngine {
                 players[other].abilityGauge = max(
                     0, players[other].abilityGauge - amount)
             }
-            log("상대 어빌리티 게이지 -\(amount)%", sound: .curse)
+            log("상대 전원 어빌리티 게이지 -\(amount)%", sound: .curse)
         case .wisdomRing:
             players[player].wisdomRings += 1
             log("\(name(player)) 지혜의반지 장착 (누적 \(players[player].wisdomRings))",
@@ -2245,7 +2262,7 @@ struct GameEngine {
                 players[other].abilityGauge = max(
                     0, players[other].abilityGauge - 50)
             }
-            log("상대 어빌리티 게이지 -50%", sound: .curse)
+            log("상대 전원 어빌리티 게이지 -50%", sound: .curse)
         case .armageddon:
             applyArmageddon(user: player)
         case .peace:
@@ -2301,7 +2318,10 @@ struct GameEngine {
 
     private func name(_ player: Int, unit: Int) -> String {
         let leader = players[player].units[unit].leader.name
-        return players[player].kind == .computer ? "컴퓨터(\(leader))" : leader
+        let label = players[player].displayName
+        if players[player].kind == .human { return leader }
+        return label.isEmpty ? "컴퓨터 \(player)(\(leader))"
+            : "\(label)(\(leader))"
     }
 
     private mutating func log(_ text: String, sound: SoundCue? = nil,
@@ -2322,5 +2342,235 @@ struct GameEngine {
             from: from, to: to ?? unit.position,
             rolls: rolls, secondaryRolls: secondaryRolls,
             sides: sides, label: label)
+    }
+}
+
+// MARK: - 이어하기 저장 (직렬화)
+//
+// 엔진 전체 상태(말 위치/합류, 턴, 손패, 게이지, 지속 효과,
+// 왕폭탄/키퍼, RNG 상태, 행동 로그, 중단 지점의 후속 처리까지)를
+// 그대로 저장한다. goalDistances만 그래프에서 다시 계산한다.
+
+extension GameEngine.Continuation: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case kind, player, remainingSteps, rest
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try container.decode(String.self, forKey: .kind)
+        let player = try container.decode(Int.self, forKey: .player)
+        switch kind {
+        case "movement":
+            self = .movement(
+                player: player,
+                remainingSteps: try container.decode(
+                    Int.self, forKey: .remainingSteps))
+        case "encounter":
+            self = .encounter(
+                player: player,
+                rest: try container.decode(
+                    [GameEngine.Continuation].self, forKey: .rest))
+        case "afterWarp":
+            self = .afterWarp(player: player)
+        case "afterLandMerge":
+            self = .afterLandMerge(player: player)
+        case "battleAndEnd":
+            self = .battleAndEnd(player: player)
+        case "retreat":
+            self = .retreat(
+                player: player,
+                remainingSteps: try container.decode(
+                    Int.self, forKey: .remainingSteps))
+        case "endTurn":
+            self = .endTurn(player: player)
+        default:
+            throw DecodingError.dataCorruptedError(
+                forKey: .kind, in: container,
+                debugDescription: "알 수 없는 후속 처리: \(kind)")
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .movement(let player, let remainingSteps):
+            try container.encode("movement", forKey: .kind)
+            try container.encode(player, forKey: .player)
+            try container.encode(remainingSteps, forKey: .remainingSteps)
+        case .encounter(let player, let rest):
+            try container.encode("encounter", forKey: .kind)
+            try container.encode(player, forKey: .player)
+            try container.encode(rest, forKey: .rest)
+        case .afterWarp(let player):
+            try container.encode("afterWarp", forKey: .kind)
+            try container.encode(player, forKey: .player)
+        case .afterLandMerge(let player):
+            try container.encode("afterLandMerge", forKey: .kind)
+            try container.encode(player, forKey: .player)
+        case .battleAndEnd(let player):
+            try container.encode("battleAndEnd", forKey: .kind)
+            try container.encode(player, forKey: .player)
+        case .retreat(let player, let remainingSteps):
+            try container.encode("retreat", forKey: .kind)
+            try container.encode(player, forKey: .player)
+            try container.encode(remainingSteps, forKey: .remainingSteps)
+        case .endTurn(let player):
+            try container.encode("endTurn", forKey: .kind)
+            try container.encode(player, forKey: .player)
+        }
+    }
+}
+
+extension GameEngine: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case graph, cardPool, players, phase, turn, actionLog, events
+        case mapAttribute, keepers, bombs, nextKeeperID, nextBombID
+        case battleContinuation, battleResumeMovement, rng
+        case tileOverrides, pendingContinuation, declinedJoins
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        graph = try container.decode(RouteGraph.self, forKey: .graph)
+        cardPool = try container.decode([CardKind].self, forKey: .cardPool)
+        players = try container.decode([PlayerState].self, forKey: .players)
+        phase = try container.decode(GamePhase.self, forKey: .phase)
+        turn = try container.decode(Int.self, forKey: .turn)
+        actionLog = try container.decode([GameAction].self, forKey: .actionLog)
+        events = try container.decode([GameEvent].self, forKey: .events)
+        mapAttribute = try container.decode(
+            ChessmanAttribute.self, forKey: .mapAttribute)
+        keepers = try container.decode([KeeperState].self, forKey: .keepers)
+        bombs = try container.decode([BombState].self, forKey: .bombs)
+        nextKeeperID = try container.decode(Int.self, forKey: .nextKeeperID)
+        nextBombID = try container.decode(Int.self, forKey: .nextBombID)
+        battleContinuation = try container.decode(
+            [Continuation].self, forKey: .battleContinuation)
+        battleResumeMovement = try container.decodeIfPresent(
+            Int.self, forKey: .battleResumeMovement)
+        rng = try container.decode(SeededRNG.self, forKey: .rng)
+        tileOverrides = try container.decode(
+            [NodeRef: TileKind].self, forKey: .tileOverrides)
+        pendingContinuation = try container.decode(
+            [Continuation].self, forKey: .pendingContinuation)
+        declinedJoins = try container.decode(
+            Set<String>.self, forKey: .declinedJoins)
+        goalDistances = graph.goalDistances()
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(graph, forKey: .graph)
+        try container.encode(cardPool, forKey: .cardPool)
+        try container.encode(players, forKey: .players)
+        try container.encode(phase, forKey: .phase)
+        try container.encode(turn, forKey: .turn)
+        try container.encode(actionLog, forKey: .actionLog)
+        try container.encode(events, forKey: .events)
+        try container.encode(mapAttribute, forKey: .mapAttribute)
+        try container.encode(keepers, forKey: .keepers)
+        try container.encode(bombs, forKey: .bombs)
+        try container.encode(nextKeeperID, forKey: .nextKeeperID)
+        try container.encode(nextBombID, forKey: .nextBombID)
+        try container.encode(battleContinuation, forKey: .battleContinuation)
+        try container.encodeIfPresent(
+            battleResumeMovement, forKey: .battleResumeMovement)
+        try container.encode(rng, forKey: .rng)
+        try container.encode(tileOverrides, forKey: .tileOverrides)
+        try container.encode(pendingContinuation, forKey: .pendingContinuation)
+        try container.encode(declinedJoins, forKey: .declinedJoins)
+    }
+}
+
+// 저장 슬롯 하나에 들어가는 내용. 버전과 dice.pak 지문을 함께 남겨
+// pak이 바뀌었거나 형식이 안 맞으면 크래시 없이 걸러낸다.
+struct GameSaveSnapshot: Codable {
+    static let currentVersion = 1
+
+    var version: Int
+    var savedAt: Date
+    var mapID: Int
+    var mapName: String
+    var budget: Int
+    var archiveFingerprint: String
+    var engine: GameEngine
+
+    // 현재 pak 기준으로 이어서 해도 안전한지 검사한다.
+    // 문제가 있으면 이유를, 없으면 nil을 돌려준다.
+    func validationError(currentGraph: RouteGraph,
+                         chessmanIDs: Set<Int>,
+                         cardIDs: Set<Int>) -> String? {
+        guard version == Self.currentVersion else {
+            return "저장 버전이 맞지 않아 (저장 \(version), 현재 \(Self.currentVersion))"
+        }
+        guard engine.graph == currentGraph else {
+            return "맵 데이터가 저장할 때와 달라서 이어할 수 없어"
+        }
+        let players = engine.players
+        guard (2...8).contains(players.count) else {
+            return "인원수가 범위를 벗어났어"
+        }
+        guard engine.turn >= 1 else { return "턴 정보가 깨졌어" }
+        var seenChessmen: Set<Int> = []
+        for (index, player) in players.enumerated() {
+            guard player.id == index else { return "플레이어 순서가 깨졌어" }
+            guard !player.units.isEmpty,
+                  player.units.indices.contains(player.activeUnitIndex)
+            else { return "말 정보가 깨졌어" }
+            guard (0...100).contains(player.abilityGauge) else {
+                return "게이지 정보가 깨졌어"
+            }
+            guard player.roster.count <= PartyRules.maxRoster else {
+                return "파티 인원이 범위를 벗어났어"
+            }
+            for unit in player.units {
+                guard (1...PartyRules.maxPartySize).contains(unit.members.count)
+                else { return "합류 상태가 깨졌어" }
+                guard currentGraph.contains(unit.position),
+                      unit.history.allSatisfy({ currentGraph.contains($0) })
+                else { return "말 위치가 맵 범위를 벗어났어" }
+                for member in unit.members {
+                    guard chessmanIDs.contains(member.id) else {
+                        return "지금 dice.pak에 없는 체스맨이 들어 있어"
+                    }
+                    guard seenChessmen.insert(member.id).inserted else {
+                        return "같은 체스맨이 중복돼 있어"
+                    }
+                }
+            }
+            for card in player.cards where !cardIDs.isEmpty {
+                guard cardIDs.contains(card.id) else {
+                    return "지금 dice.pak에 없는 카드가 들어 있어"
+                }
+            }
+        }
+        for keeper in engine.keepers {
+            guard players.indices.contains(keeper.owner),
+                  currentGraph.contains(keeper.position)
+            else { return "키퍼 정보가 깨졌어" }
+        }
+        for bomb in engine.bombs {
+            guard players.indices.contains(bomb.owner),
+                  currentGraph.contains(bomb.position)
+            else { return "왕폭탄 정보가 깨졌어" }
+        }
+        switch engine.phase {
+        case .awaitingRoll(let player), .awaitingJoin(let player, _),
+             .awaitingBattle(let player, _):
+            guard players.indices.contains(player) else {
+                return "차례 정보가 깨졌어"
+            }
+        case .awaitingBranch(let player, let unit, let options, _):
+            guard players.indices.contains(player),
+                  players[player].units.indices.contains(unit),
+                  options.allSatisfy({ currentGraph.contains($0) })
+            else { return "분기 정보가 깨졌어" }
+        case .finished(let winner):
+            guard players.indices.contains(winner) else {
+                return "승자 정보가 깨졌어"
+            }
+        }
+        return nil
     }
 }

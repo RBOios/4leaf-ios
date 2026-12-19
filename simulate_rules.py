@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""규칙 엔진 1단계 이동 규칙 시뮬레이션.
+"""이동 규칙 다인전 시뮬레이션.
 
 MVE 경로 그래프 위에서 주사위 이동, 분기 선택(목표에 가까운 쪽),
-워프 착지, 전진 타일, 감옥, 목표 도달을 흉내 내어 맵 25개 전부
-게임이 끝나지 않고 막히는 경우가 없는지 검증한다.
+워프 착지, 전진 타일, 감옥, 같은 칸 전투(패배 시 후진/시작 귀환),
+목표 도달을 흉내 내어 맵 25개 x 인원수(2/4/8명)에서 게임이
+끝나지 않고 막히는 경우가 없는지 검증한다.
 게임 데이터 자체는 포함하지 않는다.
 """
 import random
@@ -60,48 +61,94 @@ def goal_distances(routes, tiles):
     return dist
 
 
-def simulate_one(dmp, routes, rng, move_dice=1, max_turns=10000):
-    tiles = build_graph(dmp, routes)
-    dist = goal_distances(routes, tiles)
-    pos = (0, 0)
-    jailed = 0
-    for turn in range(1, max_turns + 1):
-        if jailed > 0:
-            jailed -= 1
-            if rng.randint(1, 6) == rng.randint(1, 6):
-                jailed = 0
-            else:
-                continue
-        steps = (rng.randint(1, 6) if move_dice == 1
-                 else rng.randint(1, 4) + rng.randint(1, 4))
-        while steps > 0:
-            options = successors(routes, pos)
-            if not options:
-                return None  # 막힘
-            pos = min(options, key=lambda r: dist.get(r, 10 ** 9))
-            steps -= 1
-            if tiles[pos] == "종료":
-                return turn
-            if steps == 0:
-                # 착지 효과
-                tile = tiles[pos]
-                nd = routes[pos[0]]["nodes"][pos[1]]
-                if nd["link_type"] == 10:
-                    pos = (nd["link_route"], nd["link_node"])
-                    if tiles[pos] == "종료":
-                        return turn
-                elif tile == "3칸전진":
-                    steps = 3
-                elif tile == "4칸전진":
-                    steps = 4
-                elif tile == "감옥":
-                    jailed = 3
+def simulate_game(tiles, routes, dist, rng, player_count,
+                  max_rounds=10000):
+    """player_count명이 번갈아 이동한다. 먼저 종료에 닿으면 끝난다.
+
+    반환: (라운드 수, 승자) 또는 막힘/상한 초과 시 None.
+    """
+    positions = [(0, 0)] * player_count
+    histories = [[(0, 0)] for _ in range(player_count)]
+    jailed = [0] * player_count
+    move_dice = [rng.choice((1, 2)) for _ in range(player_count)]
+
+    def retreat(player, steps):
+        hist = histories[player]
+        for _ in range(steps):
+            if len(hist) <= 1:
+                break
+            hist.pop()
+        positions[player] = hist[-1]
+
+    for round_no in range(1, max_rounds + 1):
+        for player in range(player_count):
+            if jailed[player] > 0:
+                jailed[player] -= 1
+                if rng.randint(1, 6) == rng.randint(1, 6):
+                    jailed[player] = 0
+                else:
+                    continue
+            steps = (rng.randint(1, 6) if move_dice[player] == 1
+                     else rng.randint(1, 4) + rng.randint(1, 4))
+            while steps > 0:
+                options = successors(routes, positions[player])
+                if not options:
+                    return None  # 막힘
+                positions[player] = min(
+                    options, key=lambda r: dist.get(r, 10 ** 9))
+                histories[player].append(positions[player])
+                steps -= 1
+                if tiles[positions[player]] == "종료":
+                    return round_no, player
+                if steps == 0:
+                    tile = tiles[positions[player]]
+                    nd = routes[positions[player][0]][
+                        "nodes"][positions[player][1]]
+                    if nd["link_type"] == 10:
+                        positions[player] = (nd["link_route"],
+                                             nd["link_node"])
+                        histories[player].append(positions[player])
+                        if tiles[positions[player]] == "종료":
+                            return round_no, player
+                    elif tile == "3칸전진":
+                        steps = 3
+                    elif tile == "4칸전진":
+                        steps = 4
+                    elif tile == "감옥":
+                        jailed[player] = 3
+            # 같은 칸 상대와 전투: 패배하면 차이만큼 후진,
+            # 7 이상이면 시작 지점으로 돌아간다.
+            opponents = [q for q in range(player_count)
+                         if q != player
+                         and positions[q] == positions[player]
+                         and positions[player] != (0, 0)]
+            if opponents:
+                attack = sum(rng.randint(1, 6)
+                             for _ in range(rng.randint(1, 4)))
+                defense = sum(rng.randint(1, 6)
+                              for _ in range(rng.randint(1, 4)))
+                if attack < defense:
+                    diff = defense - attack
+                    if diff >= 7:
+                        positions[player] = (0, 0)
+                        histories[player] = [(0, 0)]
+                    else:
+                        retreat(player, diff)
+                elif attack > defense:
+                    diff = attack - defense
+                    loser = opponents[0]
+                    if diff >= 7:
+                        positions[loser] = (0, 0)
+                        histories[loser] = [(0, 0)]
+                    else:
+                        retreat(loser, diff)
     return None
 
 
 def main():
     dice = Path(sys.argv[1] if len(sys.argv) > 1
                 else Path(__file__).parents[2] / "extracted/4LEAF/Dice")
+    games = int(sys.argv[2]) if len(sys.argv) > 2 else 200
     maps = parse_maplist((dice / "MapList.d1").read_bytes())
     pak = read_pak(dice / "DMP.pak")
     failures = 0
@@ -109,18 +156,26 @@ def main():
         mid = f"{info['id']:04d}"
         dmp = parse_dmp(pak[mid + ".dmp"])
         routes = parse_mve(pak[mid + ".mve"])
-        turns = []
-        for seed in range(200):
-            for move_dice in (1, 2):
-                result = simulate_one(dmp, routes, random.Random(seed * 10 + move_dice),
-                                      move_dice)
+        tiles = build_graph(dmp, routes)
+        dist = goal_distances(routes, tiles)
+        line = [f"{mid} {info['name']}:"]
+        for player_count in (2, 4, 8):
+            rounds = []
+            for seed in range(games):
+                rng = random.Random(
+                    seed * 100 + player_count)
+                result = simulate_game(
+                    tiles, routes, dist, rng, player_count)
                 if result is None:
                     failures += 1
-                    print(f"{mid} {info['name']}: seed={seed} dice={move_dice} 막힘")
+                    print(f"{mid} {player_count}명 seed={seed} 막힘")
                 else:
-                    turns.append(result)
-        print(f"{mid} {info['name']}: 400판 완주, 평균 {sum(turns)/len(turns):.1f}턴, "
-              f"최대 {max(turns)}턴")
+                    rounds.append(result[0])
+            line.append(
+                f"{player_count}명 {len(rounds)}/{games}판 완주"
+                f"(평균 {sum(rounds)/max(1,len(rounds)):.1f}라운드,"
+                f" 최대 {max(rounds) if rounds else 0})")
+        print(" ".join(line))
     print("실패:", failures)
     return 1 if failures else 0
 
