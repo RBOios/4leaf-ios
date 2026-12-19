@@ -10,6 +10,7 @@ targets:
     sources:
       - path: FourLeafApp.swift
       - path: GameEngine.swift
+      - path: SoundManager.swift
       - path: AppIcon.png
         buildPhase: resources
     info:

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """합류 판정 시나리오 검증.
 
-GameEngine.swift의 합류 규칙(이동 중 지나가는 모든 칸에서 판정,
-최대 3명, 합류해도 남은 이동 계속, 후진 경로에서도 판정)을
+GameEngine.swift의 합류 규칙(이동 중 지나가는 모든 칸에서 합류
+여부를 묻고, 거절하면 같은 이동에서 다시 묻지 않으며, 최대 3명,
+합류해도 남은 이동 계속, 후진 경로에서도 판정)을
 선형 경로 모델로 미러링해 시나리오를 확인한다.
 게임 데이터는 포함하지 않는다.
 """
@@ -11,36 +12,53 @@ MAX_PARTY = 3
 
 
 class Unit:
+    next_id = 0
+
     def __init__(self, members, pos):
+        self.id = Unit.next_id
+        Unit.next_id += 1
         self.members = list(members)
         self.pos = pos
         self.history = [pos]
 
 
 class Player:
-    def __init__(self, units):
+    def __init__(self, units, choices=None):
         self.units = units
         self.active = 0
         self.log = []
+        self.choices = list(choices or [])  # 합류 프롬프트 응답 큐
+        self.prompts = 0
+        self.declined = set()  # 이번 이동에서 거절한 (활성, 후보) 쌍
 
     @property
     def unit(self):
         return self.units[self.active]
 
     def merge(self):
-        index = 0
-        while index < len(self.units):
+        # 후보를 한 명씩 묻는다. 응답이 없으면 합류로 본다.
+        while True:
             active = self.active
-            other = self.units[index]
-            if (index != active and other.pos == self.unit.pos
-                    and len(self.unit.members) + len(other.members) <= MAX_PARTY):
-                self.unit.members.extend(other.members)
-                del self.units[index]
-                if index < active:
+            candidate = None
+            for index, other in enumerate(self.units):
+                if (index != active and other.pos == self.unit.pos
+                        and len(self.unit.members) + len(other.members) <= MAX_PARTY
+                        and (self.unit.id, other.id) not in self.declined):
+                    candidate = index
+                    break
+            if candidate is None:
+                return
+            self.prompts += 1
+            join = self.choices.pop(0) if self.choices else True
+            if join:
+                self.unit.members.extend(self.units[candidate].members)
+                del self.units[candidate]
+                if candidate < active:
                     self.active = active - 1
                 self.log.append(f"합류 {self.unit.members}")
             else:
-                index += 1
+                self.declined.add((self.unit.id, self.units[candidate].id))
+                self.log.append("합류 거절")
 
     def move_steps(self, steps):
         for _ in range(steps):
@@ -97,6 +115,28 @@ def main():
     p = Player([Unit(["A"], 0), Unit(["B"], 1), Unit(["C"], 3)])
     p.move_steps(5)
     check("연쇄 합류", p.unit.members == ["A", "B", "C"] and p.unit.pos == 5)
+
+    # 7) 거절하면 따로 행동하고, 같은 이동에서 다시 만나도 묻지 않는다.
+    #    B가 있는 칸(2)을 지나갔다가 후진으로 다시 지나가도 프롬프트는 1번.
+    p = Player([Unit(["A"], 0), Unit(["B"], 2)], choices=[False])
+    p.move_steps(4)
+    check("거절 시 미합류", len(p.units) == 2 and p.unit.pos == 4)
+    p.retreat(3)  # 4 -> 1, B 칸(2)을 다시 지나감
+    check("같은 이동에서 재질문 없음", p.prompts == 1 and len(p.units) == 2)
+
+    # 8) 거절한 상대와 다른 아군은 이어서 묻는다.
+    p = Player([Unit(["A"], 0), Unit(["B"], 2), Unit(["C"], 2)],
+               choices=[False, True])
+    p.move_steps(2)
+    check("거절 후 다른 아군 합류",
+          p.unit.members == ["A", "C"] and p.prompts == 2)
+
+    # 9) 새 이동(declined 초기화)에서는 다시 묻는다.
+    p = Player([Unit(["A"], 0), Unit(["B"], 2)], choices=[False, True])
+    p.move_steps(2)
+    p.declined = set()
+    p.merge()
+    check("다음 이동에서 재질문", p.unit.members == ["A", "B"] and p.prompts == 2)
 
     print("전부 통과")
 

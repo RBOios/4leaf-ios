@@ -461,6 +461,7 @@ enum SpriteDecoder {
 
 @MainActor
 final class ArchiveStore: ObservableObject {
+    let audio = SoundManager()
     @Published var archive: DiceArchive?
     @Published var maps: [MapInfo] = []
     @Published var errorMessage: String?
@@ -480,6 +481,8 @@ final class ArchiveStore: ObservableObject {
             let archive = try DiceArchive(data: data, fileName: url.lastPathComponent)
             let maps = try DiceParser.parseMapList(archive.entryData("MapList.d1"))
             self.archive = archive
+            self.audio.setArchive(archive)
+            self.audio.playMenuBGM()
             self.maps = maps
             self.errorMessage = nil
             self.imageCache = [:]
@@ -624,6 +627,7 @@ struct ContentView: View {
                                 Spacer()
                                 Button("다시 불러오기") { showingImporter = true }
                             }
+                            AudioControlsView(audio: store.audio)
                         }
                         Section("맵") {
                             ForEach(store.maps) { info in
@@ -648,6 +652,8 @@ struct ContentView: View {
                             .foregroundStyle(.secondary)
                         Button("dice.pak 불러오기") { showingImporter = true }
                             .buttonStyle(.borderedProminent)
+                        AudioControlsView(audio: store.audio)
+                            .frame(maxWidth: 320)
                     }
                     .padding()
                 }
@@ -664,6 +670,12 @@ struct ContentView: View {
                 if case .success(let urls) = result, let url = urls.first {
                     store.load(url: url)
                 }
+            }
+            .onAppear {
+                if store.archive != nil { store.audio.playMenuBGM() }
+            }
+            .onChange(of: store.archive?.fileName) { _ in
+                if store.archive != nil { store.audio.playMenuBGM() }
             }
             .alert("불러오기 실패", isPresented: errorBinding) {
                 Button("확인", role: .cancel) {}
@@ -720,6 +732,10 @@ struct BoardView: View {
             }
             .onAppear {
                 if mapData == nil { load(size: geometry.size) }
+                store.audio.playBoardBGM(mapID: info.id, category: info.category)
+            }
+            .onDisappear {
+                if store.archive != nil { store.audio.playMenuBGM() }
             }
             .onChange(of: geometry.size) { newSize in
                 if let mapData, !hasAdjustedView {
@@ -737,6 +753,9 @@ struct BoardView: View {
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbarColorScheme(.dark, for: .navigationBar)
         .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                AudioToggleButtons(audio: store.audio)
+            }
             ToolbarItem(placement: .principal) {
                 Text(info.name)
                     .font(.headline)
@@ -776,6 +795,18 @@ struct BoardView: View {
                                 .tint(index == selectedUnit ? .blue : .gray)
                             }
                         }
+                    }
+                }
+                if case .awaitingJoin(let player, let prompt) = engine.phase,
+                   engine.players[player].kind == .human {
+                    Text("\(prompt.candidateNames.joined(separator: ", "))와(과) 합류할까?")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(.white)
+                    HStack(spacing: 10) {
+                        Button("합류") { apply(.chooseJoin(true)) }
+                            .buttonStyle(.borderedProminent)
+                        Button("합류 안 함") { apply(.chooseJoin(false)) }
+                            .buttonStyle(.bordered)
                     }
                 }
                 HStack(spacing: 10) {
@@ -830,6 +861,10 @@ struct BoardView: View {
             return winner == 0 ? "승리!" : "컴퓨터 승리"
         }
         let current = engine.currentPlayer ?? 0
+        if case .awaitingJoin = engine.phase {
+            let who = engine.players[current].kind == .computer ? "컴퓨터" : "내"
+            return "\(engine.turn)턴 · \(who) 차례 · 합류 선택"
+        }
         let who = engine.players[current].kind == .computer ? "컴퓨터" : "내"
         let party = engine.players[current].party.map(\.name)
             .joined(separator: ", ")
@@ -868,7 +903,23 @@ struct BoardView: View {
     }
 
     private func apply(_ action: GameAction) {
+        let before = engine?.events.count ?? 0
         engine?.apply(action)
+        guard let engine else { return }
+        if selectedUnit >= engine.players[0].units.count {
+            selectedUnit = max(0, engine.players[0].units.count - 1)
+        }
+        var cues = engine.events.dropFirst(before).compactMap(\.sound)
+        if case .roll = action, cues.first == .dice {
+            cues.insert(.move, at: 1)
+        }
+        if case .chooseBranch = action {
+            cues.insert(.move, at: 0)
+        }
+        store.audio.play(cues: cues)
+        if let winner = engine.winner, winner != 0 {
+            store.audio.playLoseBGM()
+        }
     }
 
     private func runComputerTurns() async {
@@ -878,7 +929,7 @@ struct BoardView: View {
               let action = current.computerAction() {
             try? await Task.sleep(nanoseconds: 700_000_000)
             if Task.isCancelled { return }
-            engine?.apply(action)
+            apply(action)
         }
     }
 
@@ -1028,6 +1079,36 @@ struct BoardView: View {
 
 
 // MARK: - 체스맨 선택 / 파티 구성
+
+struct AudioControlsView: View {
+    @ObservedObject var audio: SoundManager
+
+    var body: some View {
+        HStack(spacing: 20) {
+            Toggle("효과음", isOn: $audio.soundEnabled)
+            Toggle("BGM", isOn: $audio.bgmEnabled)
+        }
+    }
+}
+
+struct AudioToggleButtons: View {
+    @ObservedObject var audio: SoundManager
+
+    var body: some View {
+        Button {
+            audio.soundEnabled.toggle()
+        } label: {
+            Image(systemName: audio.soundEnabled
+                ? "speaker.wave.2.fill" : "speaker.slash.fill")
+        }
+        Button {
+            audio.bgmEnabled.toggle()
+        } label: {
+            Image(systemName: audio.bgmEnabled
+                ? "music.note" : "music.note.slash")
+        }
+    }
+}
 
 struct PartySelectionView: View {
     @EnvironmentObject private var store: ArchiveStore

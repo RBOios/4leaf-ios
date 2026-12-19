@@ -204,7 +204,15 @@ struct SeededRNG: Codable {
 enum GameAction: Codable, Equatable {
     case roll(unit: Int) // 움직일 말(합류한 파티 포함) 인덱스
     case chooseBranch(Int) // successors 중 선택한 인덱스
+    case chooseJoin(Bool) // 아군과 만났을 때 합류 여부
     case useGaugeCard(cardID: Int) // 어빌리티 게이지 카드만 1단계 구현
+}
+
+// UI가 효과음으로 바꿔 재생하는 의미 단위 큐. 파일 매핑은 앱 쪽에 둔다.
+enum SoundCue: String, Codable, Equatable {
+    case dice, move, branch, joinPrompt, join, declineJoin
+    case battle, card, tile, warp, jail, blessing, curse
+    case ability, win, lose
 }
 
 // 말 하나. 체스맨 1~3명이 합류한 파티가 한 말로 움직인다.
@@ -342,15 +350,25 @@ enum PartyRules {
     }
 }
 
+struct JoinPrompt: Equatable {
+    let player: Int
+    let activeUnitID: Int
+    let candidateUnitID: Int
+    let activeNames: [String]
+    let candidateNames: [String]
+}
+
 enum GamePhase: Equatable {
     case awaitingRoll(player: Int)
     case awaitingBranch(player: Int, unit: Int, options: [NodeRef], remainingSteps: Int)
+    case awaitingJoin(player: Int, prompt: JoinPrompt)
     case finished(winner: Int)
 }
 
 struct GameEvent: Identifiable, Equatable {
     let id: Int
     let text: String
+    let sound: SoundCue?
 }
 
 struct GameEngine {
@@ -365,6 +383,21 @@ struct GameEngine {
     private var rng: SeededRNG
     private var tileOverrides: [NodeRef: TileKind]
     private let goalDistances: [NodeRef: Int]
+    // 합류 선택을 기다리는 동안 멈춰 있는 후속 처리. 스택이라
+    // 이동 -> 착지 -> 전투 -> 후진처럼 겹친 흐름도 그대로 재개된다.
+    private var pendingContinuation: [Continuation] = []
+    // 이번 굴리기(이동 전체)에서 거절한 합류 쌍. 같은 이동에서
+    // 같은 상대를 다시 만나도 다시 묻지 않는다.
+    private var declinedJoins: Set<String> = []
+
+    private enum Continuation {
+        case movement(player: Int, remainingSteps: Int)
+        case afterWarp(player: Int)
+        case afterLandMerge(player: Int)
+        case battleAndEnd(player: Int)
+        case retreat(player: Int, remainingSteps: Int)
+        case endTurn(player: Int)
+    }
 
     static let maxCards = 5
     static let startCards = 3
@@ -409,7 +442,8 @@ struct GameEngine {
 
     var currentPlayer: Int? {
         switch phase {
-        case .awaitingRoll(let player), .awaitingBranch(let player, _, _, _):
+        case .awaitingRoll(let player), .awaitingBranch(let player, _, _, _),
+             .awaitingJoin(let player, _):
             return player
         case .finished:
             return nil
@@ -433,6 +467,7 @@ struct GameEngine {
             guard case .awaitingRoll(let player) = phase,
                   players[player].units.indices.contains(unit) else { return }
             actionLog.append(action)
+            declinedJoins = []
             players[player].activeUnitIndex = unit
             roll(player: player)
         case .chooseBranch(let choice):
@@ -440,8 +475,13 @@ struct GameEngine {
                   options.indices.contains(choice) else { return }
             players[player].activeUnitIndex = unit
             actionLog.append(action)
-            move(player: player, to: options[choice])
-            continueMovement(player: player, remainingSteps: remaining - 1)
+            moveStep(player: player, to: options[choice],
+                     continuation: [.movement(player: player,
+                                              remainingSteps: remaining - 1)])
+        case .chooseJoin(let join):
+            guard case .awaitingJoin(let player, let prompt) = phase else { return }
+            actionLog.append(action)
+            resolveJoin(player: player, prompt: prompt, join: join)
         case .useGaugeCard(let cardID):
             guard let player = currentPlayer else { return }
             if useGaugeCard(player: player, cardID: cardID) {
@@ -469,9 +509,27 @@ struct GameEngine {
                     < (goalDistances[options[$1]] ?? Int.max)
             }
             return .chooseBranch(best ?? 0)
+        case .awaitingJoin(let player, let prompt):
+            return .chooseJoin(computerShouldJoin(player: player, prompt: prompt))
         case .finished:
             return nil
         }
+    }
+
+    // 컴퓨터 합류 정책: 기본은 합류한다. 단, 합류하면 이동 주사위
+    // 2개가 1개로 줄어드는 경우(이동 주사위 수가 서로 다름)에는
+    // 따로 행동하는 편을 택한다.
+    private func computerShouldJoin(player: Int, prompt: JoinPrompt) -> Bool {
+        guard let active = players[player].units.first(where: { $0.id == prompt.activeUnitID }),
+              let candidate = players[player].units.first(where: { $0.id == prompt.candidateUnitID })
+        else { return false }
+        let combined = active.members + candidate.members
+        let combinedMoveDice = Set(combined.map(\.moveDice)).count == 1
+            ? combined[0].moveDice : 1
+        if active.moveDiceCount >= 2 && combinedMoveDice < active.moveDiceCount {
+            return false
+        }
+        return true
     }
 
     // MARK: 턴 진행
@@ -485,8 +543,8 @@ struct GameEngine {
                 log("\(name(player)) 감옥 탈출 판정 성공 (\(a), \(b))")
             } else {
                 players[player].jailedTurns -= 1
-                log("\(name(player)) 감옥에 갇혀 있음 (\(a), \(b)), 남은 \(players[player].jailedTurns)턴")
-                endTurn()
+                log("\(name(player)) 감옥에 갇혀 있음 (\(a), \(b)), 남은 \(players[player].jailedTurns)턴", sound: .jail)
+                endTurn(after: player)
                 return
             }
         }
@@ -503,7 +561,7 @@ struct GameEngine {
             rolls = (0..<diceCount).map { _ in biasedDie(sides: sides, bias: bias) }
         }
         let steps = rolls.reduce(0, +)
-        log("\(name(player)) 주사위 \(rolls) = \(steps)칸")
+        log("\(name(player)) 주사위 \(rolls) = \(steps)칸", sound: .dice)
         continueMovement(player: player, remainingSteps: steps)
     }
 
@@ -519,38 +577,139 @@ struct GameEngine {
     }
 
     private mutating func continueMovement(player: Int, remainingSteps: Int) {
-        var remaining = remainingSteps
-        while remaining > 0 {
-            if winner != nil { return }
-            let options = graph.successors(of: players[player].position)
-            if options.isEmpty {
-                log("\(name(player)) 더 갈 곳이 없음")
-                break
-            }
-            if options.count > 1 {
-                phase = .awaitingBranch(
-                    player: player, unit: players[player].activeUnitIndex,
-                    options: options, remainingSteps: remaining)
-                return
-            }
-            move(player: player, to: options[0])
-            remaining -= 1
-            if tile(at: players[player].position) == .goal {
-                finish(winner: player)
-                return
-            }
+        if winner != nil { return }
+        if tile(at: players[player].position) == .goal {
+            finish(winner: player)
+            return
         }
-        land(player: player)
+        guard remainingSteps > 0 else {
+            land(player: player)
+            return
+        }
+        let options = graph.successors(of: players[player].position)
+        if options.isEmpty {
+            log("\(name(player)) 더 갈 곳이 없음")
+            land(player: player)
+            return
+        }
+        if options.count > 1 {
+            phase = .awaitingBranch(
+                player: player, unit: players[player].activeUnitIndex,
+                options: options, remainingSteps: remainingSteps)
+            log("\(name(player)) 분기 선택 대기", sound: .branch)
+            return
+        }
+        moveStep(player: player, to: options[0],
+                 continuation: [.movement(player: player,
+                                          remainingSteps: remainingSteps - 1)])
     }
 
-    private mutating func move(player: Int, to ref: NodeRef) {
+    // 한 칸 이동하고, 그 칸에서 아군과 만나면 합류 선택을 묻는다.
+    // 선택이 끝나면 continuation으로 남은 처리를 이어간다.
+    private mutating func moveStep(player: Int, to ref: NodeRef,
+                                   continuation: [Continuation]) {
         players[player].position = ref
         players[player].history.append(ref)
         players[player].abilityGauge = min(
             100, players[player].abilityGauge + Self.gaugePerStep)
-        // 착지 칸만이 아니라 이동 중 지나가는 모든 칸에서 합류한다.
-        // 합류해도 이동은 멈추지 않고, 남은 칸은 합류한 파티가 이어간다.
-        mergeOwnUnits(player: player)
+        attemptJoin(player: player, continuation: continuation)
+    }
+
+    // MARK: 합류 선택
+
+    private func joinKey(player: Int, activeID: Int, candidateID: Int) -> String {
+        "\(player):\(activeID):\(candidateID)"
+    }
+
+    // 현재 칸에서 합류 가능한 아군 말이 있으면 선택을 기다린다.
+    // 없으면 곧바로 continuation을 실행한다.
+    private mutating func attemptJoin(player: Int, continuation: [Continuation]) {
+        let active = players[player].activeUnit
+        let candidate = players[player].units.first {
+            $0.id != active.id
+                && $0.position == active.position
+                && active.members.count + $0.members.count <= PartyRules.maxPartySize
+                && !declinedJoins.contains(
+                    joinKey(player: player, activeID: active.id, candidateID: $0.id))
+        }
+        guard let candidate else {
+            execute(continuation)
+            return
+        }
+        let prompt = JoinPrompt(
+            player: player,
+            activeUnitID: active.id,
+            candidateUnitID: candidate.id,
+            activeNames: active.members.map(\.name),
+            candidateNames: candidate.members.map(\.name))
+        pendingContinuation = continuation
+        phase = .awaitingJoin(player: player, prompt: prompt)
+        log("\(candidateNamesText(prompt))와(과) 만났다. 합류할까?",
+            sound: .joinPrompt)
+    }
+
+    private func candidateNamesText(_ prompt: JoinPrompt) -> String {
+        prompt.candidateNames.joined(separator: ", ")
+    }
+
+    private mutating func resolveJoin(player: Int, prompt: JoinPrompt, join: Bool) {
+        let continuation = pendingContinuation
+        pendingContinuation = []
+        if join,
+           let activeIndex = players[player].units.firstIndex(
+               where: { $0.id == prompt.activeUnitID }),
+           let candidateIndex = players[player].units.firstIndex(
+               where: { $0.id == prompt.candidateUnitID }),
+           players[player].units[activeIndex].members.count
+               + players[player].units[candidateIndex].members.count
+               <= PartyRules.maxPartySize {
+            players[player].activeUnitIndex = activeIndex
+            let joined = players[player].units[candidateIndex].members
+            players[player].units[activeIndex].members.append(contentsOf: joined)
+            players[player].units.remove(at: candidateIndex)
+            if candidateIndex < activeIndex {
+                players[player].activeUnitIndex = activeIndex - 1
+            }
+            let names = players[player].party.map(\.name).joined(separator: ", ")
+            log("\(name(player)) 파티 합류 (\(names))", sound: .join)
+        } else {
+            declinedJoins.insert(joinKey(
+                player: player, activeID: prompt.activeUnitID,
+                candidateID: prompt.candidateUnitID))
+            log("\(candidateNamesText(prompt))와(과) 합류하지 않고 따로 행동",
+                sound: .declineJoin)
+        }
+        // 같은 칸에 또 다른 아군 말이 있으면 이어서 묻고,
+        // 없으면 멈춰 있던 처리를 재개한다.
+        attemptJoin(player: player, continuation: continuation)
+    }
+
+    private mutating func execute(_ continuation: [Continuation]) {
+        guard let first = continuation.first else { return }
+        let rest = Array(continuation.dropFirst())
+        switch first {
+        case .movement(let player, let remaining):
+            // 이동 프레임은 항상 단독으로 쌓인다(rest는 비어 있다).
+            continueMovement(player: player, remainingSteps: remaining)
+        case .afterWarp(let player):
+            if tile(at: players[player].position) == .goal {
+                finish(winner: player)
+            } else {
+                afterLandMerge(player: player)
+            }
+            execute(rest)
+        case .afterLandMerge(let player):
+            afterLandMerge(player: player)
+            execute(rest)
+        case .battleAndEnd(let player):
+            battleAndEnd(player: player)
+            execute(rest)
+        case .retreat(let player, let remaining):
+            retreat(player: player, steps: remaining, continuation: rest)
+        case .endTurn(let player):
+            endTurn(after: player)
+            execute(rest)
+        }
     }
 
     private mutating func land(player: Int) {
@@ -565,7 +724,8 @@ struct GameEngine {
             if tile == .randomOnce {
                 tileOverrides[players[player].position] = changed
             }
-            log("\(name(player)) 랜덤 타일이 \(changed.rawValue)(으)로 바뀜")
+            log("\(name(player)) 랜덤 타일이 \(changed.rawValue)(으)로 바뀜",
+                sound: .tile)
             tile = changed
         }
 
@@ -577,87 +737,99 @@ struct GameEngine {
             let node = graph.node(players[player].position)
             let target = NodeRef(route: node.linkRoute, index: node.linkNode)
             if graph.contains(target) {
-                log("\(name(player)) 워프")
+                log("\(name(player)) 워프", sound: .warp)
                 players[player].position = target
                 players[player].history.append(target)
-                mergeOwnUnits(player: player)
-                if tileAt(target) == .goal {
-                    finish(winner: player)
-                    return
-                }
+                attemptJoin(player: player,
+                            continuation: [.afterWarp(player: player)])
+                return
             }
         case .forward3:
-            log("\(name(player)) 3칸 전진")
+            log("\(name(player)) 3칸 전진", sound: .tile)
             continueMovement(player: player, remainingSteps: 3)
             return
         case .forward4:
-            log("\(name(player)) 4칸 전진")
+            log("\(name(player)) 4칸 전진", sound: .tile)
             continueMovement(player: player, remainingSteps: 4)
             return
         case .jail:
             players[player].jailedTurns = 3
-            log("\(name(player)) 감옥에 갇힘 (3턴)")
+            log("\(name(player)) 감옥에 갇힘 (3턴)", sound: .jail)
         case .box:
             drawCards(player: player, count: 1)
         case .blessing:
             drawCards(player: player, count: Self.maxCards - players[player].cards.count)
-            log("\(name(player)) 신의 축복으로 카드 보충")
+            log("\(name(player)) 신의 축복으로 카드 보충", sound: .blessing)
         case .curse:
             players[player].cards = []
-            log("\(name(player)) 신의 저주로 카드를 전부 잃음")
+            log("\(name(player)) 신의 저주로 카드를 전부 잃음", sound: .curse)
         case .ability:
             players[player].abilityGauge = min(100, players[player].abilityGauge + 25)
-            log("\(name(player)) 어빌리티 게이지 +25%")
+            log("\(name(player)) 어빌리티 게이지 +25%", sound: .ability)
         case .soulPool:
             // 채택 기본값: 지력(최대 4)개 주사위 중 하나라도 6이면 100%.
             let count = max(1, min(4, players[player].party.map(\.intellect).max() ?? 1))
             let rolls = (0..<count).map { _ in rng.die(sides: 6) }
             if rolls.contains(6) {
                 players[player].abilityGauge = 100
-                log("\(name(player)) 소울풀 판정 성공 \(rolls), 게이지 100%")
+                log("\(name(player)) 소울풀 판정 성공 \(rolls), 게이지 100%",
+                    sound: .ability)
             } else {
-                log("\(name(player)) 소울풀 판정 실패 \(rolls)")
+                log("\(name(player)) 소울풀 판정 실패 \(rolls)", sound: .tile)
             }
         case .clover:
             players[player].nextRollBias = 1
-            log("\(name(player)) 다음 주사위는 높은 눈")
+            log("\(name(player)) 다음 주사위는 높은 눈", sound: .blessing)
         case .misfortune:
             players[player].nextRollBias = -1
-            log("\(name(player)) 다음 주사위는 낮은 눈")
+            log("\(name(player)) 다음 주사위는 낮은 눈", sound: .curse)
         case .cup:
             mapAttribute = .cup
-            log("맵 속성이 CUP으로 바뀜")
+            log("맵 속성이 CUP으로 바뀜", sound: .tile)
         case .sword:
             mapAttribute = .sword
-            log("맵 속성이 SWORD로 바뀜")
+            log("맵 속성이 SWORD로 바뀜", sound: .tile)
         case .wand:
             mapAttribute = .wand
-            log("맵 속성이 WAND로 바뀜")
+            log("맵 속성이 WAND로 바뀜", sound: .tile)
         case .disk:
             mapAttribute = .disk
-            log("맵 속성이 DISK로 바뀜")
+            log("맵 속성이 DISK로 바뀜", sound: .tile)
         case .doa:
             let a = rng.die(sides: 6)
             let b = rng.die(sides: 6)
             let diff = a - b
-            log("\(name(player)) DOA 판정 (\(a), \(b))")
+            log("\(name(player)) DOA 판정 (\(a), \(b))", sound: .tile)
             if diff >= 3 {
-                returnToStart(player: player)
+                returnToStart(player: player,
+                              continuation: [.afterLandMerge(player: player)])
+                return
             } else if diff == 1 {
-                retreat(player: player, steps: 3)
+                retreat(player: player, steps: 3,
+                        continuation: [.afterLandMerge(player: player)])
+                return
             } else if diff == 2 {
-                retreat(player: player, steps: 6)
+                retreat(player: player, steps: 6,
+                        continuation: [.afterLandMerge(player: player)])
+                return
             }
         case .arena:
-            log("\(name(player)) 아레나 타일")
+            log("\(name(player)) 아레나 타일", sound: .battle)
         default:
             break
         }
 
-        // 합류는 이동 중 칸마다 이미 판정했다. 워프 도착 등 남은
-        // 경우를 위해 착지 시점에도 한 번 더 확인한다 (최대 3명).
-        mergeOwnUnits(player: player)
+        afterLandMerge(player: player)
+    }
 
+    // 착지 시점 합류 확인 뒤 전투와 턴 종료로 이어진다.
+    private mutating func afterLandMerge(player: Int) {
+        attemptJoin(player: player,
+                    continuation: [.battleAndEnd(player: player)])
+    }
+
+    private mutating func battleAndEnd(player: Int) {
+        if winner != nil { return }
         // 같은 칸에 있는 상대 말과 전투한다. 아레나는 키퍼 전투가 붙을 자리다.
         var opponent: (player: Int, unit: Int)?
         for other in players.indices where other != player {
@@ -670,17 +842,14 @@ struct GameEngine {
         }
         if let opponent {
             battle(attacker: player, defender: opponent.player,
-                   defenderUnit: opponent.unit)
+                   defenderUnit: opponent.unit, continuation: [.endTurn(player: player)])
+        } else {
+            endTurn(after: player)
         }
-
-        endTurn()
     }
 
-    private func tileAt(_ ref: NodeRef) -> TileKind {
-        tileOverrides[ref] ?? graph.node(ref).tile
-    }
-
-    private mutating func battle(attacker: Int, defender: Int, defenderUnit: Int) {
+    private mutating func battle(attacker: Int, defender: Int, defenderUnit: Int,
+                                 continuation: [Continuation]) {
         var attackTotal = 0
         var defenseTotal = 0
         repeat {
@@ -694,7 +863,8 @@ struct GameEngine {
             defenseTotal = defenseRolls.reduce(0, +)
                 + defenseUnit.intellectSupport(attacking: false)
             log("전투 \(name(attacker)) \(attackRolls) 합 \(attackTotal) vs "
-                + "\(name(defender, unit: defenderUnit)) \(defenseRolls) 합 \(defenseTotal)")
+                + "\(name(defender, unit: defenderUnit)) \(defenseRolls) 합 \(defenseTotal)",
+                sound: .battle)
         } while attackTotal == defenseTotal
 
         let loser = attackTotal > defenseTotal ? defender : attacker
@@ -703,57 +873,39 @@ struct GameEngine {
         }
         let diff = abs(attackTotal - defenseTotal)
         if diff >= 7 {
-            log("\(name(loser)) 차이 \(diff)로 시작 지점으로 돌아감")
-            returnToStart(player: loser)
+            log("\(name(loser)) 차이 \(diff)로 시작 지점으로 돌아감", sound: .lose)
+            returnToStart(player: loser, continuation: continuation)
         } else {
-            log("\(name(loser)) \(diff)칸 후진")
-            retreat(player: loser, steps: diff)
+            log("\(name(loser)) \(diff)칸 후진", sound: .move)
+            retreat(player: loser, steps: diff, continuation: continuation)
         }
     }
 
-    // 같은 칸의 아군 말을 현재 말에 합류시킨다. 합쳐서 3명을 넘으면
-    // 넘치는 말은 따로 남는다.
-    private mutating func mergeOwnUnits(player: Int) {
-        var index = 0
-        while index < players[player].units.count {
-            let active = players[player].activeUnitIndex
-            if index != active,
-               players[player].units[index].position == players[player].position,
-               players[player].party.count
-                   + players[player].units[index].members.count <= PartyRules.maxPartySize {
-                let joined = players[player].units[index].members
-                players[player].units[active].members.append(contentsOf: joined)
-                players[player].units.remove(at: index)
-                if index < active {
-                    players[player].activeUnitIndex = active - 1
-                }
-                let names = players[player].party.map(\.name).joined(separator: ", ")
-                log("\(name(player)) 파티 합류 (\(names))")
-            } else {
-                index += 1
-            }
-        }
-    }
-
-    private mutating func retreat(player: Int, steps: Int) {
-        // 후진도 한 칸씩 거슬러 가며, 지나가는 칸마다 합류를 판정한다.
+    private mutating func retreat(player: Int, steps: Int,
+                                  continuation: [Continuation]) {
+        // 후진도 한 칸씩 거슬러 가며, 지나가는 칸마다 합류를 묻는다.
         var remaining = steps
         while remaining > 0, players[player].history.count > 1 {
             players[player].history.removeLast()
             remaining -= 1
             players[player].position = players[player].history.last ?? graph.start
-            mergeOwnUnits(player: player)
+            let next: [Continuation] = remaining > 0
+                ? [.retreat(player: player, remainingSteps: remaining)] + continuation
+                : continuation
+            // 후보가 있으면 선택을 기다리고, 없으면 attemptJoin이
+            // next(남은 후진 또는 후속 처리)를 이미 실행했다.
+            attemptJoin(player: player, continuation: next)
+            return
         }
-        if players[player].history.count <= 1 {
-            players[player].position = players[player].history.last ?? graph.start
-            mergeOwnUnits(player: player)
-        }
+        players[player].position = players[player].history.last ?? graph.start
+        attemptJoin(player: player, continuation: continuation)
     }
 
-    private mutating func returnToStart(player: Int) {
+    private mutating func returnToStart(player: Int,
+                                        continuation: [Continuation]) {
         players[player].position = graph.start
         players[player].history = [graph.start]
-        mergeOwnUnits(player: player)
+        attemptJoin(player: player, continuation: continuation)
     }
 
     private mutating func drawCards(player: Int, count: Int) {
@@ -765,7 +917,7 @@ struct GameEngine {
                 cardPool[rng.int(in: 0...(cardPool.count - 1))])
         }
         if drawn > 0 {
-            log("\(name(player)) 카드 \(drawn)장 획득 (소지 \(players[player].cards.count)장)")
+            log("\(name(player)) 카드 \(drawn)장 획득 (소지 \(players[player].cards.count)장)", sound: .card)
         }
     }
 
@@ -791,20 +943,22 @@ struct GameEngine {
             return false
         }
         players[player].cards.remove(at: index)
-        log("\(name(player)) 카드 사용: \(card.name)")
+        log("\(name(player)) 카드 사용: \(card.name)", sound: .card)
         return true
     }
 
-    private mutating func endTurn() {
+    // 합류 선택 중에는 currentPlayer가 선택 중인 플레이어라,
+    // 턴을 마치는 플레이어를 명시해서 넘긴다.
+    private mutating func endTurn(after player: Int) {
         if winner != nil { return }
-        let next = ((currentPlayer ?? 0) + 1) % players.count
+        let next = (player + 1) % players.count
         if next == 0 { turn += 1 }
         phase = .awaitingRoll(player: next)
     }
 
     private mutating func finish(winner: Int) {
         phase = .finished(winner: winner)
-        log("\(name(winner)) GOAL 도달, 승리")
+        log("\(name(winner)) GOAL 도달, 승리", sound: .win)
     }
 
     private func name(_ player: Int) -> String {
@@ -816,7 +970,7 @@ struct GameEngine {
         return players[player].kind == .computer ? "컴퓨터(\(leader))" : leader
     }
 
-    private mutating func log(_ text: String) {
-        events.append(GameEvent(id: events.count, text: text))
+    private mutating func log(_ text: String, sound: SoundCue? = nil) {
+        events.append(GameEvent(id: events.count, text: text, sound: sound))
     }
 }
