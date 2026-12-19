@@ -2785,8 +2785,10 @@ struct BoardView: View {
             .shadow(color: .black, radius: 2)
     }
 
-    // 주사위 연출(사용자 설명): ROLL을 누르면 위에서 떨어져
-    // 바닥에 닿고 튀어 오르기를 반복하다 최종 눈으로 멈춘다.
+    // 맵 이동 주사위 연출(참고 영상 dice-roll.mp4): ROLL을
+    // 누르면 큰 주사위가 보드 위를 날아다니며 떨어져 튀고
+    // 굴러가다 최종 눈으로 멈춘다. 전투 주사위는 이 연출을
+    // 쓰지 않는다(battleDiceSpinTransform 참고).
     // 원본 전 PAK에서 주사위 눈 스프라이트는 찾지 못해
     // (WorldMap/Dice.gif는 월드맵 아이콘) 눈은 그려서 쓰고,
     // 떨어짐/튐/회전만 재현한다. 진행도 0에서 위쪽
@@ -2831,6 +2833,22 @@ struct BoardView: View {
                 CGFloat(scale), CGFloat(squash))
     }
 
+    // 전투 주사위 연출(참고 영상 battle-death.mp4 프레임
+    // 대조): 맵 이동 주사위처럼 위에서 떨어져 튀지 않는다.
+    // 주사위 칸 왼쪽에서 돌면서 굴러 들어와 자기 칸에
+    // 멈춘다. 세로 이동/튐/찌그러짐은 없고, 가로 이동과
+    // 한 바퀴 회전만 있다. 개별로 하나씩 재생된다.
+    static func battleDiceSpinTransform(progress: Double)
+        -> (rotation: Double, offsetX: CGFloat, offsetY: CGFloat,
+            scale: CGFloat, scaleY: CGFloat) {
+        let p = min(1, max(0, progress))
+        // 감속하며 칸으로 들어온다(ease-out cubic).
+        let eased = 1 - pow(1 - p, 3)
+        let rotation = -360 * (1 - eased)
+        let offsetX = -54 * (1 - eased)
+        return (rotation, CGFloat(offsetX), 0, 1, 1)
+    }
+
     @ViewBuilder
     private func diceGrid(_ values: [Int],
                           rollingProgress: Double? = nil,
@@ -2844,9 +2862,10 @@ struct BoardView: View {
         LazyVGrid(columns: columns, spacing: 6) {
             ForEach(Array(values.enumerated()), id: \.offset) { index, value in
                 if let rollingProgress, rollingIndex == index {
-                    // 지금 차례인 주사위만 떨어져 튀며 굴러간다.
-                    let t = Self.diceRollTransform(
-                        progress: rollingProgress, index: 0)
+                    // 지금 차례인 주사위만 칸으로 돌면서
+                    // 굴러 들어온다. 떨어져 튀지 않는다.
+                    let t = Self.battleDiceSpinTransform(
+                        progress: rollingProgress)
                     DieView(value: value, size: size,
                             rollRotation: t.rotation,
                             rollOffsetX: t.offsetX,
@@ -3369,7 +3388,8 @@ struct BoardView: View {
             await wait(0.75)
             if skipRequested { return }
             // 주사위 굴러가기: 한 번에 다 굴러가지 않고 개별로
-            // 하나씩 떨어져 튀며 굴러간다(사용자 설명). 먼저
+            // 하나씩 돌면서 칸으로 굴러 들어온다(참고 영상).
+            // 맵 이동 주사위처럼 떨어져 튀지 않는다. 먼저
             // 굴러간 주사위는 최종 눈으로 멈춰 있고, 아직 차례가
             // 아닌 주사위는 옅게 대기한다.
             battleScreen?.attackingSide = nil
@@ -3453,34 +3473,31 @@ struct BoardView: View {
 
     // MVE 노드 방향값(0~5) -> 말 방향. 방향값은 도착 칸으로
     // 들어오는 이동 방향과 전수 일치한다(25개 맵, 도착 델타
-    // 대조). 시계 방향으로 뒤/뒤(거울상)/옆(오른쪽)/앞/
-    // 앞(거울상)/옆(왼쪽)이다. 스프라이트는 뒤/옆/앞 세
-    // 방향뿐이라 오른쪽 계열은 거울상으로 그린다.
+    // 대조). 한 칸 이동은 화면에서 항상 옆으로 크게 움직이는
+    // 대각선(중심 간격 (108,48))이라, 참고 영상에서도
+    // 체스맨은 위/앞을 본 채 옆으로 미끄러지지 않고 이동
+    // 방향 쪽 옆을 보고 걷는다(사용자 확인). 그래서 왼쪽
+    // 계열은 옆 왼쪽(1), 오른쪽 계열은 옆 오른쪽(3, 거울상),
+    // 곧장 아래로 오는 방향값 3만 앞(2)으로 둔다.
+    // 스프라이트는 뒤/옆/앞 세 방향뿐이라 오른쪽은 거울상이다.
     static func facing(nodeDirection: Int) -> Int? {
         switch nodeDirection {
-        case 0: return 0   // 위/왼쪽 위: 뒤
-        case 1: return 4   // 오른쪽 위: 뒤 거울상
-        case 2: return 3   // 오른쪽/오른쪽 아래: 옆 오른쪽
-        case 3: return 2   // 아래/오른쪽 아래: 앞
-        case 4: return 5   // 왼쪽 아래: 앞 거울상
-        case 5: return 1   // 왼쪽/왼쪽 위: 옆 왼쪽
+        case 0, 4, 5: return 1  // 왼쪽 계열: 옆 왼쪽
+        case 1, 2: return 3     // 오른쪽 계열: 옆 오른쪽
+        case 3: return 2        // 아래: 앞
         default: return nil  // 12 더미, 13 시작
         }
     }
 
-    // 화면 이동 벡터 -> 방향(방향값이 없을 때의 추정).
-    // 타일 중심 간격이 ((x-y)*108, (x+y)*48)라 한 칸 이동은
-    // 항상 대각선이다. 예전 임계값(abs(dx) > abs(dy)*3)은
-    // 한 칸 이동(108, 48)에서 절대 성립하지 않아 옆 방향이
-    // 나오지 않았고, 아래쪽 이동이 전부 정면으로 보였다.
+    // 화면 이동 벡터 -> 방향. 옆으로 이동하면 옆을 보고
+    // 걷는다. 가로 이동이 세로보다 크거나 같으면 옆 슬롯
+    // (오른쪽은 거울상), 곧장 위/아래로만 움직일 때만
+    // 뒤/앞 슬롯을 쓴다.
     static func facing(dx: CGFloat, dy: CGFloat) -> Int {
-        if dy == 0 {
+        if abs(dx) >= abs(dy) {
             return dx >= 0 ? 3 : 1
         }
-        if dy < 0 {
-            return dx > 0 ? 4 : 0
-        }
-        return dx < 0 ? 5 : 2
+        return dy < 0 ? 0 : 2
     }
 
     // 노드 방향값으로 정한 말 방향. 없으면 nil이다.
@@ -3502,8 +3519,9 @@ struct BoardView: View {
         let toNode = graph.node(to)
         let fromCenter = MapData.center(x: fromNode.x, y: fromNode.y)
         let toCenter = MapData.center(x: toNode.x, y: toNode.y)
-        // 방향은 다음 말판 쪽을 본다. 일반 이동은 도착 노드의
-        // 방향값을 쓰고, 후퇴/워프/귀환은 이동 벡터로 정한다.
+        // 방향은 이동 방향 쪽을 본다. 옆으로 이동하면 옆을
+        // 보고 걷는다. 일반 이동은 도착 노드의 방향값을 쓰고,
+        // 후퇴/워프/귀환은 이동 벡터로 정한다.
         if presentation.kind == .move,
            let facing = nodeFacing(to) {
             pawnFacings[key] = facing

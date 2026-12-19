@@ -6,7 +6,9 @@
   NodeRef 동등성만으로는 상대 말을 뚫고 지나갔다.
 - 이동 시작 칸 조우, 비둘기 예외, 무효화 예외를 미러링한다.
 - 이동 페이드 곡선은 칸 경계에서 투명도가 튀지 않는다.
-- 주사위 낙하 곡선은 위에서 떨어져 튀고 정지로 수렴한다.
+- 맵 이동 주사위 낙하 곡선은 위에서 떨어져 튀고 정지로
+  수렴한다. 전투 주사위는 떨어져 튀지 않고 돌면서 칸으로
+  굴러 들어온다(참고 영상 battle-death/dice-roll 대조).
 """
 import math
 import os
@@ -63,6 +65,26 @@ def dice_transform(progress, index):
     rotation = direction * 720 * (1 - (1 - t) ** 2)
     offset_x = direction * 26 * (1 - t) ** 2
     return rotation, offset_x, offset_y, squash
+
+
+def battle_dice_spin(progress):
+    """Swift battleDiceSpinTransform 미러."""
+    p = min(1, max(0, progress))
+    eased = 1 - (1 - p) ** 3
+    return -360 * (1 - eased), -54 * (1 - eased), 0.0
+
+
+def test_battle_dice_spin():
+    # 전투 주사위는 세로 이동/튐 없이 돌면서 칸으로 들어온다.
+    for i in range(101):
+        rotation, offset_x, offset_y = battle_dice_spin(i / 100)
+        assert offset_y == 0
+        assert -54 <= offset_x <= 0
+        assert -360 <= rotation <= 0
+    assert battle_dice_spin(0) == (-360, -54, 0.0)
+    assert battle_dice_spin(1) == (0, 0, 0.0)
+    # 중간에는 실제로 돌고 있다.
+    assert abs(battle_dice_spin(0.5)[0]) > 10
 
 
 def encounter_at_start(opponents, peace, forced=False,
@@ -197,8 +219,17 @@ def test_swift_source():
     # 보드/전투 배경 탭 건너뛰기는 없다. ROLL 탭이 함께 인식돼
     # 이동/빛/주사위 연출이 시작하자마자 건너뛰어지는 것을 막는다.
     assert swift.count("skipRequested = true") == 1
-    # 전투 주사위는 개별로 하나씩 굴러간다.
+    # 전투 주사위는 개별로 하나씩 돌면서 굴러 들어오고,
+    # 맵 이동 주사위만 떨어져 튄다. 서로 섞이지 않는다.
     assert "rollingDieIndex" in swift
+    assert "battleDiceSpinTransform" in swift
+    grid = swift.split("private func diceGrid")[1].split(
+        "private func boardCanvas")[0]
+    assert "battleDiceSpinTransform" in grid
+    assert "diceRollTransform" not in grid
+    overlay = swift.split("private func diceOverlayView")[1].split(
+        "private func battleTotal")[0]
+    assert "diceRollTransform" in overlay
     assert "for dieIndex in finalRolls.indices" in swift
     # 빛 효과는 BATTLE 화면 최상위에서 그린다.
     assert "if let glowSide = battle.glowSide" in swift
@@ -209,6 +240,7 @@ def main():
     test_start_encounter()
     test_fade_continuity()
     test_dice_drop_bounce()
+    test_battle_dice_spin()
     test_swift_source()
     print("test_encounter_fade_dice: 전부 통과")
     return 0

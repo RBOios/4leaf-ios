@@ -5,7 +5,7 @@ FourLeafApp.swift의 표시 규칙을 수치 모델로 미러링한다:
 - 이동은 말판 위를 걸어 끝자락까지 가고, 다음 말판으로
   넘어갈 때만 사라졌다 나타난 뒤 중심까지 걸어온다.
   워프/시작 귀환은 중심에서 더 길고 크게 사라졌다 나타난다.
-- 방향은 MVE 노드 방향값 0~5를 여섯 방향으로 나눈다.
+- 방향은 이동 방향 쪽 옆을 보고 걷는다(아래만 앞).
 - 전투 순서는 내 캐릭터 앞 빛 -> 공격 -> 내 주사위 -> 내 합계
   카운트업 -> 상대 앞 빛 -> 공격 -> 상대 주사위 -> 상대 합계
   카운트업 -> 비교
@@ -97,22 +97,21 @@ def test_move_fade():
 
 def facing_from_node_direction(direction):
     """Swift facing(nodeDirection:) 미러."""
-    return {0: 0, 1: 4, 2: 3, 3: 2, 4: 5, 5: 1}.get(direction)
+    return {0: 1, 1: 3, 2: 3, 3: 2, 4: 1, 5: 1}.get(direction)
 
 
 def facing_from_vector(dx, dy):
     """Swift facing(dx:dy:) 미러."""
-    if dy == 0:
+    if abs(dx) >= abs(dy):
         return 3 if dx >= 0 else 1
-    if dy < 0:
-        return 4 if dx > 0 else 0
-    return 5 if dx < 0 else 2
+    return 0 if dy < 0 else 2
 
 
 def test_facing():
-    # 노드 방향값 0~5가 여섯 방향으로 전부 갈린다.
+    # 옆으로 이동하면 옆을 보고 걷는다. 왼쪽 계열은 옆
+    # 왼쪽(1), 오른쪽 계열은 옆 오른쪽(3), 아래만 앞(2)이다.
     facings = [facing_from_node_direction(d) for d in range(6)]
-    assert sorted(facings) == [0, 1, 2, 3, 4, 5]
+    assert facings == [1, 3, 3, 2, 1, 1], facings
     assert facing_from_node_direction(12) is None
     assert facing_from_node_direction(13) is None
     # 한 칸 이동 화면 벡터 ((x-y)*108, (x+y)*48) 여덟 가지가
@@ -121,8 +120,7 @@ def test_facing():
               (1, 1), (1, -1), (-1, 1), (-1, -1)]
     got = [facing_from_vector((x - y) * 108, (x + y) * 48)
            for x, y in deltas]
-    assert got == [2, 5, 0, 4, 2, 3, 1, 0], got
-    assert len(set(got)) == 6
+    assert got == [3, 1, 1, 3, 2, 3, 1, 0], got
 
 
 def walk_tick(progress, total_ticks):

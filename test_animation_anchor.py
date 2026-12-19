@@ -128,20 +128,18 @@ def test_cell_offsets():
 
 def facing(dx, dy):
     """Swift facing(dx:dy:) 미러(방향값 없을 때 추정)."""
-    if dy == 0:
+    if abs(dx) >= abs(dy):
         return 3 if dx >= 0 else 1
-    if dy < 0:
-        return 4 if dx > 0 else 0
-    return 5 if dx < 0 else 2
+    return 0 if dy < 0 else 2
 
 
 def test_facing():
-    # 여섯 방향: 0 뒤, 1 옆 왼쪽, 2 앞, 3 옆 오른쪽 거울상,
-    # 4 뒤 오른쪽 거울상, 5 앞 왼쪽 거울상.
-    assert facing(108, 48) == 2     # 아래-오른쪽: 앞
-    assert facing(-108, 48) == 5    # 아래-왼쪽: 앞 거울상
-    assert facing(108, -48) == 4    # 위-오른쪽: 뒤 거울상
-    assert facing(-108, -48) == 0   # 위-왼쪽: 뒤
+    # 옆으로 이동하면 옆을 보고 걷는다. 1 옆 왼쪽,
+    # 3 옆 오른쪽 거울상. 곧장 위/아래만 뒤/앞이다.
+    assert facing(108, 48) == 3     # 아래-오른쪽: 옆 오른쪽
+    assert facing(-108, 48) == 1    # 아래-왼쪽: 옆 왼쪽
+    assert facing(108, -48) == 3    # 위-오른쪽: 옆 오른쪽
+    assert facing(-108, -48) == 1   # 위-왼쪽: 옆 왼쪽
     assert facing(216, 0) == 3      # 오른쪽: 옆 거울상
     assert facing(-216, 0) == 1     # 왼쪽: 옆
     assert facing(0, 96) == 2       # 아래: 앞
