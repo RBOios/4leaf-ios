@@ -483,6 +483,8 @@ final class ArchiveStore: ObservableObject {
             self.maps = maps
             self.errorMessage = nil
             self.imageCache = [:]
+            self.abilityNameCache = nil
+            self.chessmenCache = nil
             saveBookmark(url: url)
         } catch {
             errorMessage = (error as? LocalizedError)?.errorDescription
@@ -504,8 +506,11 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
         return try DiceParser.parseRoutes(mve: archive.entryData(name), map: map)
     }
 
+    private var chessmenCache: [Chessman]?
+
     // 소환 가능한 체스맨(분류 1·2, 소환 수치 있음)을 소환 수치 순으로.
     func chessmen() -> [Chessman] {
+        if let chessmenCache { return chessmenCache }
         guard let archive else { return [] }
         var result: [Chessman] = []
         for name in archive.entryNames where name.hasPrefix("CHR/") && name.hasSuffix(".chr") {
@@ -516,7 +521,33 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
                 result.append(chessman)
             }
         }
-        return result.sorted { $0.summonPoint > $1.summonPoint }
+        let sorted = result.sorted { $0.summonPoint > $1.summonPoint }
+        chessmenCache = sorted
+        return sorted
+    }
+
+    private var abilityNameCache: [Int: String]?
+
+    // ABL 어빌리티 이름. 이름은 오프셋 260의 char[64]다.
+    func abilityNames() -> [Int: String] {
+        if let abilityNameCache { return abilityNameCache }
+        var result: [Int: String] = [:]
+        if let archive {
+            for name in archive.entryNames
+            where name.hasPrefix("ABL/") && name.hasSuffix(".abl") {
+                let id = Int(name.dropFirst(4).dropLast(4)) ?? 0
+                if let data = try? archive.entryData(name), data.count >= 324 {
+                    result[id] = cString(data, at: 260, length: 64)
+                }
+            }
+        }
+        abilityNameCache = result
+        return result
+    }
+
+    func chessmanFrame(_ chessman: Chessman) -> SpriteFrame? {
+        guard let objectID = Int(chessman.obsID) else { return nil }
+        return objectFrame(objectID: objectID)
     }
 
     func cardPool() -> [CardKind] {
@@ -657,6 +688,11 @@ struct BoardView: View {
     @State private var graph: RouteGraph?
     @State private var engine: GameEngine?
     @State private var loadError: String?
+    @State private var showingPartySelection = false
+    @State private var selectedUnit = 0
+    @State private var lastRoster: [Chessman] = []
+    @State private var lastBudget = PartyRules.defaultBudget
+    @State private var hasAdjustedView = false
     @State private var offset: CGSize = .zero
     @State private var dragStart: CGSize = .zero
     @State private var scale: CGFloat = 1
@@ -685,12 +721,34 @@ struct BoardView: View {
             .onAppear {
                 if mapData == nil { load(size: geometry.size) }
             }
+            .onChange(of: geometry.size) { newSize in
+                if let mapData, !hasAdjustedView {
+                    fitBoard(mapData, size: newSize)
+                }
+            }
             .task(id: engine?.events.count ?? -1) {
                 await runComputerTurns()
             }
         }
         .navigationTitle(info.name)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(Color(red: 0.09, green: 0.09, blue: 0.13),
+                           for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarColorScheme(.dark, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Text(info.name)
+                    .font(.headline)
+                    .foregroundStyle(.white)
+            }
+        }
+        .sheet(isPresented: $showingPartySelection) {
+            PartySelectionView(initialRoster: lastRoster,
+                               initialBudget: lastBudget) { roster, budget in
+                startGame(roster: roster, budget: budget)
+            }
+        }
     }
 
 @ViewBuilder
@@ -706,13 +764,31 @@ struct BoardView: View {
                         .foregroundStyle(.white.opacity(0.85))
                         .lineLimit(1)
                 }
+                if engine.players[0].units.count > 1 {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(Array(engine.players[0].units.enumerated()),
+                                    id: \.offset) { index, unit in
+                                Button(unitLabel(unit)) {
+                                    selectedUnit = index
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(index == selectedUnit ? .blue : .gray)
+                            }
+                        }
+                    }
+                }
                 HStack(spacing: 10) {
                     if case .awaitingRoll(let player) = engine.phase,
                        engine.players[player].kind == .human {
-                        Button("주사위 굴리기") { apply(.roll) }
-                            .buttonStyle(.borderedProminent)
+                        Button("주사위 굴리기") {
+                            let unit = min(selectedUnit,
+                                           engine.players[0].units.count - 1)
+                            apply(.roll(unit: unit))
+                        }
+                        .buttonStyle(.borderedProminent)
                     }
-                    if case .awaitingBranch(let player, let options, _) = engine.phase,
+                    if case .awaitingBranch(let player, _, let options, _) = engine.phase,
                        engine.players[player].kind == .human {
                         ForEach(Array(options.enumerated()), id: \.offset) { index, option in
                             Button(branchLabel(option)) {
@@ -722,8 +798,12 @@ struct BoardView: View {
                         }
                     }
                     if engine.winner != nil {
-                        Button("다시 시작") { startGame() }
-                            .buttonStyle(.borderedProminent)
+                        Button("다시 시작") {
+                            startGame(roster: lastRoster, budget: lastBudget)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        Button("파티 바꾸기") { showingPartySelection = true }
+                            .buttonStyle(.bordered)
                     }
                     Spacer()
                     Text("카드 \(engine.players[0].cards.count)장 · 게이지 \(engine.players[0].abilityGauge)%")
@@ -732,9 +812,11 @@ struct BoardView: View {
                 }
             } else {
                 HStack {
-                    Button("게임 시작 (컴퓨터 대전)") { startGame() }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(graph == nil)
+                    Button("체스맨 선택하고 게임 시작") {
+                        showingPartySelection = true
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(graph == nil)
                     Spacer()
                 }
             }
@@ -749,7 +831,14 @@ struct BoardView: View {
         }
         let current = engine.currentPlayer ?? 0
         let who = engine.players[current].kind == .computer ? "컴퓨터" : "내"
-        return "\(engine.turn)턴 · \(who) 차례 · \(engine.players[current].leader.name)"
+        let party = engine.players[current].party.map(\.name)
+            .joined(separator: ", ")
+        return "\(engine.turn)턴 · \(who) 차례 · \(party)"
+    }
+
+    private func unitLabel(_ unit: UnitState) -> String {
+        let names = unit.members.map(\.name).joined(separator: "+")
+        return unit.jailedTurns > 0 ? "\(names) (감옥)" : names
     }
 
     private func branchLabel(_ option: NodeRef) -> String {
@@ -758,22 +847,24 @@ struct BoardView: View {
         return "\(node.tile.displayName) 쪽"
     }
 
-    private func startGame() {
+    private func startGame(roster: [Chessman], budget: Int) {
         guard let graph else { return }
-        let chessmen = store.chessmen()
-        guard chessmen.count >= 2 else {
-            loadError = "체스맨 데이터를 찾을 수 없어"
+        guard PartyRules.isValid(roster: roster, budget: budget) else {
+            loadError = "파티 구성이 소환 수치 제한을 넘었어"
             return
         }
-        // 1단계 임시 배정: 소환 수치 중간쯤의 서로 다른 체스맨 둘.
-        let human = chessmen[chessmen.count / 3]
-        let computer = chessmen[chessmen.count / 3 + 1]
+        lastRoster = roster
+        lastBudget = budget
+        selectedUnit = 0
+        let seed = UInt64.random(in: 1...UInt64.max)
+        let computer = PartyRules.computerRoster(
+            from: store.chessmen(), budget: budget, seed: seed)
         engine = GameEngine(
             graph: graph,
             playerKinds: [.human, .computer],
-            parties: [[human], [computer]],
+            parties: [roster, computer],
             cardPool: store.cardPool(),
-            seed: UInt64.random(in: 1...UInt64.max))
+            seed: seed)
     }
 
     private func apply(_ action: GameAction) {
@@ -794,6 +885,7 @@ struct BoardView: View {
     private var dragGesture: some Gesture {
         DragGesture()
             .onChanged { value in
+                hasAdjustedView = true
                 offset = CGSize(
                     width: dragStart.width + value.translation.width,
                     height: dragStart.height + value.translation.height)
@@ -804,6 +896,7 @@ struct BoardView: View {
     private var magnificationGesture: some Gesture {
         MagnificationGesture()
             .onChanged { value in
+                hasAdjustedView = true
                 scale = min(max(scaleStart * value, 0.2), 6)
             }
             .onEnded { _ in scaleStart = scale }
@@ -814,17 +907,24 @@ struct BoardView: View {
             let data = try store.mapData(for: info)
             mapData = data
             graph = try store.routeGraph(for: info, map: data)
-            // 보드 전체가 화면에 들어오도록 초기 배율 계산
-            let bounds = boardBounds(data)
-            if bounds.width > 0, bounds.height > 0, size.width > 0, size.height > 0 {
-                let fit = min(size.width / bounds.width, size.height / bounds.height)
-                scale = fit
-                scaleStart = fit
-            }
+            fitBoard(data, size: size)
         } catch {
             loadError = (error as? LocalizedError)?.errorDescription
                 ?? error.localizedDescription
         }
+    }
+
+    // 하단 게임 패널(약 190pt)을 제외한 영역에 보드를 맞춘다.
+    private func fitBoard(_ data: MapData, size: CGSize) {
+        let bounds = boardBounds(data)
+        let availableHeight = max(200, size.height - 190)
+        guard bounds.width > 0, bounds.height > 0, size.width > 0 else { return }
+        let fit = min(size.width / bounds.width,
+                      availableHeight / bounds.height)
+        scale = fit
+        scaleStart = fit
+        offset = .zero
+        dragStart = .zero
     }
 
     private func boardBounds(_ data: MapData) -> CGRect {
@@ -833,7 +933,7 @@ struct BoardView: View {
             for x in 0..<data.width where !data.cells[y * data.width + x].isEmpty {
                 let center = MapData.center(x: x, y: y)
                 rect = rect.union(CGRect(
-                    x: center.x - 90, y: center.y - 110, width: 180, height: 180))
+                    x: center.x - 82, y: center.y - 84, width: 164, height: 140))
             }
         }
         return rect
@@ -844,7 +944,7 @@ struct BoardView: View {
         let bounds = boardBounds(data)
         let boardCenter = CGPoint(x: bounds.midX, y: bounds.midY)
         context.translateBy(x: size.width / 2 + offset.width,
-                            y: size.height / 2 + offset.height)
+                            y: max(200, size.height - 190) / 2 + offset.height)
         context.scaleBy(x: scale, y: scale)
         context.translateBy(x: -boardCenter.x, y: -boardCenter.y)
 
@@ -884,23 +984,260 @@ struct BoardView: View {
             context.draw(Image(uiImage: item.frame.image), in: rect)
         }
 
-        // 플레이어 말 표시. 사람은 파랑, 컴퓨터는 빨강.
+        // 플레이어 말 표시. 사람은 파랑, 컴퓨터는 빨강 링.
+        // 합류한 파티는 리더 스프라이트에 인원수를 붙여 보여준다.
         if let engine, let graph {
             for player in engine.players {
-                let node = graph.node(player.position)
-                let center = MapData.center(x: node.x, y: node.y)
-                let offsetX: CGFloat = player.id == 0 ? -20 : 20
-                let pawnRect = CGRect(
-                    x: center.x + offsetX - 16, y: center.y - 52,
-                    width: 32, height: 32)
-                context.fill(
-                    Path(ellipseIn: pawnRect),
-                    with: .color(player.id == 0 ? .blue : .red))
-                context.stroke(
-                    Path(ellipseIn: pawnRect),
-                    with: .color(.white), lineWidth: 3)
+                for (unitIndex, unit) in player.units.enumerated() {
+                    let node = graph.node(unit.position)
+                    let center = MapData.center(x: node.x, y: node.y)
+                    let shiftX = CGFloat(player.id * 44 + unitIndex * 22 - 33)
+                    let pawnCenter = CGPoint(x: center.x + shiftX,
+                                             y: center.y - 34)
+                    if let frame = store.chessmanFrame(unit.leader) {
+                        let height: CGFloat = 76
+                        let width = height * CGFloat(frame.width)
+                            / max(1, CGFloat(frame.height))
+                        context.draw(
+                            Image(uiImage: frame.image),
+                            in: CGRect(x: pawnCenter.x - width / 2,
+                                       y: pawnCenter.y - height / 2,
+                                       width: width, height: height))
+                    }
+                    let ringRect = CGRect(
+                        x: pawnCenter.x - 24, y: pawnCenter.y + 22,
+                        width: 48, height: 16)
+                    context.stroke(
+                        Path(ellipseIn: ringRect),
+                        with: .color(player.id == 0 ? .blue : .red),
+                        lineWidth: 4)
+                    if unit.members.count > 1 {
+                        context.draw(
+                            Text("\(unit.members.count)")
+                                .font(.system(size: 26, weight: .bold))
+                                .foregroundColor(.white),
+                            at: CGPoint(x: pawnCenter.x + 26,
+                                        y: pawnCenter.y - 34))
+                    }
+                }
             }
         }
+    }
+}
+
+
+
+// MARK: - 체스맨 선택 / 파티 구성
+
+struct PartySelectionView: View {
+    @EnvironmentObject private var store: ArchiveStore
+    @Environment(\.dismiss) private var dismiss
+    let initialRoster: [Chessman]
+    let initialBudget: Int
+    let onStart: ([Chessman], Int) -> Void
+
+    @State private var budget: Int
+    @State private var selected: [Chessman] = []
+    @State private var searchText = ""
+    @State private var sort: SortOrder = .summonPoint
+
+    enum SortOrder: String, CaseIterable {
+        case summonPoint = "소환 수치"
+        case attack = "공격"
+        case defense = "방어"
+        case intellect = "지력"
+        case name = "이름"
+    }
+
+    init(initialRoster: [Chessman], initialBudget: Int,
+         onStart: @escaping ([Chessman], Int) -> Void) {
+        self.initialRoster = initialRoster
+        self.initialBudget = initialBudget
+        self.onStart = onStart
+        _budget = State(initialValue: initialBudget)
+        _selected = State(initialValue: initialRoster)
+    }
+
+    private var totalPoint: Int { PartyRules.totalSummonPoint(selected) }
+    private var isValid: Bool {
+        PartyRules.isValid(roster: selected, budget: budget)
+    }
+
+    private var visibleChessmen: [Chessman] {
+        var list = store.chessmen()
+        if !searchText.isEmpty {
+            list = list.filter { $0.name.contains(searchText) }
+        }
+        switch sort {
+        case .summonPoint:
+            list.sort { $0.summonPoint > $1.summonPoint }
+        case .attack:
+            list.sort { ($0.attackDice, $0.summonPoint) > ($1.attackDice, $1.summonPoint) }
+        case .defense:
+            list.sort { ($0.defenseDice, $0.summonPoint) > ($1.defenseDice, $1.summonPoint) }
+        case .intellect:
+            list.sort { ($0.intellect, $0.summonPoint) > ($1.intellect, $1.summonPoint) }
+        case .name:
+            list.sort { $0.name < $1.name }
+        }
+        return list
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                header
+                List(visibleChessmen) { chessman in
+                    row(chessman)
+                }
+                .listStyle(.plain)
+            }
+            .navigationTitle("체스맨 선택")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $searchText, prompt: "이름 검색")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("취소") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("게임 시작") {
+                        onStart(selected, budget)
+                        dismiss()
+                    }
+                    .disabled(!isValid)
+                }
+            }
+        }
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Picker("소환 수치 제한", selection: $budget) {
+                ForEach(PartyRules.budgets, id: \.self) { value in
+                    Text("\(value)").tag(value)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            HStack {
+                Text("선택 \(selected.count)/\(PartyRules.maxRoster)명")
+                    .font(.headline)
+                Spacer()
+                Text("소환 수치 \(totalPoint)/\(budget)")
+                    .font(.headline)
+                    .foregroundStyle(totalPoint > budget ? .red : .primary)
+            }
+            Text("첫 번째가 리더야. 체스맨은 따로 출발해서 같은 칸에서 최대 3명까지 합류해.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            if !selected.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(Array(selected.enumerated()), id: \.element.id) { index, chessman in
+                            Button {
+                                toggle(chessman)
+                            } label: {
+                                Text(index == 0
+                                     ? "리더 · \(chessman.name)"
+                                     : "\(index + 1) · \(chessman.name)")
+                                    .font(.caption.bold())
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(index == 0 ? Color.blue : Color.gray.opacity(0.35))
+                                    .foregroundStyle(.white)
+                                    .clipShape(Capsule())
+                            }
+                        }
+                    }
+                }
+            }
+
+            Picker("정렬", selection: $sort) {
+                ForEach(SortOrder.allCases, id: \.self) { order in
+                    Text(order.rawValue).tag(order)
+                }
+            }
+            .pickerStyle(.segmented)
+        }
+        .padding(12)
+    }
+
+    @ViewBuilder
+    private func row(_ chessman: Chessman) -> some View {
+        let isSelected = selected.contains(chessman)
+        let isLeader = selected.first == chessman
+        let canAdd = selected.count < PartyRules.maxRoster
+            && totalPoint + chessman.summonPoint <= budget
+        HStack(spacing: 12) {
+            thumbnail(chessman)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(chessman.name).font(.headline)
+                    if isLeader {
+                        Text("리더")
+                            .font(.caption2.bold())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.blue)
+                            .foregroundStyle(.white)
+                            .clipShape(Capsule())
+                    }
+                    Text(chessman.attribute.displayName)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Text("이동 \(chessman.moveDice) · 공격 \(chessman.attackDice) · 방어 \(chessman.defenseDice) · 지력 \(chessman.intellect)")
+                    .font(.caption)
+                Text("어빌리티 \(abilityName(chessman)) · 소환 수치 \(chessman.summonPoint)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if isSelected && !isLeader {
+                Button("리더로") { makeLeader(chessman) }
+                    .font(.caption)
+                    .buttonStyle(.bordered)
+            }
+            Button(isSelected ? "해제" : "선택") { toggle(chessman) }
+                .buttonStyle(.borderedProminent)
+                .tint(isSelected ? .gray : .blue)
+                .disabled(!isSelected && !canAdd)
+        }
+        .opacity(!isSelected && !canAdd ? 0.45 : 1)
+    }
+
+    @ViewBuilder
+    private func thumbnail(_ chessman: Chessman) -> some View {
+        if let frame = store.chessmanFrame(chessman) {
+            Image(uiImage: frame.image)
+                .resizable()
+                .interpolation(.none)
+                .scaledToFit()
+                .frame(width: 44, height: 56)
+        } else {
+            RoundedRectangle(cornerRadius: 6)
+                .fill(Color.gray.opacity(0.25))
+                .frame(width: 44, height: 56)
+        }
+    }
+
+    private func abilityName(_ chessman: Chessman) -> String {
+        store.abilityNames()[chessman.abilityID] ?? "없음"
+    }
+
+    private func toggle(_ chessman: Chessman) {
+        if let index = selected.firstIndex(of: chessman) {
+            selected.remove(at: index)
+        } else if selected.count < PartyRules.maxRoster,
+                  totalPoint + chessman.summonPoint <= budget {
+            selected.append(chessman)
+        }
+    }
+
+    private func makeLeader(_ chessman: Chessman) {
+        selected.removeAll { $0 == chessman }
+        selected.insert(chessman, at: 0)
     }
 }
 

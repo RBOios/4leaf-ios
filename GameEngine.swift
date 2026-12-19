@@ -202,41 +202,149 @@ struct SeededRNG: Codable {
 }
 
 enum GameAction: Codable, Equatable {
-    case roll
+    case roll(unit: Int) // 움직일 말(합류한 파티 포함) 인덱스
     case chooseBranch(Int) // successors 중 선택한 인덱스
     case useGaugeCard(cardID: Int) // 어빌리티 게이지 카드만 1단계 구현
+}
+
+// 말 하나. 체스맨 1~3명이 합류한 파티가 한 말로 움직인다.
+// members[0]=공격 위치, [1]=방어 위치, [2]=지력 위치.
+struct UnitState: Identifiable, Codable {
+    let id: Int
+    var members: [Chessman]
+    var position: NodeRef
+    var history: [NodeRef] // 지나온 칸, 후진에 쓴다
+    var jailedTurns: Int
+    var nextRollBias: Int // 1=높은 눈, -1=낮은 눈, 0=없음
+
+    var leader: Chessman { members[0] }
+
+    // 파티 중 한 명이라도 이동 주사위 수가 다르면 팀 전체가 1이다.
+    var moveDiceCount: Int {
+        let counts = Set(members.map(\.moveDice))
+        return counts.count == 1 ? (counts.first ?? 1) : 1
+    }
+
+    var attackDiceCount: Int { members[0].attackDice }
+    var defenseDiceCount: Int {
+        members.count > 1 ? members[1].defenseDice : members[0].defenseDice
+    }
+
+    // 직접 전투에 참가하지 않은 체스맨의 지력 합.
+    // 공격 참가자는 members[0], 방어 참가자는 2인 이상일 때 members[1]이다.
+    func intellectSupport(attacking: Bool) -> Int {
+        let participant = attacking || members.count == 1 ? 0 : 1
+        return members.enumerated()
+            .filter { $0.offset != participant }
+            .reduce(0) { $0 + $1.element.intellect }
+    }
 }
 
 struct PlayerState: Identifiable, Codable {
     let id: Int
     let kind: PlayerKind
-    var party: [Chessman] // 최대 3명, [0]=공격 [1]=방어 [2]=지력 위치
-    var position: NodeRef
-    var history: [NodeRef] // 지나온 칸, 후진에 쓴다
+    var units: [UnitState] // 데려온 체스맨이 따로 출발한 말들
+    var activeUnitIndex: Int
     var cards: [CardKind]
     var abilityGauge: Int // 0~100
-    var jailedTurns: Int
-    var nextRollBias: Int // 1=높은 눈, -1=낮은 눈, 0=없음
 
-    var leader: Chessman { party[0] }
+    var activeUnit: UnitState { units[activeUnitIndex] }
+    var leader: Chessman { activeUnit.leader }
+    var party: [Chessman] { activeUnit.members }
+    var roster: [Chessman] { units.flatMap(\.members) }
 
-    // 파티 중 한 명이라도 이동 주사위 수가 다르면 팀 전체가 1이다.
-    var moveDiceCount: Int {
-        let counts = Set(party.map(\.moveDice))
-        return counts.count == 1 ? (counts.first ?? 1) : 1
+    // 아래는 현재 움직이는 말에 대한 편의 접근이다.
+    var position: NodeRef {
+        get { units[activeUnitIndex].position }
+        set { units[activeUnitIndex].position = newValue }
+    }
+    var history: [NodeRef] {
+        get { units[activeUnitIndex].history }
+        set { units[activeUnitIndex].history = newValue }
+    }
+    var jailedTurns: Int {
+        get { units[activeUnitIndex].jailedTurns }
+        set { units[activeUnitIndex].jailedTurns = newValue }
+    }
+    var nextRollBias: Int {
+        get { units[activeUnitIndex].nextRollBias }
+        set { units[activeUnitIndex].nextRollBias = newValue }
+    }
+    var moveDiceCount: Int { activeUnit.moveDiceCount }
+    var attackDiceCount: Int { activeUnit.attackDiceCount }
+    var defenseDiceCount: Int { activeUnit.defenseDiceCount }
+    func intellectSupport(attacking: Bool) -> Int {
+        activeUnit.intellectSupport(attacking: attacking)
+    }
+}
+
+// 체스맨 선택 규칙. 예산은 방장이 정하는 값이라 선택지로 둔다.
+enum PartyRules {
+    static let maxRoster = 4
+    static let maxPartySize = 3
+    static let budgets = [400, 500, 600]
+    static let defaultBudget = 500
+
+    static func totalSummonPoint(_ roster: [Chessman]) -> Int {
+        roster.reduce(0) { $0 + $1.summonPoint }
     }
 
-    var attackDiceCount: Int { party[0].attackDice }
-    var defenseDiceCount: Int { party.count > 1 ? party[1].defenseDice : party[0].defenseDice }
-    // 직접 전투에 참가하지 않은 체스맨의 지력 합.
-    var intellectSupport: Int {
-        party.dropFirst().reduce(0) { $0 + $1.intellect }
+    static func isValid(roster: [Chessman], budget: Int) -> Bool {
+        !roster.isEmpty
+            && roster.count <= maxRoster
+            && Set(roster.map(\.id)).count == roster.count
+            && totalSummonPoint(roster) <= budget
+    }
+
+    // 컴퓨터 파티 구성: 같은 예산 안에서 공격/방어/지력 역할을
+    // 골고루 채우는 균형 정책. 시드가 같으면 같은 구성이 나온다.
+    static func computerRoster(from chessmen: [Chessman],
+                               budget: Int, seed: UInt64) -> [Chessman] {
+        var rng = SeededRNG(seed: seed)
+        let pool = chessmen.filter { $0.summonPoint >= 50 && $0.summonPoint <= budget }
+        guard !pool.isEmpty else {
+            return chessmen.min { $0.summonPoint < $1.summonPoint }
+                .map { [$0] } ?? []
+        }
+        var roster: [Chessman] = []
+        var remaining = budget
+        // 역할 순서대로 한 명씩 고르고, 남은 자리 몫을 남겨 둔다.
+        let roles: [(Chessman) -> Int] = [
+            { $0.attackDice * 10 + $0.intellect },
+            { $0.defenseDice * 10 + $0.intellect },
+            { $0.intellect * 10 + $0.attackDice + $0.defenseDice },
+            { ($0.attackDice + $0.defenseDice + $0.intellect) * 10 },
+        ]
+        for (slot, score) in roles.enumerated() {
+            let slotsLeft = roles.count - slot - 1
+            let reserve = slotsLeft * 60
+            var candidates = pool.filter {
+                !roster.contains($0) && $0.summonPoint <= remaining - reserve
+            }
+            if candidates.isEmpty {
+                candidates = pool.filter {
+                    !roster.contains($0) && $0.summonPoint <= remaining
+                }
+            }
+            let scored = candidates.map {
+                (chessman: $0,
+                 value: score($0) * 100 - $0.summonPoint + rng.int(in: 0...1500))
+            }
+            guard let pick = scored.max(by: { $0.value < $1.value })?.chessman
+            else { break }
+            roster.append(pick)
+            remaining -= pick.summonPoint
+        }
+        if roster.isEmpty, let cheapest = pool.min(by: { $0.summonPoint < $1.summonPoint }) {
+            roster = [cheapest]
+        }
+        return roster
     }
 }
 
 enum GamePhase: Equatable {
     case awaitingRoll(player: Int)
-    case awaitingBranch(player: Int, options: [NodeRef], remainingSteps: Int)
+    case awaitingBranch(player: Int, unit: Int, options: [NodeRef], remainingSteps: Int)
     case finished(winner: Int)
 }
 
@@ -285,10 +393,15 @@ struct GameEngine {
                     cards.append(cardPool[rngCopy.int(in: 0...(cardPool.count - 1))])
                 }
             }
+            let units = parties[index].enumerated().map { unitIndex, chessman in
+                UnitState(
+                    id: unitIndex, members: [chessman],
+                    position: graph.start, history: [graph.start],
+                    jailedTurns: 0, nextRollBias: 0)
+            }
             return PlayerState(
-                id: index, kind: kind, party: parties[index],
-                position: graph.start, history: [graph.start],
-                cards: cards, abilityGauge: 0, jailedTurns: 0, nextRollBias: 0)
+                id: index, kind: kind, units: units, activeUnitIndex: 0,
+                cards: cards, abilityGauge: 0)
         }
         self.rng = rngCopy
         log("게임 시작")
@@ -296,7 +409,7 @@ struct GameEngine {
 
     var currentPlayer: Int? {
         switch phase {
-        case .awaitingRoll(let player), .awaitingBranch(let player, _, _):
+        case .awaitingRoll(let player), .awaitingBranch(let player, _, _, _):
             return player
         case .finished:
             return nil
@@ -316,13 +429,16 @@ struct GameEngine {
 
     mutating func apply(_ action: GameAction) {
         switch action {
-        case .roll:
-            guard case .awaitingRoll(let player) = phase else { return }
+        case .roll(let unit):
+            guard case .awaitingRoll(let player) = phase,
+                  players[player].units.indices.contains(unit) else { return }
             actionLog.append(action)
+            players[player].activeUnitIndex = unit
             roll(player: player)
         case .chooseBranch(let choice):
-            guard case .awaitingBranch(let player, let options, let remaining) = phase,
+            guard case .awaitingBranch(let player, let unit, let options, let remaining) = phase,
                   options.indices.contains(choice) else { return }
+            players[player].activeUnitIndex = unit
             actionLog.append(action)
             move(player: player, to: options[choice])
             continueMovement(player: player, remainingSteps: remaining - 1)
@@ -337,9 +453,17 @@ struct GameEngine {
     // 컴퓨터 정책: 분기에서 목표에 가까운 쪽을 고른다.
     func computerAction() -> GameAction? {
         switch phase {
-        case .awaitingRoll:
-            return .roll
-        case .awaitingBranch(_, let options, _):
+        case .awaitingRoll(let player):
+            // 목표에 가장 가까운 말을 움직인다. 동률이면 합류한 말을 우선한다.
+            let best = players[player].units.indices.min {
+                let a = goalDistances[players[player].units[$0].position] ?? Int.max
+                let b = goalDistances[players[player].units[$1].position] ?? Int.max
+                if a != b { return a < b }
+                return players[player].units[$0].members.count
+                    > players[player].units[$1].members.count
+            }
+            return .roll(unit: best ?? 0)
+        case .awaitingBranch(_, _, let options, _):
             let best = options.indices.min {
                 (goalDistances[options[$0]] ?? Int.max)
                     < (goalDistances[options[$1]] ?? Int.max)
@@ -405,7 +529,8 @@ struct GameEngine {
             }
             if options.count > 1 {
                 phase = .awaitingBranch(
-                    player: player, options: options, remainingSteps: remaining)
+                    player: player, unit: players[player].activeUnitIndex,
+                    options: options, remainingSteps: remaining)
                 return
             }
             move(player: player, to: options[0])
@@ -481,7 +606,7 @@ struct GameEngine {
             log("\(name(player)) 어빌리티 게이지 +25%")
         case .soulPool:
             // 채택 기본값: 지력(최대 4)개 주사위 중 하나라도 6이면 100%.
-            let count = max(1, min(4, players[player].leader.intellect))
+            let count = max(1, min(4, players[player].party.map(\.intellect).max() ?? 1))
             let rolls = (0..<count).map { _ in rng.die(sides: 6) }
             if rolls.contains(6) {
                 players[player].abilityGauge = 100
@@ -525,11 +650,22 @@ struct GameEngine {
             break
         }
 
-        // 같은 칸에 있는 상대와 전투한다. 아레나는 키퍼 전투가 붙을 자리다.
-        if let opponent = players.indices.first(where: {
-            $0 != player && players[$0].position == players[player].position
-        }) {
-            battle(attacker: player, defender: opponent)
+        // 같은 칸에 있는 아군 말과 합류한다 (최대 3명).
+        mergeOwnUnits(player: player)
+
+        // 같은 칸에 있는 상대 말과 전투한다. 아레나는 키퍼 전투가 붙을 자리다.
+        var opponent: (player: Int, unit: Int)?
+        for other in players.indices where other != player {
+            if let unit = players[other].units.firstIndex(where: {
+                $0.position == players[player].position
+            }) {
+                opponent = (other, unit)
+                break
+            }
+        }
+        if let opponent {
+            battle(attacker: player, defender: opponent.player,
+                   defenderUnit: opponent.unit)
         }
 
         endTurn()
@@ -539,21 +675,27 @@ struct GameEngine {
         tileOverrides[ref] ?? graph.node(ref).tile
     }
 
-    private mutating func battle(attacker: Int, defender: Int) {
+    private mutating func battle(attacker: Int, defender: Int, defenderUnit: Int) {
         var attackTotal = 0
         var defenseTotal = 0
         repeat {
             let attackRolls = (0..<max(1, players[attacker].attackDiceCount))
                 .map { _ in rng.die(sides: 6) }
-            let defenseRolls = (0..<max(1, players[defender].defenseDiceCount))
+            let defenseUnit = players[defender].units[defenderUnit]
+            let defenseRolls = (0..<max(1, defenseUnit.defenseDiceCount))
                 .map { _ in rng.die(sides: 6) }
-            attackTotal = attackRolls.reduce(0, +) + players[attacker].intellectSupport
-            defenseTotal = defenseRolls.reduce(0, +) + players[defender].intellectSupport
+            attackTotal = attackRolls.reduce(0, +)
+                + players[attacker].intellectSupport(attacking: true)
+            defenseTotal = defenseRolls.reduce(0, +)
+                + defenseUnit.intellectSupport(attacking: false)
             log("전투 \(name(attacker)) \(attackRolls) 합 \(attackTotal) vs "
-                + "\(name(defender)) \(defenseRolls) 합 \(defenseTotal)")
+                + "\(name(defender, unit: defenderUnit)) \(defenseRolls) 합 \(defenseTotal)")
         } while attackTotal == defenseTotal
 
         let loser = attackTotal > defenseTotal ? defender : attacker
+        if loser == defender {
+            players[defender].activeUnitIndex = defenderUnit
+        }
         let diff = abs(attackTotal - defenseTotal)
         if diff >= 7 {
             log("\(name(loser)) 차이 \(diff)로 시작 지점으로 돌아감")
@@ -564,6 +706,30 @@ struct GameEngine {
         }
     }
 
+    // 같은 칸의 아군 말을 현재 말에 합류시킨다. 합쳐서 3명을 넘으면
+    // 넘치는 말은 따로 남는다.
+    private mutating func mergeOwnUnits(player: Int) {
+        var index = 0
+        while index < players[player].units.count {
+            let active = players[player].activeUnitIndex
+            if index != active,
+               players[player].units[index].position == players[player].position,
+               players[player].party.count
+                   + players[player].units[index].members.count <= PartyRules.maxPartySize {
+                let joined = players[player].units[index].members
+                players[player].units[active].members.append(contentsOf: joined)
+                players[player].units.remove(at: index)
+                if index < active {
+                    players[player].activeUnitIndex = active - 1
+                }
+                let names = players[player].party.map(\.name).joined(separator: ", ")
+                log("\(name(player)) 파티 합류 (\(names))")
+            } else {
+                index += 1
+            }
+        }
+    }
+
     private mutating func retreat(player: Int, steps: Int) {
         var remaining = steps
         while remaining > 0, players[player].history.count > 1 {
@@ -571,11 +737,13 @@ struct GameEngine {
             remaining -= 1
         }
         players[player].position = players[player].history.last ?? graph.start
+        mergeOwnUnits(player: player)
     }
 
     private mutating func returnToStart(player: Int) {
         players[player].position = graph.start
         players[player].history = [graph.start]
+        mergeOwnUnits(player: player)
     }
 
     private mutating func drawCards(player: Int, count: Int) {
@@ -630,7 +798,11 @@ struct GameEngine {
     }
 
     private func name(_ player: Int) -> String {
-        let leader = players[player].leader.name
+        name(player, unit: players[player].activeUnitIndex)
+    }
+
+    private func name(_ player: Int, unit: Int) -> String {
+        let leader = players[player].units[unit].leader.name
         return players[player].kind == .computer ? "컴퓨터(\(leader))" : leader
     }
 
