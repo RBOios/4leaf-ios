@@ -1,0 +1,62 @@
+name: iOS IPA 빌드 (서명 없음)
+
+on:
+  push:
+  workflow_dispatch:
+
+concurrency:
+  group: build-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: 빌드
+    runs-on: macos-15
+    steps:
+      - name: 저장소 체크아웃
+        uses: actions/checkout@v4
+
+      - name: XcodeGen 설치
+        run: brew install xcodegen
+
+      - name: Xcode 프로젝트 생성
+        run: xcodegen generate
+
+      - name: 서명 없이 빌드
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project FourLeaf.xcodeproj \
+            -scheme FourLeaf \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build.log
+
+      - name: 빌드 로그 업로드
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
+
+      - name: IPA 패키징
+        run: |
+          APP=$(find build -name 'FourLeaf.app' -type d | head -1)
+          echo "app: $APP"
+          test -n "$APP"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry FourLeaf-unsigned.ipa Payload
+          ls -lh FourLeaf-unsigned.ipa
+
+      - name: IPA 업로드
+        uses: actions/upload-artifact@v4
+        with:
+          name: FourLeaf-unsigned-ipa
+          path: FourLeaf-unsigned.ipa
