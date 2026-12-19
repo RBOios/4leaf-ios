@@ -1,0 +1,12 @@
+# 게임 데이터는 저장소에 올리지 않는다
+*.pak
+*.exe
+*.dll
+*.zip
+*.z01
+*.z02
+extracted/
+archive-parts/
+resources/
+*.ipa
+.DS_Store
