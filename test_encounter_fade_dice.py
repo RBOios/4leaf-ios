@@ -5,10 +5,13 @@
   경로/인덱스가 달라도 좌표가 같은 노드가 전 맵에 있어,
   NodeRef 동등성만으로는 상대 말을 뚫고 지나갔다.
 - 이동 시작 칸 조우, 비둘기 예외, 무효화 예외를 미러링한다.
-- 이동 페이드 곡선은 칸 경계에서 투명도가 튀지 않는다.
-- 맵 이동 주사위 낙하 곡선은 위에서 떨어져 튀고 정지로
-  수렴한다. 전투 주사위는 떨어져 튀지 않고 돌면서 칸으로
-  굴러 들어온다(참고 영상 battle-death/dice-roll 대조).
+- 일반 이동은 칸마다 사라지지 않고 연속으로 걷는다
+  (투명도 1 유지, 위치 연속). 워프/귀환만 큰 페이드다.
+- 맵 이동 주사위 낙하 곡선은 위에서 떨어져 튀며 우측
+  하단으로 내려와 정지로 수렴한다. 전투 주사위는
+  떨어져 튀거나 옆으로 굴러 들어오지 않고 자기 칸
+  제자리에서 돈다(참고 영상 battle-death/dice-roll 대조,
+  빌드 #31 피드백).
 """
 import math
 import os
@@ -26,19 +29,13 @@ def smooth(t):
 
 
 def move_state(p):
-    """Swift MoveSegment.moveState 미러. (위치 비율, 불투명도)."""
-    p = min(1, max(0, p))
-    if p < 0.28:
-        return 0.36 * smooth(p / 0.28), 1.0
-    if p < 0.5:
-        t = (p - 0.28) / 0.22
-        return 0.36 + 0.06 * smooth(t), 1 - smooth(t)
-    if p < 0.72:
-        t = (p - 0.5) / 0.22
-        return 0.58 + 0.06 * smooth(t), smooth(t)
-    t = (p - 0.72) / 0.28
-    return 0.64 + 0.36 * smooth(t), 1.0
+    """Swift MoveSegment.moveState 미러. (위치 비율, 불투명도).
 
+    일반 이동은 연속 걷기라 위치는 smooth 보간, 불투명도는
+    항상 1이다. 칸마다 사라지면 깜빡여 보인다.
+    """
+    p = min(1, max(0, p))
+    return smooth(p), 1.0
 
 def dice_transform(progress, index):
     """Swift diceRollTransform 미러."""
@@ -71,17 +68,17 @@ def battle_dice_spin(progress):
     """Swift battleDiceSpinTransform 미러."""
     p = min(1, max(0, progress))
     eased = 1 - (1 - p) ** 3
-    return -360 * (1 - eased), -54 * (1 - eased), 0.0
+    return -360 * (1 - eased), 0.0, 0.0
 
 
 def test_battle_dice_spin():
-    # 전투 주사위는 세로 이동/튐 없이 돌면서 칸으로 들어온다.
+    # 전투 주사위는 가로/세로 이동 없이 제자리에서 돈다.
     for i in range(101):
         rotation, offset_x, offset_y = battle_dice_spin(i / 100)
+        assert offset_x == 0
         assert offset_y == 0
-        assert -54 <= offset_x <= 0
         assert -360 <= rotation <= 0
-    assert battle_dice_spin(0) == (-360, -54, 0.0)
+    assert battle_dice_spin(0) == (-360, 0.0, 0.0)
     assert battle_dice_spin(1) == (0, 0, 0.0)
     # 중간에는 실제로 돌고 있다.
     assert abs(battle_dice_spin(0.5)[0]) > 10
@@ -143,25 +140,17 @@ def test_start_encounter():
 
 
 def test_fade_continuity():
-    # 칸 경계(0과 1)에서 불투명도 1, 위치는 중심이다.
+    # 일반 이동은 칸마다 사라지지 않는다. 불투명도는 전
+    # 구간 1이고 위치는 중심에서 중심까지 연속으로 간다.
     assert move_state(0) == (0.0, 1.0)
     assert move_state(1) == (1.0, 1.0)
-    # 중간 지점에서 완전히 사라진다.
-    assert move_state(0.5)[1] == 0.0
-    # 전 구간에서 투명도/위치가 튀지 않는다(60fps 기준).
+    assert move_state(0.5) == (0.5, 1.0)
     prev_pos, prev_op = move_state(0)
     for i in range(1, 601):
         pos, op = move_state(i / 600)
-        assert abs(op - prev_op) < 0.03, (i, op, prev_op)
-        # 위치 점프는 완전히 투명한 중간 지점에서만 허용한다.
-        if op > 0.01 and prev_op > 0.01:
-            assert -0.001 <= pos - prev_pos < 0.01, (i, pos, prev_pos)
+        assert op == 1.0, (i, op)
+        assert 0 <= pos - prev_pos < 0.01, (i, pos, prev_pos)
         prev_pos, prev_op = pos, op
-    # 페이드 구간이 전체의 40% 이상이라 깜빡이지 않는다.
-    fade = sum(1 for i in range(1001)
-               if move_state(i / 1000)[1] < 0.99)
-    assert fade >= 400, fade
-
 
 def test_dice_drop_bounce():
     for index in range(4):
@@ -219,7 +208,7 @@ def test_swift_source():
     # 보드/전투 배경 탭 건너뛰기는 없다. ROLL 탭이 함께 인식돼
     # 이동/빛/주사위 연출이 시작하자마자 건너뛰어지는 것을 막는다.
     assert swift.count("skipRequested = true") == 1
-    # 전투 주사위는 개별로 하나씩 돌면서 굴러 들어오고,
+    # 전투 주사위는 개별로 하나씩 제자리에서 돌고,
     # 맵 이동 주사위만 떨어져 튄다. 서로 섞이지 않는다.
     assert "rollingDieIndex" in swift
     assert "battleDiceSpinTransform" in swift
@@ -231,8 +220,20 @@ def test_swift_source():
         "private func battleTotal")[0]
     assert "diceRollTransform" in overlay
     assert "for dieIndex in finalRolls.indices" in swift
-    # 빛 효과는 BATTLE 화면 최상위에서 그린다.
+    # 빛 효과는 BATTLE 화면 최상위에서 그리고, 공격보다
+    # 먼저 다 재생된다. 불투명한 코어가 있어 확실히 보인다.
     assert "if let glowSide = battle.glowSide" in swift
+    assert swift.index("glowSide = side") < \
+        swift.index("attackingSide = side")
+    assert "glowDuration = 0.9 * playbackSpeed" in swift
+    assert "await wait(0.9)" in swift
+    assert "불투명한 중심 코어" in swift
+    # 이동 주사위는 우측 하단으로 내려와 멈춘다.
+    assert "let baseX = 350 + 240 * travel" in swift
+    assert "let baseY = 205 + 125 * travel" in swift
+    assert "620 - 300 * travel" not in swift
+    # 일반 이동은 투명도를 내리지 않는다(깜빡임 방지).
+    assert "return (point(Self.smooth(p)), 1)" in swift
 
 
 def main():

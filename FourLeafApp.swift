@@ -1493,8 +1493,9 @@ struct MoveSegment {
     let to: CGPoint
     let start: Date
     let duration: Double
-    // 원작 이동(사용자 설명): 말판 위를 걸어서 끝자락까지
-    // 가고, 다음 말판으로 넘어갈 때만 사라졌다 나타난다.
+    // 원작 이동(참고 영상 프레임 대조): 말판 위를 연속으로
+    // 걸어 다음 말판 중심까지 간다. 칸마다 사라졌다
+    // 나타나지 않는다(깜빡임 방지).
     // fade가 false인 구간은 카메라 이동 전용이다.
     var fade: Bool = false
     // 워프/시작 귀환은 중심에서 더 길고 크게 사라졌다
@@ -1509,15 +1510,13 @@ struct MoveSegment {
     }
 
     // 진행도 -> (발밑 위치, 불투명도).
-    // 일반 이동/후퇴: 중심에서 끝자락까지 걷고(0~0.28,
-    // 완전히 보임), 끝자락에서 서서히 사라지고(0.28~0.5),
-    // 다음 말판 끝자락에 서서히 나타나(0.5~0.72), 중심까지
-    // 걸어온다(0.72~1, 완전히 보임). 페이드 구간이 짧으면
-    // 칸마다 깜빡여 보여 전체의 44%를 페이드에 쓴다.
-    // 끝자락은 두 중심을 잇는 벡터의 36% 지점이다(타일
-    // 145x97, 중심 간격 (108,48) 기준 말판 가장자리 안쪽).
-    // 사라지는 동안에도 조금 더 나아가 42% 지점까지 간다.
-    // 큰 페이드(워프/귀환): 중심에서 사라져 다음 중심에
+    // 일반 이동/후퇴(참고 영상 dice-roll.mp4 2.2~3.0초
+    // 프레임 대조): 체스맨이 말판 사이를 연속으로 걸어
+    // 다음 말판 중심까지 간다. 칸마다 투명도를 0까지
+    // 내리면 한 칸마다 사라졌다 나타나 깜빡여 보이므로
+    // (빌드 #31 피드백) 일반 이동은 불투명도를 1로 유지하고
+    // 위치도 끊기지 않게 중심에서 중심까지 보간한다.
+    // 큰 페이드(워프/귀환)만 중심에서 사라져 다음 중심에
     // 나타난다.
     func moveState(progress: CGFloat)
         -> (center: CGPoint, opacity: CGFloat) {
@@ -1533,21 +1532,7 @@ struct MoveSegment {
             }
             return (to, Self.smooth((p - 0.5) * 2))
         }
-        switch p {
-        case ..<0.28:
-            return (point(0.36 * Self.smooth(p / 0.28)), 1)
-        case ..<0.5:
-            let t = (p - 0.28) / 0.22
-            return (point(0.36 + 0.06 * Self.smooth(t)),
-                    1 - Self.smooth(t))
-        case ..<0.72:
-            let t = (p - 0.5) / 0.22
-            return (point(0.58 + 0.06 * Self.smooth(t)),
-                    Self.smooth(t))
-        default:
-            let t = (p - 0.72) / 0.28
-            return (point(0.64 + 0.36 * Self.smooth(t)), 1)
-        }
+        return (point(Self.smooth(p)), 1)
     }
 
     func progress(at now: Date) -> CGFloat {
@@ -2746,13 +2731,15 @@ struct BoardView: View {
                             id: \.offset) { index, value in
                         let t = Self.diceRollTransform(
                             progress: progress, index: index)
-                        // 보드 위를 가로질러 튀는 궤적. 오른쪽
-                        // ROLL 자리에서 시작해 왼쪽 위로 날아가
-                        // 튀며 멈춘다.
+                        // 참고 영상(dice-roll.mp4 0.5~2.0초,
+                        // 7.0~9.0초): 큰 주사위가 보드 위쪽에서
+                        // 튀며 굴러 내려와 우측 하단 ROLL
+                        // 근처에서 멈춘다. 왼쪽 위로 날아가지
+                        // 않는다.
                         let travel = 1 - pow(1 - progress, 2)
-                        let baseX = 620 - 300 * travel
+                        let baseX = 350 + 240 * travel
                             + Double(index) * 104
-                        let baseY = 330 - 130 * travel
+                        let baseY = 205 + 125 * travel
                         DieView(value: value, size: 92,
                                 triangular: overlay.sides == 4,
                                 rollRotation: t.rotation,
@@ -2786,8 +2773,9 @@ struct BoardView: View {
     }
 
     // 맵 이동 주사위 연출(참고 영상 dice-roll.mp4): ROLL을
-    // 누르면 큰 주사위가 보드 위를 날아다니며 떨어져 튀고
-    // 굴러가다 최종 눈으로 멈춘다. 전투 주사위는 이 연출을
+    // 누르면 큰 주사위가 보드 위쪽에서 튀며 굴러 내려와
+    // 우측 하단 ROLL 근처에서 최종 눈으로 멈춘다.
+    // 전투 주사위는 이 연출을
     // 쓰지 않는다(battleDiceSpinTransform 참고).
     // 원본 전 PAK에서 주사위 눈 스프라이트는 찾지 못해
     // (WorldMap/Dice.gif는 월드맵 아이콘) 눈은 그려서 쓰고,
@@ -2834,19 +2822,19 @@ struct BoardView: View {
     }
 
     // 전투 주사위 연출(참고 영상 battle-death.mp4 프레임
-    // 대조): 맵 이동 주사위처럼 위에서 떨어져 튀지 않는다.
-    // 주사위 칸 왼쪽에서 돌면서 굴러 들어와 자기 칸에
-    // 멈춘다. 세로 이동/튐/찌그러짐은 없고, 가로 이동과
-    // 한 바퀴 회전만 있다. 개별로 하나씩 재생된다.
+    // 대조 + 빌드 #31 피드백): 맵 이동 주사위처럼 떨어져
+    // 튀지도, 옆으로 굴러 들어오지도 않는다. 자기 칸
+    // 제자리에서 돌면서 눈이 바뀌다 최종 눈으로 멈춘다.
+    // 가로/세로 이동과 찌그러짐은 없고 회전만 있다.
+    // 개별로 하나씩 재생된다.
     static func battleDiceSpinTransform(progress: Double)
         -> (rotation: Double, offsetX: CGFloat, offsetY: CGFloat,
             scale: CGFloat, scaleY: CGFloat) {
         let p = min(1, max(0, progress))
-        // 감속하며 칸으로 들어온다(ease-out cubic).
+        // 감속하며 제자리에서 한 바퀴 돈다(ease-out cubic).
         let eased = 1 - pow(1 - p, 3)
         let rotation = -360 * (1 - eased)
-        let offsetX = -54 * (1 - eased)
-        return (rotation, CGFloat(offsetX), 0, 1, 1)
+        return (rotation, 0, 0, 1, 1)
     }
 
     @ViewBuilder
@@ -2862,8 +2850,9 @@ struct BoardView: View {
         LazyVGrid(columns: columns, spacing: 6) {
             ForEach(Array(values.enumerated()), id: \.offset) { index, value in
                 if let rollingProgress, rollingIndex == index {
-                    // 지금 차례인 주사위만 칸으로 돌면서
-                    // 굴러 들어온다. 떨어져 튀지 않는다.
+                    // 지금 차례인 주사위만 자기 칸 제자리에서
+                    // 돈다. 옆으로 굴러 들어오거나 떨어져
+                    // 튀지 않는다.
                     let t = Self.battleDiceSpinTransform(
                         progress: rollingProgress)
                     DieView(value: value, size: size,
@@ -3378,12 +3367,15 @@ struct BoardView: View {
         let firstSide = battleFirstSide(battle)
         for side in [firstSide, 1 - firstSide] {
             if skipRequested { return }
-            // 캐릭터 앞에 빛(공격 슬롯 12의 효과 OBS). 상대
+            // 캐릭터 앞에 빛(공격 슬롯 12의 효과 OBS)이 먼저
+            // 다 나온 뒤에만 공격 연출을 시작한다(빌드 #31
+            // 피드백: "빛이 다 나오고 공격해"). 상대
             // 적/몬스터 차례도 같은 순서다.
+            battleScreen?.attackingSide = nil
             battleScreen?.glowSide = side
             battleScreen?.glowStartedAt = Date()
-            battleScreen?.glowDuration = 0.65 * playbackSpeed
-            await wait(0.65)
+            battleScreen?.glowDuration = 0.9 * playbackSpeed
+            await wait(0.9)
             if skipRequested { return }
             battleScreen?.glowSide = nil
             battleScreen?.glowStartedAt = nil
@@ -3395,8 +3387,8 @@ struct BoardView: View {
             await wait(0.75)
             if skipRequested { return }
             // 주사위 굴러가기: 한 번에 다 굴러가지 않고 개별로
-            // 하나씩 돌면서 칸으로 굴러 들어온다(참고 영상).
-            // 맵 이동 주사위처럼 떨어져 튀지 않는다. 먼저
+            // 하나씩 자기 칸 제자리에서 돈다(참고 영상).
+            // 옆으로 굴러 들어오거나 떨어져 튀지 않는다. 먼저
             // 굴러간 주사위는 최종 눈으로 멈춰 있고, 아직 차례가
             // 아닌 주사위는 옅게 대기한다.
             battleScreen?.attackingSide = nil
@@ -3538,9 +3530,9 @@ struct BoardView: View {
                 dy: toCenter.y - fromCenter.y)
         }
         displayPositions[key] = from
-        // 원작 이동: 말판 위를 걸어 끝자락까지 가고, 다음
-        // 말판으로 넘어갈 때만 사라졌다 나타난다. 주사위
-        // 칸수만큼 칸마다 반복한다.
+        // 원작 이동: 말판 위를 연속으로 걸어 다음 말판
+        // 중심까지 간다. 칸마다 사라졌다 나타나지 않는다.
+        // 주사위 칸수만큼 칸마다 반복한다.
         let duration: Double
         let bigFade: Bool
         switch presentation.kind {
@@ -3989,7 +3981,7 @@ struct BoardView: View {
     private func battleScreenView(_ battle: BattleScreenState,
                                   engine: GameEngine,
                                   boardSize: CGSize) -> some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) {
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0)) {
             timeline in
             let now = timeline.date
             ZStack {
@@ -4300,30 +4292,54 @@ struct BoardView: View {
             let effect = participant.flatMap {
                 battleGlowEffect(member: $0, progress: progress)
             }
+            // 빛이 처음부터 끝까지 확실히 보이게 한다.
+            // 시작/끝에서 투명도가 0으로 떨어지는 sin 곡선만
+            // 쓰면 짧은 단계가 통째로 안 보일 수 있어
+            // (빌드 #31 "빛이 안나") 불투명한 코어와 광선을
+            // 항상 그리고, 밝기만 진행도로 조절한다.
+            let pulse = 0.75 + 0.25 * sin(progress * .pi)
             ZStack {
+                // 광선: 캐릭터 앞에서 빛이 터지는 느낌.
+                ForEach(0..<8, id: \.self) { ray in
+                    Capsule()
+                        .fill(Color.yellow.opacity(0.85))
+                        .frame(width: 10, height: 86)
+                        .offset(y: -62)
+                        .rotationEffect(.degrees(
+                            Double(ray) * 45 + progress * 35))
+                }
+                .scaleEffect(0.7 + 0.45 * progress)
+                .opacity(pulse)
                 // 빛 번짐 바탕. 효과 OBS가 있어도 앞에 빛이
                 // 나는 느낌을 보강하고, 없으면 이것만으로 대체한다.
                 Circle()
                     .fill(RadialGradient(
-                        colors: [.white.opacity(0.9),
-                                 .yellow.opacity(0.55),
-                                 .clear],
+                        colors: [.white, .yellow.opacity(0.95),
+                                 .orange.opacity(0.55), .clear],
                         center: .center, startRadius: 2,
-                        endRadius: 85))
-                    .frame(width: 170, height: 170)
-                    .scaleEffect(0.55 + 0.65 * progress)
-                    .opacity(0.25 + 0.75 * sin(progress * .pi))
+                        endRadius: 95))
+                    .frame(width: 200, height: 200)
+                    .scaleEffect(0.75 + 0.45 * progress)
+                    .opacity(pulse)
+                // 불투명한 중심 코어.
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: 44, height: 44)
+                    .shadow(color: .yellow, radius: 18)
+                    .shadow(color: .orange, radius: 28)
+                    .scaleEffect(0.8 + 0.5 * progress)
+                    .opacity(pulse)
                 if let effect {
                     Image(uiImage: effect.image)
                         .resizable()
                         .interpolation(.none)
                         .scaledToFit()
-                        .frame(width: 190, height: 190)
+                        .frame(width: 210, height: 210)
                         .scaleEffect(x: side == 0 ? -1 : 1, y: 1)
-                        .opacity(0.35 + 0.65 * sin(progress * .pi))
+                        .opacity(pulse)
                 }
             }
-            .frame(width: 190, height: 190)
+            .frame(width: 220, height: 220)
             .allowsHitTesting(false)
         }
     }
@@ -5088,8 +5104,8 @@ struct BoardView: View {
             // 말 배치: 발밑 원점(프레임 앵커의 반대 지점)이
             // 타일 중심과 정확히 겹친다. 혼자 있는 말은 오프셋이
             // 없고, 같은 칸에 여럿이 있을 때만 중심을 기준으로
-            // 대칭으로 편다. 이동 중인 말은 말판 끝자락까지
-            // 걸어가 다음 말판 끝자락에 나타난다.
+            // 대칭으로 편다. 이동 중인 말은 다음 말판 중심까지
+            // 연속으로 걷는다.
             struct PawnDraw {
                 let key: PawnKey
                 let playerID: Int
@@ -5116,8 +5132,8 @@ struct BoardView: View {
                        segment.fade {
                         isMoving = true
                         let raw = segment.progress(at: now)
-                        // 말판 위를 걸어 끝자락까지 가고, 다음
-                        // 말판으로 넘어갈 때만 사라졌다 나타난다.
+                        // 말판 위를 연속으로 걸어 다음 말판
+                        // 중심까지 간다. 칸마다 사라지지 않는다.
                         let state = segment.moveState(
                             progress: raw)
                         center = state.center

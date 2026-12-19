@@ -2,9 +2,9 @@
 """이동 페이드/방향과 BATTLE 화면 순서 검증.
 
 FourLeafApp.swift의 표시 규칙을 수치 모델로 미러링한다:
-- 이동은 말판 위를 걸어 끝자락까지 가고, 다음 말판으로
-  넘어갈 때만 사라졌다 나타난 뒤 중심까지 걸어온다.
-  워프/시작 귀환은 중심에서 더 길고 크게 사라졌다 나타난다.
+- 이동은 말판 위를 연속으로 걸어 다음 말판 중심까지
+  간다. 칸마다 사라지지 않는다(깜빡임 방지).
+  워프/시작 귀환만 중심에서 사라졌다 나타난다.
 - 방향은 이동 방향 쪽 옆을 보고 걷는다(아래만 앞).
 - 전투 순서는 내 캐릭터 앞 빛 -> 공격 -> 내 주사위 -> 내 합계
   카운트업 -> 상대 앞 빛 -> 공격 -> 상대 주사위 -> 상대 합계
@@ -32,8 +32,8 @@ def move_style(kind):
     if kind == "returnToStart":
         return (1.1, True)
     if kind == "retreat":
-        return (0.45, False)
-    return (0.5, False)
+        return (0.55, False)
+    return (0.65, False)
 
 
 def _smooth(t):
@@ -48,39 +48,16 @@ def move_state(progress, big=False):
         if p < 0.5:
             return 0.0, 1 - _smooth(p * 2)
         return 1.0, _smooth((p - 0.5) * 2)
-    if p < 0.35:
-        return 0.36 * _smooth(p / 0.35), 1
-    if p < 0.5:
-        t = (p - 0.35) / 0.15
-        return 0.36 + 0.06 * t, 1 - _smooth(t)
-    if p < 0.65:
-        t = (p - 0.5) / 0.15
-        return 0.58 + 0.06 * t, _smooth(t)
-    t = (p - 0.65) / 0.35
-    return 0.64 + 0.36 * _smooth(t), 1
-
+    return _smooth(p), 1
 
 def test_move_fade():
-    # 양끝은 중심에서 완전히 보인다.
+    # 일반 이동: 양끝 중심, 전 구간 완전히 보이고 위치는
+    # 단조 증가한다. 칸마다 사라지면 깜빡여 보인다.
     assert move_state(0) == (0.0, 1)
     assert move_state(1) == (1.0, 1)
-    # 걷는 구간(0~0.35, 0.65~1)은 완전히 보이고 위치만 움직인다.
-    for p in (0.1, 0.2, 0.34, 0.66, 0.8, 0.9):
-        assert move_state(p)[1] == 1, p
-    assert 0 < move_state(0.2)[0] < 0.36
-    assert 0.64 < move_state(0.8)[0] < 1
-    # 사라짐/나타남은 끝자락(비율 0.36~0.42, 0.58~0.64)에서만
-    # 일어난다. 가운데(0.5)에서는 완전히 사라져 있다.
-    assert move_state(0.5)[1] == 0
-    out = [move_state(0.35 + p / 100)[1] for p in range(16)]
-    back = [move_state(0.5 + p / 100)[1] for p in range(16)]
-    assert all(a > b for a, b in zip(out, out[1:]))
-    assert all(a < b for a, b in zip(back, back[1:]))
-    for p in (0.4, 0.45):
-        assert 0.36 <= move_state(p)[0] <= 0.42
-    for p in (0.55, 0.6):
-        assert 0.58 <= move_state(p)[0] <= 0.64
-    # 위치는 한 칸 내내 단조 증가한다(뒤로 가지 않는다).
+    assert move_state(0.5) == (0.5, 1)
+    for i in range(101):
+        assert move_state(i / 100)[1] == 1
     fracs = [move_state(p / 100)[0] for p in range(101)]
     assert all(a <= b for a, b in zip(fracs, fracs[1:]))
     # 큰 페이드(워프/귀환)는 중심에서 사라져 중심에 나타난다.
@@ -93,7 +70,6 @@ def test_move_fade():
     for kind in ("warp", "returnToStart"):
         duration, big = move_style(kind)
         assert big and duration >= 0.9
-
 
 def facing_from_node_direction(direction):
     """Swift facing(nodeDirection:) 미러."""
