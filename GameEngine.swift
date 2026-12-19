@@ -1865,12 +1865,7 @@ struct GameEngine {
                 rollBattle(context: &context)
             }
         case .response:
-            if context.decisionPlayer == attacker, let defender {
-                context.decisionPlayer = defender
-                phase = .awaitingBattle(player: defender, context: context)
-            } else {
-                resolveBattle(context: context)
-            }
+            advanceBattleResponse(context: &context)
         }
     }
 
@@ -1968,7 +1963,63 @@ struct GameEngine {
                                   label: "전투 주사위"))
         context.stage = .response
         context.decisionPlayer = attacker
-        phase = .awaitingBattle(player: attacker, context: context)
+        // 주사위 결과가 나온 뒤 낼 수 있는 대응 카드가 없으면
+        // ROLL을 한 번 더 누르게 하지 않고 바로 판정한다.
+        // 원본 참고 영상도 결과 뒤 보정/WIN·LOSE/죽는 연출로
+        // 자동 진행한다. 대응 카드가 있을 때만 결정을 기다린다.
+        advanceBattleResponse(context: &context,
+                              startingWithAttacker: true)
+    }
+
+    // 굴린 뒤 카드 결정. 낼 수 있는 카드가 없는 쪽은 건너뛰고,
+    // 양쪽 다 없으면(키퍼전 포함) 바로 판정한다.
+    private mutating func advanceBattleResponse(
+        context: inout BattleContext,
+        startingWithAttacker: Bool = false
+    ) {
+        let attacker = context.attacker
+        let defender = context.defenderPlayer
+        if startingWithAttacker {
+            if hasBattleResponseCard(player: attacker,
+                                     context: context) {
+                context.decisionPlayer = attacker
+                phase = .awaitingBattle(player: attacker,
+                                        context: context)
+                return
+            }
+            if let defender,
+               hasBattleResponseCard(player: defender,
+                                     context: context) {
+                context.decisionPlayer = defender
+                phase = .awaitingBattle(player: defender,
+                                        context: context)
+                return
+            }
+            resolveBattle(context: context)
+            return
+        }
+        // 공격 측이 방금 결정했다. 방어 측 카드가 있을 때만 기다리고,
+        // 방어 측까지 결정했으면 바로 판정한다.
+        if context.decisionPlayer == attacker, let defender,
+           hasBattleResponseCard(player: defender,
+                                 context: context) {
+            context.decisionPlayer = defender
+            phase = .awaitingBattle(player: defender,
+                                    context: context)
+        } else {
+            resolveBattle(context: context)
+        }
+    }
+
+    private func hasBattleResponseCard(
+        player: Int, context: BattleContext
+    ) -> Bool {
+        guard !context.usedCardPlayers.contains(player),
+              players.indices.contains(player) else { return false }
+        return players[player].cards.contains {
+            battleCardUsable(player: player, card: $0,
+                             context: context)
+        }
     }
 
     private func fixedBattleValue(unit: UnitState, attacking: Bool) -> Int? {

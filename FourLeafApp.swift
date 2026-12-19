@@ -3248,6 +3248,13 @@ struct BoardView: View {
             }
             await playStep(presentation)
         }
+        // 뒤에 보드 연출 단계가 없어도(키퍼 격파 뒤 턴 종료 등)
+        // 결과와 죽는 연출을 먼저 보여주고 BATTLE을 닫는다.
+        if !skipRequested, !Task.isCancelled,
+           battleScreen != nil, let engine,
+           !isAwaitingBattle(engine) {
+            await showBattleResultThenClose()
+        }
         // 건너뛰기/취소/완료 모두 최종 엔진 상태로 맞춘다.
         activeSegment = nil
         nextMoveStart = nil

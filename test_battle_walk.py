@@ -430,6 +430,17 @@ def test_battle_facing():
         assert '"Your Turn!!"' in swift and '"START!"' in swift
         assert "콤비로 진행합니까?" in swift
         assert '"IMG/dialog.bmp"' in swift
+        # 결과 뒤 대응 카드가 없으면 ROLL을 한 번 더 누르지 않고
+        # 자동 판정한다(빌드 #29 키퍼전 15 vs 11 멈춤 버그).
+        engine = open(os.path.join(
+            os.path.dirname(swift_path),
+            "GameEngine.swift"), encoding="utf-8").read()
+        assert "advanceBattleResponse(context: &context," in engine
+        assert "hasBattleResponseCard(player: attacker" in engine
+        assert "hasBattleResponseCard(player: defender" in engine
+        assert "resolveBattle(context: context)" in engine
+        # 뒤 보드 연출이 없어도 WIN/LOSE와 죽는 연출을 재생한다.
+        assert swift.count("await showBattleResultThenClose()") >= 3
 
 
 if __name__ == "__main__":
