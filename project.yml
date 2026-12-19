@@ -9,10 +9,21 @@ targets:
     platform: iOS
     sources:
       - path: FourLeafApp.swift
+      - path: GameEngine.swift
+    resources:
+      - path: AppIcon.png
     info:
       path: Info.plist
       properties:
         CFBundleDisplayName: 4LEAF
+        CFBundleIcons:
+          CFBundlePrimaryIcon:
+            CFBundleIconFiles:
+              - AppIcon
+        CFBundleIcons~ipad:
+          CFBundlePrimaryIcon:
+            CFBundleIconFiles:
+              - AppIcon
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

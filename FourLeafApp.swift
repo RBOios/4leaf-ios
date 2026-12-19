@@ -4,9 +4,9 @@ import UniformTypeIdentifiers
 import Compression
 
 // 4LEAF iOS 오프라인 네이티브 재구현 - 앱 뼈대
-// dice.pak(4LPK) 불러오기, 맵 목록, 보드 렌더링까지. 게임 로직은 아직 없다.
-// 데이터 모델은 UI와 분리해 두었고, 플레이어는 나중에 사람/컴퓨터/원격으로
-// 교체할 수 있게 종류만 정의해 둔다.
+// dice.pak(4LPK) 불러오기, 맵 목록, 보드 렌더링, 규칙 엔진 1단계 연결.
+// 게임 로직은 GameEngine.swift에 UI와 분리되어 있고, 플레이어는
+// 사람/컴퓨터/원격으로 교체할 수 있다.
 
 @main
 struct FourLeafApp: App {
@@ -21,12 +21,6 @@ struct FourLeafApp: App {
 }
 
 // MARK: - 데이터 모델 (UI와 분리)
-
-enum PlayerKind {
-    case human
-    case computer
-    case remote
-}
 
 struct MapInfo: Identifiable, Hashable {
     let id: Int
@@ -137,6 +131,7 @@ final class DiceArchive {
     private let data: Data
     private let entries: [String: ArchiveEntry]
     var entryCount: Int { entries.count }
+    var entryNames: [String] { entries.keys.sorted() }
 
     init(data: Data, fileName: String) throws {
         guard data.count >= 12 else { throw ArchiveError.truncated }
@@ -258,6 +253,81 @@ enum DiceParser {
         }
         return MapData(width: width, height: height, tiles: tiles,
                        cells: cells, objects: objects)
+    }
+
+    // MVE 이동 경로 그래프. 분기 헤더 8개 u32 뒤에 (총수-1)개 노드가 온다.
+    static func parseRoutes(mve: Data, map: MapData) throws -> RouteGraph {
+        guard mve.count >= 12, mve.count % 4 == 0 else {
+            throw ArchiveError.parseFailed("MVE 크기 불일치")
+        }
+        let routeCount = mve.u32(at: 0)
+        var pos = 12
+        func takeNodes(_ count: Int) throws -> [RouteNode] {
+            var nodes: [RouteNode] = []
+            for _ in 0..<count {
+                guard pos + 24 <= mve.count else {
+                    throw ArchiveError.parseFailed("MVE 노드 부족")
+                }
+                let x = mve.u32(at: pos + 4)
+                let y = mve.u32(at: pos + 8)
+                guard x < map.width, y < map.height else {
+                    throw ArchiveError.parseFailed("MVE 좌표 범위 초과")
+                }
+                nodes.append(RouteNode(
+                    x: x, y: y,
+                    tile: TileKind(tileName: map.cells[y * map.width + x]),
+                    linkType: mve.u32(at: pos + 12),
+                    linkRoute: mve.u32(at: pos + 16),
+                    linkNode: mve.u32(at: pos + 20)))
+                pos += 24
+            }
+            return nodes
+        }
+        var routes: [[RouteNode]] = [try takeNodes(mve.u32(at: 8))]
+        for _ in 1..<max(1, routeCount) {
+            guard pos + 32 <= mve.count else {
+                throw ArchiveError.parseFailed("MVE 분기 헤더 부족")
+            }
+            let total = mve.u32(at: pos + 4)
+            pos += 32
+            routes.append(try takeNodes(max(0, total - 1)))
+        }
+        guard pos == mve.count else {
+            throw ArchiveError.parseFailed("MVE 말미 불일치")
+        }
+        return RouteGraph(routes: routes)
+    }
+
+    // CHR 체스맨. 능력치 배정은 RULES.md 참고.
+    static func parseChessman(_ data: Data, id: Int) throws -> Chessman {
+        guard data.count == 472 else {
+            throw ArchiveError.parseFailed("CHR 크기 불일치")
+        }
+        func stat(_ index: Int) -> Int { data.u16(at: 448 + index * 2) }
+        return Chessman(
+            id: id,
+            name: cString(data, at: 196, length: 64),
+            obsID: cString(data, at: 260, length: 64),
+            category: data.u32(at: 388),
+            defenseDice: stat(2),
+            attribute: ChessmanAttribute(rawValue: stat(3)) ?? .none,
+            abilityID: stat(4),
+            attackDice: stat(6),
+            moveDice: stat(7),
+            summonPoint: stat(8),
+            intellect: stat(9))
+    }
+
+    static func parseCard(_ data: Data, id: Int) -> CardKind {
+        CardKind(id: id, name: cString(data, at: 0, length: 64))
+    }
+
+    // CardList.ini: u32 개수 + 16바이트 파일명들 + u32 개수.
+    static func parseCardList(_ data: Data) -> [String] {
+        guard data.count >= 8 else { return [] }
+        let count = data.u32(at: 0)
+        guard data.count >= 4 + count * 16 else { return [] }
+        return (0..<count).map { cString(data, at: 4 + $0 * 16, length: 16) }
     }
 }
 
@@ -428,6 +498,38 @@ final class ArchiveStore: ObservableObject {
             dmo: archive.entryData(base + ".dmo"))
     }
 
+func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
+        guard let archive else { throw ArchiveError.entryNotFound("dice.pak") }
+        let name = String(format: "DMP/%04d.mve", info.id)
+        return try DiceParser.parseRoutes(mve: archive.entryData(name), map: map)
+    }
+
+    // 소환 가능한 체스맨(분류 1·2, 소환 수치 있음)을 소환 수치 순으로.
+    func chessmen() -> [Chessman] {
+        guard let archive else { return [] }
+        var result: [Chessman] = []
+        for name in archive.entryNames where name.hasPrefix("CHR/") && name.hasSuffix(".chr") {
+            let id = Int(name.dropFirst(4).dropLast(4)) ?? 0
+            if let data = try? archive.entryData(name),
+               let chessman = try? DiceParser.parseChessman(data, id: id),
+               chessman.summonPoint > 0, chessman.moveDice > 0 {
+                result.append(chessman)
+            }
+        }
+        return result.sorted { $0.summonPoint > $1.summonPoint }
+    }
+
+    func cardPool() -> [CardKind] {
+        guard let archive,
+              let listData = try? archive.entryData("CRD/CardList.ini")
+        else { return [] }
+        return DiceParser.parseCardList(listData).compactMap { file in
+            let id = Int(file.dropLast(4)) ?? 0
+            guard let data = try? archive.entryData("CRD/" + file) else { return nil }
+            return DiceParser.parseCard(data, id: id)
+        }
+    }
+
     func tileFrame(file: String) -> SpriteFrame? {
         spriteFrame(entry: "TIS/" + file)
     }
@@ -552,6 +654,8 @@ struct BoardView: View {
     let info: MapInfo
 
     @State private var mapData: MapData?
+    @State private var graph: RouteGraph?
+    @State private var engine: GameEngine?
     @State private var loadError: String?
     @State private var offset: CGSize = .zero
     @State private var dragStart: CGSize = .zero
@@ -573,13 +677,118 @@ struct BoardView: View {
                 } else {
                     ProgressView().tint(.white)
                 }
+                VStack {
+                    Spacer()
+                    gamePanel
+                }
             }
             .onAppear {
                 if mapData == nil { load(size: geometry.size) }
             }
+            .task(id: engine?.events.count ?? -1) {
+                await runComputerTurns()
+            }
         }
         .navigationTitle(info.name)
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+@ViewBuilder
+    private var gamePanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let engine {
+                Text(statusText(engine))
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                ForEach(engine.events.suffix(3)) { event in
+                    Text(event.text)
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.85))
+                        .lineLimit(1)
+                }
+                HStack(spacing: 10) {
+                    if case .awaitingRoll(let player) = engine.phase,
+                       engine.players[player].kind == .human {
+                        Button("주사위 굴리기") { apply(.roll) }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    if case .awaitingBranch(let player, let options, _) = engine.phase,
+                       engine.players[player].kind == .human {
+                        ForEach(Array(options.enumerated()), id: \.offset) { index, option in
+                            Button(branchLabel(option)) {
+                                apply(.chooseBranch(index))
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                    }
+                    if engine.winner != nil {
+                        Button("다시 시작") { startGame() }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    Spacer()
+                    Text("카드 \(engine.players[0].cards.count)장 · 게이지 \(engine.players[0].abilityGauge)%")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.85))
+                }
+            } else {
+                HStack {
+                    Button("게임 시작 (컴퓨터 대전)") { startGame() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(graph == nil)
+                    Spacer()
+                }
+            }
+        }
+        .padding(12)
+        .background(.black.opacity(0.55))
+    }
+
+    private func statusText(_ engine: GameEngine) -> String {
+        if let winner = engine.winner {
+            return winner == 0 ? "승리!" : "컴퓨터 승리"
+        }
+        let current = engine.currentPlayer ?? 0
+        let who = engine.players[current].kind == .computer ? "컴퓨터" : "내"
+        return "\(engine.turn)턴 · \(who) 차례 · \(engine.players[current].leader.name)"
+    }
+
+    private func branchLabel(_ option: NodeRef) -> String {
+        guard let graph else { return "분기" }
+        let node = graph.node(option)
+        return "\(node.tile.displayName) 쪽"
+    }
+
+    private func startGame() {
+        guard let graph else { return }
+        let chessmen = store.chessmen()
+        guard chessmen.count >= 2 else {
+            loadError = "체스맨 데이터를 찾을 수 없어"
+            return
+        }
+        // 1단계 임시 배정: 소환 수치 중간쯤의 서로 다른 체스맨 둘.
+        let human = chessmen[chessmen.count / 3]
+        let computer = chessmen[chessmen.count / 3 + 1]
+        engine = GameEngine(
+            graph: graph,
+            playerKinds: [.human, .computer],
+            parties: [[human], [computer]],
+            cardPool: store.cardPool(),
+            seed: UInt64.random(in: 1...UInt64.max))
+    }
+
+    private func apply(_ action: GameAction) {
+        engine?.apply(action)
+    }
+
+    private func runComputerTurns() async {
+        while let current = engine,
+              let player = current.currentPlayer,
+              current.players[player].kind == .computer,
+              let action = current.computerAction() {
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            if Task.isCancelled { return }
+            engine?.apply(action)
+        }
     }
 
     private var dragGesture: some Gesture {
@@ -604,6 +813,7 @@ struct BoardView: View {
         do {
             let data = try store.mapData(for: info)
             mapData = data
+            graph = try store.routeGraph(for: info, map: data)
             // 보드 전체가 화면에 들어오도록 초기 배율 계산
             let bounds = boardBounds(data)
             if bounds.width > 0, bounds.height > 0, size.width > 0, size.height > 0 {
@@ -672,6 +882,58 @@ struct BoardView: View {
                 width: CGFloat(item.frame.width),
                 height: CGFloat(item.frame.height))
             context.draw(Image(uiImage: item.frame.image), in: rect)
+        }
+
+        // 플레이어 말 표시. 사람은 파랑, 컴퓨터는 빨강.
+        if let engine, let graph {
+            for player in engine.players {
+                let node = graph.node(player.position)
+                let center = MapData.center(x: node.x, y: node.y)
+                let offsetX: CGFloat = player.id == 0 ? -20 : 20
+                let pawnRect = CGRect(
+                    x: center.x + offsetX - 16, y: center.y - 52,
+                    width: 32, height: 32)
+                context.fill(
+                    Path(ellipseIn: pawnRect),
+                    with: .color(player.id == 0 ? .blue : .red))
+                context.stroke(
+                    Path(ellipseIn: pawnRect),
+                    with: .color(.white), lineWidth: 3)
+            }
+        }
+    }
+}
+
+
+extension TileKind {
+    var displayName: String {
+        switch self {
+        case .start: return "시작"
+        case .goal: return "종료"
+        case .dummy: return "더미"
+        case .practice: return "연습"
+        case .forward3: return "3칸전진"
+        case .forward4: return "4칸전진"
+        case .jail: return "감옥"
+        case .randomOnce: return "랜덤"
+        case .randomEvery: return "조커"
+        case .box: return "상자"
+        case .cup: return "컵"
+        case .sword: return "검"
+        case .wand: return "완드"
+        case .disk: return "디스크"
+        case .ability: return "어빌리티"
+        case .soulPool: return "소울풀"
+        case .blessing: return "신의축복"
+        case .curse: return "신의저주"
+        case .clover: return "4리프"
+        case .misfortune: return "불운"
+        case .doa: return "사느냐죽느냐"
+        case .arena: return "싸움"
+        case .warp1: return "워프1"
+        case .warp3: return "워프3"
+        case .warp4: return "워프4"
+        case .unknown: return "알 수 없음"
         }
     }
 }
