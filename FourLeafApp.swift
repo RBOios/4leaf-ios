@@ -777,7 +777,7 @@ struct DiceResourceImage: View {
 // MARK: - 4:3 무대 (공통 래퍼)
 //
 // 원작 800x600 구성을 4:3 무대로 고정한다. 무대는 화면 가운데
-// 두고, 남는 좌우/위아래 공간은 보라색 기둥/배경으로 채운다.
+// 두고, 남는 좌우/위아래 공간은 검은 화면으로 둔다.
 // 세로 화면에서도 같은 무대를 쓴다(화면을 억지로 늘리지 않는다).
 //
 // - designScaled=true: 내용을 설계 크기(800x600) 그대로 배치하고
@@ -829,66 +829,11 @@ struct FourLeafStage<Content: View>: View {
         }
     }
 
-    // 무대 밖 남는 공간: 사진 속 보라색 기둥/배경으로 채운다.
-    @ViewBuilder
+    // 무대 밖 남는 공간은 꾸미지 않고 검은 화면으로 둔다.
     private func stageBackground(size: CGSize,
                                  stageW: CGFloat,
                                  stageH: CGFloat) -> some View {
-        let sideWidth = max(0, (size.width - stageW) / 2)
-        let topHeight = max(0, (size.height - stageH) / 2)
-        ZStack {
-            DiceTheme.deep.ignoresSafeArea()
-            if sideWidth > 4 {
-                HStack(spacing: 0) {
-                    pillar(width: sideWidth)
-                    Spacer()
-                    pillar(width: sideWidth)
-                }
-            }
-            if topHeight > 4 {
-                VStack(spacing: 0) {
-                    letterbox(height: topHeight)
-                    Spacer()
-                    letterbox(height: topHeight)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func pillar(width: CGFloat) -> some View {
-        ZStack {
-            LinearGradient(
-                colors: [DiceTheme.panel, DiceTheme.panelDark,
-                         DiceTheme.panel],
-                startPoint: .leading, endPoint: .trailing)
-            HStack(spacing: 0) {
-                Rectangle().fill(.black.opacity(0.35))
-                    .frame(width: 3)
-                Spacer()
-                Rectangle().fill(DiceTheme.panelLight.opacity(0.55))
-                    .frame(width: 4)
-                Spacer()
-                Rectangle().fill(.black.opacity(0.35))
-                    .frame(width: 3)
-            }
-            .padding(.horizontal, max(2, width * 0.18))
-        }
-        .frame(width: width)
-        .ignoresSafeArea()
-    }
-
-    @ViewBuilder
-    private func letterbox(height: CGFloat) -> some View {
-        ZStack {
-            LinearGradient(
-                colors: [DiceTheme.panelDark, DiceTheme.deep],
-                startPoint: .top, endPoint: .bottom)
-            Rectangle().fill(DiceTheme.panelLight.opacity(0.4))
-                .frame(height: 2)
-        }
-        .frame(height: height)
-        .ignoresSafeArea()
+        Color.black.ignoresSafeArea()
     }
 }
 
@@ -1148,11 +1093,12 @@ struct DiceOverlayState {
 //
 // 원작 800x600 구성을 4:3 무대로 고정한다. 무대 안은 설계
 // 크기(800x600) 그대로 배치하고 통째로 축소해 화면 가운데
-// 두며, 남는 좌우/위아래 공간은 보라색 기둥/배경으로 채운다.
+// 두며, 남는 좌우/위아래 공간은 검은 화면으로 둔다.
 // 화면을 억지로 늘리지 않는다.
 
 struct BoardView: View {
     @EnvironmentObject private var store: ArchiveStore
+    @Environment(\.dismiss) private var dismiss
     let info: MapInfo
     var resumeSlot: Int? = nil
     // 방 대전이면 세션과 시작 설정이 들어온다. 오프라인이면 nil이다.
@@ -1219,24 +1165,24 @@ struct BoardView: View {
     @State private var layoutWide = true
     @State private var fitScale: CGFloat = 1
     @State private var followSuspended = false
+    @State private var overviewMode = false
+    @State private var lastCameraTurnKey = ""
+    // 원작 사진 배율: 타일 145px가 무대에서 약 180px로 보인다.
+    private let defaultCameraScale: CGFloat = 1.25
 
     // 무대 설계 크기 (원작 800x600, 공통 래퍼와 공유)
     private let stageWidth: CGFloat = StageMetrics.designWidth
     private let stageHeight: CGFloat = StageMetrics.designHeight
 
-    // 하단 패널 설계 높이. 평소 150, 전투/합류 결정 때 168.
-    private var stagePanelHeight: CGFloat {
-        guard let engine else { return 110 }
-        switch engine.phase {
-        case .awaitingBattle, .awaitingJoin:
-            return 168
-        default:
-            return 150
-        }
-    }
+    // 원작 800x600 비율: 상단 바 30 + 보드 418 + 하단 152.
+    // 하단은 minimap.bmp 172 + chatwnd.bmp 406 + selector.bmp 222.
+    private let stageTopBarHeight: CGFloat = 30
+    private let stagePanelHeight: CGFloat = 152
 
     private var stageBoardSize: CGSize {
-        CGSize(width: stageWidth, height: stageHeight - stagePanelHeight)
+        CGSize(width: stageWidth,
+               height: stageHeight - stageTopBarHeight
+                   - stagePanelHeight)
     }
 
     var body: some View {
@@ -1261,30 +1207,16 @@ struct BoardView: View {
         .onChange(of: room.inboundVersion) { _ in
             drainRoomMessages()
         }
-        .onChange(of: stagePanelHeight) { _ in
-            // 전투/합류 결정으로 패널 높이가 바뀌면 보드
-            // 뷰포트도 따라간다. 배율은 유지한다.
-            viewSize = stageBoardSize
+        .onChange(of: selectedUnit) { _ in
+            // 내 차례에 다른 말을 고르면 그 말을 중심으로 본다.
+            if !isAnimating, engine?.currentPlayer == localPlayerID {
+                focusCurrentPawn(resetScale: false, animated: true)
+            }
         }
         .task(id: "\(engine?.events.count ?? -1)-\(isAnimating)") {
             await runComputerTurns()
         }
-        .navigationTitle(info.name)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(DiceTheme.deep,
-                           for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
-        .toolbarColorScheme(.dark, for: .navigationBar)
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                AudioToggleButtons(audio: store.audio)
-            }
-            ToolbarItem(placement: .principal) {
-                Text(info.name)
-                    .font(.headline)
-                    .foregroundStyle(.white)
-            }
-        }
+        .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $showingPartySelection) {
             PartySelectionView(initialRoster: lastRoster,
                                initialBudget: lastBudget,
@@ -1317,12 +1249,56 @@ struct BoardView: View {
     @ViewBuilder
     private var stageContent: some View {
         VStack(spacing: 0) {
+            stageTopBar
+                .frame(width: stageWidth, height: stageTopBarHeight)
             boardStack(wide: true, boardSize: stageBoardSize)
                 .frame(width: stageWidth, height: stageBoardSize.height)
             gamePanel(wide: true, panelHeight: stagePanelHeight)
-                .frame(height: stagePanelHeight)
+                .frame(width: stageWidth, height: stagePanelHeight)
         }
-        .background(DiceTheme.deep)
+        .background(Color.black)
+    }
+
+    // 상단 보라색 바와 EXIT. menu.bmp(608x30)를 무대 폭에 맞춘다.
+    @ViewBuilder
+    private var stageTopBar: some View {
+        ZStack {
+            LinearGradient(
+                colors: [DiceTheme.panel, DiceTheme.panelDark],
+                startPoint: .top, endPoint: .bottom)
+            DiceResourceImage(entry: "IMG/menu.bmp")
+                .scaledToFill()
+            HStack(spacing: 10) {
+                Spacer()
+                AudioToggleButtons(audio: store.audio)
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.white)
+                Button {
+                    dismiss()
+                } label: {
+                    ZStack {
+                        if store.uiImage(entry: "IMG/menu.bmp") == nil {
+                            Text("EXIT")
+                                .font(.system(size: 11, weight: .heavy))
+                                .foregroundStyle(.yellow)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(.black.opacity(0.55),
+                                            in: RoundedRectangle(
+                                                cornerRadius: 3))
+                        } else {
+                            Color.clear
+                        }
+                    }
+                    .frame(width: 54, height: 24)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("나가기")
+            }
+            .padding(.trailing, 4)
+        }
+        .clipped()
     }
 
     // 보드 영역: 캔버스 + 전체 보기 + (가로) 사이드 패널/손패/ROLL
@@ -1344,24 +1320,6 @@ struct BoardView: View {
             } else {
                 ProgressView().tint(.white)
             }
-            VStack {
-                HStack {
-                    if wide { Spacer() }
-                    Button("전체 보기") {
-                        if let mapData {
-                            fitBoard(mapData, size: viewSize,
-                                     wide: layoutWide)
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(.white)
-                    .disabled(isAnimating)
-                    Spacer()
-                }
-                .padding(.horizontal, 12)
-                .padding(.top, 8)
-                Spacer()
-            }
             if wide, let engine {
                 HStack(alignment: .top, spacing: 0) {
                     playerSidePanel(engine, side: 0,
@@ -1370,8 +1328,8 @@ struct BoardView: View {
                     playerSidePanel(engine, side: 1,
                                     boardHeight: boardSize.height)
                 }
-                .padding(.top, 4)
-                .padding(.horizontal, 4)
+                .padding(.top, 0)
+                .padding(.horizontal, 0)
                 cardHandStrip(engine)
                 rollButtonOverlay(engine)
             }
@@ -1386,7 +1344,7 @@ struct BoardView: View {
                                     in: Capsule())
                     Spacer()
                 }
-                .padding(.top, wide ? 44 : 56)
+                .padding(.top, wide ? 8 : 56)
                 .allowsHitTesting(false)
             }
             if battleBanner {
@@ -1395,7 +1353,7 @@ struct BoardView: View {
                                       frame: 0)
                         .scaledToFit()
                         .frame(width: min(340, boardSize.width * 0.55))
-                        .padding(.top, wide ? 40 : 64)
+                        .padding(.top, wide ? 12 : 64)
                     Spacer()
                 }
                 .allowsHitTesting(false)
@@ -1423,40 +1381,45 @@ struct BoardView: View {
 
     @ViewBuilder
     private func gamePanel(wide: Bool, panelHeight: CGFloat) -> some View {
-        Group {
-            if wide, engine != nil {
-                HStack(alignment: .center, spacing: 8) {
-                    minimapView(height: panelHeight - 20)
-                    panelContent(wide: true)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity,
-                               alignment: .topLeading)
-                    selectorPanel(height: panelHeight - 20)
-                }
-            } else {
-                panelContent(wide: wide)
-            }
+        // 원작 하단 자원 폭 그대로: 미니맵 172 + 채팅 406 +
+        // 어빌리티 선택 222 = 800, 높이 152.
+        HStack(alignment: .top, spacing: 0) {
+            minimapView(height: panelHeight)
+                .frame(width: 172, height: panelHeight)
+            chatPanel(height: panelHeight)
+                .frame(width: 406, height: panelHeight)
+            selectorPanel(height: panelHeight)
+                .frame(width: 222, height: panelHeight)
         }
-        .padding(wide ? 10 : 12)
-        .frame(maxWidth: .infinity,
-               maxHeight: wide ? panelHeight : nil,
-               alignment: .topLeading)
-        .background {
-            ZStack {
-                DiceTheme.panelDark.opacity(0.92)
-                DiceResourceImage(entry: "IMG/chatwnd.bmp")
-                    .scaledToFill()
-                    .opacity(0.55)
-            }
-            .clipped()
+        .frame(width: stageWidth, height: panelHeight)
+        .background(DiceTheme.panelDark)
+        .clipped()
+    }
+
+    // 하단 가운데 채팅 창(chatwnd.bmp). 상태/로그/결정 버튼을
+    // 원작 채팅 영역 안에 넣는다.
+    @ViewBuilder
+    private func chatPanel(height: CGFloat) -> some View {
+        ZStack(alignment: .topLeading) {
+            DiceTheme.panelDark
+            DiceResourceImage(entry: "IMG/chatwnd.bmp")
+                .scaledToFill()
+            panelContent(wide: true)
+                .padding(.leading, 14)
+                .padding(.trailing, 12)
+                .padding(.top, 32)
+                .padding(.bottom, 24)
+                .frame(width: 406, height: height,
+                       alignment: .topLeading)
+                .clipped()
         }
-        .overlay(Rectangle().stroke(DiceTheme.panelLight.opacity(0.7),
-                                    lineWidth: 1))
+        .frame(width: 406, height: height)
         .clipped()
     }
 
     @ViewBuilder
     private func panelContent(wide: Bool) -> some View {
-        VStack(alignment: .leading, spacing: wide ? 6 : 8) {
+        VStack(alignment: .leading, spacing: wide ? 3 : 8) {
             if let engine {
                 if isRoomGame {
                     Text(roomStatusText)
@@ -1465,13 +1428,13 @@ struct BoardView: View {
                                          ? .white.opacity(0.85) : .orange)
                 }
                 Text(isAnimating ? (bannerText ?? "연출 중…") : statusText(engine))
-                    .font(.headline)
+                    .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
                 if !wide { playerListStrip(engine) }
-                ForEach(visibleEvents(engine, limit: 3)) { event in
+                ForEach(visibleEvents(engine, limit: 2)) { event in
                     Text(event.text)
-                        .font(.caption)
+                        .font(.system(size: 11))
                         .foregroundStyle(.white.opacity(0.85))
                         .lineLimit(1)
                 }
@@ -1512,7 +1475,7 @@ struct BoardView: View {
                        engine.players[localPlayerID].units.count > 1 {
                         ForEach(Array(engine.players[localPlayerID].units.enumerated()),
                                 id: \.offset) { index, unit in
-                            Button(unitLabel(unit)) {
+                            Button(unit.leader.name) {
                                 selectedUnit = index
                             }
                             .buttonStyle(.bordered)
@@ -1573,11 +1536,7 @@ struct BoardView: View {
                         Button("컴퓨터가 대신 진행") { apply(action) }
                             .buttonStyle(.bordered)
                     }
-                    Spacer()
-                    Text("카드 \(engine.players[localPlayerID].cards.count)장 · 게이지 \(engine.players[localPlayerID].abilityGauge)%")
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.85))
-                        .lineLimit(1)
+                    Spacer(minLength: 0)
                 }
             } else {
                 if let loadError {
@@ -1597,6 +1556,7 @@ struct BoardView: View {
                 }
             }
         }
+        .controlSize(.small)
     }
 
     // 플레이어 목록: 순서, 현재 차례, 목표까지 거리, 손패/게이지.
@@ -1645,26 +1605,23 @@ struct BoardView: View {
     }
 
 
-    // 원작 보드 화면처럼 홀수 플레이어는 왼쪽, 짝수는 오른쪽에 세운다.
-    // 카드 높이는 보드 영역 높이를 인원수로 나눠 정해 8명에서도
-    // 보드 영역 밖으로 나가지 않게 한다.
+    // 원작 보드 화면처럼 홀수 플레이어는 왼쪽, 짝수는 오른쪽에
+    // 세운다. 열 폭 96, 카드 높이 104.5(보드 418/4)로 사진
+    // 비율을 고정한다. 인원이 적으면 위에서부터 채우고 아래는
+    // 지형이 그대로 보인다.
     @ViewBuilder
     private func playerSidePanel(_ engine: GameEngine,
                                  side: Int,
                                  boardHeight: CGFloat) -> some View {
         let players = engine.players.filter { $0.id % 2 == side }
-        let count = max(1, players.count)
-        let cardHeight = min(
-            112,
-            max(50, (boardHeight - 8 - CGFloat(count - 1) * 4)
-                / CGFloat(count)))
-        VStack(spacing: 4) {
+        VStack(spacing: 0) {
             ForEach(players) { player in
-                playerCard(engine, player: player, height: cardHeight)
+                playerCard(engine, player: player,
+                           height: boardHeight / 4)
             }
             Spacer(minLength: 0)
         }
-        .frame(width: 96)
+        .frame(width: 96, height: boardHeight)
     }
 
     @ViewBuilder
@@ -1673,9 +1630,33 @@ struct BoardView: View {
                             height: CGFloat) -> some View {
         let isCurrent = engine.currentPlayer == player.id
             || engine.winner == player.id
-        VStack(spacing: 1) {
-            HStack(spacing: 2) {
-                // 1P~8P 배지 (avatar.spr #0~7), 없으면 글자로 폴백
+        ZStack(alignment: .topLeading) {
+            DiceTheme.panelDark.opacity(0.92)
+            DiceResourceImage(entry: "IMG/avatarBack.bmp")
+                .scaledToFill()
+                .opacity(0.85)
+            // 리더 초상은 카드 오른쪽에 크게. chm 초상이 없으면
+            // OBS 스프라이트 윗부분을 잘라 폴백한다.
+            Group {
+                if let portrait = store.chessmanPortrait(player.leader) {
+                    Image(uiImage: portrait)
+                        .resizable()
+                        .interpolation(.none)
+                        .scaledToFill()
+                } else if let frame = store.chessmanFrame(player.leader) {
+                    Image(uiImage: frame.image)
+                        .resizable()
+                        .interpolation(.none)
+                        .scaledToFill()
+                } else {
+                    Rectangle().fill(DiceTheme.panel)
+                }
+            }
+            .frame(width: 96, height: height - 15,
+                   alignment: .topTrailing)
+            .clipped()
+            // 1P~8P 배지와 A CL 배지, 색 점 (avatar.spr)
+            VStack(alignment: .leading, spacing: 0) {
                 ZStack {
                     DiceResourceImage(entry: "IMG/avatar.spr",
                                       frame: player.id)
@@ -1683,97 +1664,61 @@ struct BoardView: View {
                     if store.uiFrame(entry: "IMG/avatar.spr",
                                      frame: player.id) == nil {
                         Text("\(player.id + 1)P")
-                            .font(.caption2.bold())
+                            .font(.system(size: 15, weight: .heavy))
                             .foregroundStyle(.white)
+                            .shadow(color: .black, radius: 2)
                     }
                 }
-                .frame(width: 30, height: 20)
-                Spacer()
+                .frame(width: 34, height: 23, alignment: .leading)
                 DiceResourceImage(entry: "IMG/avatar.spr", frame: 8)
                     .scaledToFit()
-                    .frame(width: 18, height: 28)
+                    .frame(width: 22, height: 34, alignment: .leading)
             }
-            .frame(height: 28)
-            // 리더 초상: chm 초상이 있으면 쓰고, 없으면 OBS
-            // 스프라이트 윗부분(머리)을 잘라 보여준다.
-            if let portrait = store.chessmanPortrait(player.leader) {
-                Image(uiImage: portrait)
-                    .resizable()
-                    .interpolation(.none)
-                    .scaledToFill()
-                    .frame(width: 60,
-                           height: max(26, height - 62),
-                           alignment: .top)
-                    .clipped()
-            } else if let frame = store.chessmanFrame(player.leader) {
-                Image(uiImage: frame.image)
-                    .resizable()
-                    .interpolation(.none)
-                    .scaledToFill()
-                    .frame(width: 60,
-                           height: max(26, height - 62),
-                           alignment: .top)
-                    .clipped()
-            } else {
-                Rectangle().fill(DiceTheme.panel)
-                    .frame(width: 60, height: max(26, height - 62))
-            }
+            .padding(.leading, 2)
+            .padding(.top, 2)
+            Circle()
+                .fill(playerColor(player.id))
+                .frame(width: 8, height: 8)
+                .overlay(Rectangle().stroke(.black.opacity(0.5),
+                                            lineWidth: 1))
+                .offset(x: 84, y: 4)
+            // 이름 색 바 (avatar.spr #15~22)
             ZStack {
                 DiceResourceImage(entry: "IMG/avatar.spr",
                                   frame: 15 + player.id)
                     .scaledToFill()
-                    .frame(height: 15)
-                    .clipped()
+                if store.uiFrame(entry: "IMG/avatar.spr",
+                                 frame: 15 + player.id) == nil {
+                    Rectangle().fill(playerColor(player.id))
+                }
                 Text(player.displayName.isEmpty
                      ? "플레이어 \(player.id + 1)" : player.displayName)
-                    .font(.caption2.bold())
+                    .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(.white)
+                    .shadow(color: .black, radius: 1)
                     .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, 4)
             }
-            .frame(height: 15)
-            // 어빌리티 게이지
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Rectangle().fill(.black.opacity(0.55))
-                    Rectangle()
-                        .fill(player.abilityGauge >= 100
-                              ? DiceTheme.pink : DiceTheme.accent)
-                        .frame(width: geo.size.width
-                               * CGFloat(min(100, player.abilityGauge)) / 100)
-                }
-            }
-            .frame(height: 6)
-            if height >= 92 {
-                Text(playerSummary(engine, player: player))
-                    .font(.system(size: 9))
-                    .foregroundStyle(.white.opacity(0.9))
-                    .lineLimit(1)
-            }
-        }
-        .padding(4)
-        .frame(width: 96, height: height)
-        .background {
-            ZStack {
-                DiceTheme.panelDark.opacity(0.92)
-                DiceResourceImage(entry: "IMG/avatarBack.bmp")
-                    .scaledToFill()
-                    .opacity(0.8)
-            }
+            .frame(width: 96, height: 15)
             .clipped()
+            .offset(y: height - 15)
         }
+        .frame(width: 96, height: height)
         .overlay(Rectangle().stroke(
-            isCurrent ? DiceTheme.pink : DiceTheme.panelLight.opacity(0.6),
+            isCurrent ? DiceTheme.pink : Color.black.opacity(0.65),
             lineWidth: isCurrent ? 3 : 1))
         .clipped()
     }
 
-    // 왼쪽 카드 손패. 원작처럼 보드 왼쪽에 세로로 겹쳐 보여준다.
+    // 왼쪽 카드 손패. 사진처럼 왼쪽 플레이어 열 바로 오른쪽에
+    // 세로로 겹쳐 보여준다.
     @ViewBuilder
     private func cardHandStrip(_ engine: GameEngine) -> some View {
         let cards = engine.players[localPlayerID].cards
         if !cards.isEmpty {
-            VStack(spacing: -32) {
-                ForEach(Array(cards.prefix(6).enumerated()),
+            VStack(spacing: -34) {
+                ForEach(Array(cards.prefix(5).enumerated()),
                         id: \.offset) { index, card in
                     Button {
                         if !isAnimating { showingCards = true }
@@ -1783,32 +1728,29 @@ struct BoardView: View {
                                 .resizable()
                                 .interpolation(.none)
                                 .scaledToFit()
-                                .frame(width: 40, height: 56)
+                                .frame(width: 58, height: 80)
                                 .rotationEffect(.degrees(
-                                    Double(index % 3 - 1) * 4))
-                                .shadow(radius: 3)
+                                    Double(index % 3 - 1) * 3))
+                                .shadow(color: .black.opacity(0.45),
+                                        radius: 3)
                         } else {
                             RoundedRectangle(cornerRadius: 4)
                                 .fill(.white)
-                                .frame(width: 40, height: 56)
+                                .frame(width: 58, height: 80)
                         }
                     }
                     .buttonStyle(.plain)
                 }
-                if cards.count > 6 {
-                    Text("+\(cards.count - 6)")
-                        .font(.caption.bold())
-                        .foregroundStyle(.white)
-                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity,
                    alignment: .topLeading)
-            .padding(.leading, 100)
-            .padding(.top, 44)
+            .padding(.leading, 102)
+            .padding(.top, 112)
         }
     }
 
-    // ROLL 버튼 (roll.spr). 내 차례에 주사위를 굴릴 때만 눌린다.
+    // ROLL 버튼 (roll.spr). 사진처럼 오른쪽 플레이어 열 왼쪽,
+    // 보드 아래쪽에 둔다. 내 차례에 굴릴 때만 눌린다.
     @ViewBuilder
     private func rollButtonOverlay(_ engine: GameEngine) -> some View {
         let awaitingRoll: Bool = {
@@ -1843,53 +1785,125 @@ struct BoardView: View {
                 .disabled(!canRoll)
             }
         }
-        .padding(.trailing, 100)
-        .padding(.bottom, 8)
+        .padding(.trailing, 102)
+        .padding(.bottom, 14)
     }
 
-    // 하단 미니맵 (minimap.bmp 틀 + 칸/말 점). 원작 위치는 왼쪽 아래다.
+    // 하단 왼쪽 미니맵. minimap.bmp(172x152) 틀에 칸/말 점,
+    // 현재 카메라 시야(빨간 틀)와 현재 말 표시를 얹는다.
+    // 탭하면 전체 보기와 줌인 말 보기를 오간다.
     @ViewBuilder
     private func minimapView(height: CGFloat) -> some View {
         ZStack {
             DiceTheme.panelDark
             DiceResourceImage(entry: "IMG/minimap.bmp")
                 .scaledToFill()
+            if store.uiImage(entry: "IMG/minimap.bmp") == nil {
+                VStack(spacing: 0) {
+                    HStack(spacing: 0) {
+                        Text("미니맵")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 76, height: 24)
+                            .background(DiceTheme.panel)
+                        Text("체스맨정보")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(DiceTheme.accent)
+                            .frame(width: 96, height: 24)
+                            .background(DiceTheme.panelDark)
+                    }
+                    Spacer()
+                }
+            }
             if let mapData, let graph {
                 Canvas { context, size in
-                    let inset = CGRect(x: 8, y: 24,
+                    let inset = CGRect(x: 8, y: 30,
                                        width: size.width - 16,
-                                       height: size.height - 32)
-                    func point(x: Int, y: Int) -> CGPoint {
+                                       height: size.height - 38)
+                    func point(x: CGFloat, y: CGFloat) -> CGPoint {
                         CGPoint(
-                            x: inset.minX + inset.width
-                                * CGFloat(x) / CGFloat(max(1, mapData.width - 1)),
-                            y: inset.minY + inset.height
-                                * CGFloat(y) / CGFloat(max(1, mapData.height - 1)))
+                            x: inset.minX + inset.width * x
+                                / CGFloat(max(1, mapData.width - 1)),
+                            y: inset.minY + inset.height * y
+                                / CGFloat(max(1, mapData.height - 1)))
                     }
                     for y in 0..<mapData.height {
                         for x in 0..<mapData.width
                         where !mapData.cells[y * mapData.width + x].isEmpty {
-                            let c = point(x: x, y: y)
+                            let c = point(x: CGFloat(x), y: CGFloat(y))
                             context.fill(
                                 Path(CGRect(x: c.x - 1.5, y: c.y - 1.5,
                                             width: 3, height: 3)),
-                                with: .color(DiceTheme.accent.opacity(0.8)))
+                                with: .color(DiceTheme.accent.opacity(0.85)))
                         }
+                    }
+                    // 현재 카메라 시야. 보드 좌표 사각형을 격자
+                    // 좌표로 되돌리면 미니맵에서 기울어진 틀이 된다.
+                    if !overviewMode {
+                        let bounds = boardBounds(mapData)
+                        let center = CGPoint(
+                            x: bounds.midX - offset.width / max(scale, 0.01),
+                            y: bounds.midY - offset.height / max(scale, 0.01))
+                        let halfW = viewSize.width / max(scale, 0.01) / 2
+                        let halfH = viewSize.height / max(scale, 0.01) / 2
+                        func gridPoint(_ p: CGPoint) -> CGPoint {
+                            let a = p.x / 108
+                            let b = p.y / 48
+                            return point(x: (a + b) / 2, y: (b - a) / 2)
+                        }
+                        let corners = [
+                            CGPoint(x: center.x - halfW,
+                                    y: center.y - halfH),
+                            CGPoint(x: center.x + halfW,
+                                    y: center.y - halfH),
+                            CGPoint(x: center.x + halfW,
+                                    y: center.y + halfH),
+                            CGPoint(x: center.x - halfW,
+                                    y: center.y + halfH),
+                        ].map(gridPoint)
+                        var path = Path()
+                        path.move(to: corners[0])
+                        for corner in corners.dropFirst() {
+                            path.addLine(to: corner)
+                        }
+                        path.closeSubpath()
+                        context.stroke(path, with: .color(.red),
+                                       lineWidth: 1.5)
                     }
                     if let engine {
                         for player in engine.players {
                             for unit in player.units {
-                                let node = graph.node(unit.position)
-                                let c = point(x: node.x, y: node.y)
+                                let ref = displayPositions[
+                                    PawnKey(player: player.id,
+                                            unitID: unit.id)]
+                                    ?? unit.position
+                                let node = graph.node(ref)
+                                let c = point(x: CGFloat(node.x),
+                                              y: CGFloat(node.y))
+                                let isCurrent = engine.currentPlayer
+                                    == player.id
+                                    && player.activeUnit.id == unit.id
+                                let radius: CGFloat = isCurrent ? 5 : 3.5
+                                if isCurrent {
+                                    context.stroke(
+                                        Path(ellipseIn: CGRect(
+                                            x: c.x - 7, y: c.y - 7,
+                                            width: 14, height: 14)),
+                                        with: .color(.red), lineWidth: 2)
+                                }
                                 context.fill(
                                     Path(ellipseIn: CGRect(
-                                        x: c.x - 3.5, y: c.y - 3.5,
-                                        width: 7, height: 7)),
+                                        x: c.x - radius,
+                                        y: c.y - radius,
+                                        width: radius * 2,
+                                        height: radius * 2)),
                                     with: .color(playerColor(player.id)))
                                 context.stroke(
                                     Path(ellipseIn: CGRect(
-                                        x: c.x - 3.5, y: c.y - 3.5,
-                                        width: 7, height: 7)),
+                                        x: c.x - radius,
+                                        y: c.y - radius,
+                                        width: radius * 2,
+                                        height: radius * 2)),
                                     with: .color(.white), lineWidth: 1)
                             }
                         }
@@ -1897,64 +1911,134 @@ struct BoardView: View {
                 }
             }
         }
-        .frame(width: min(152, height * 1.13), height: height)
+        .frame(width: 172, height: height)
         .clipped()
-        .overlay(Rectangle().stroke(DiceTheme.panelLight.opacity(0.7),
-                                    lineWidth: 1))
+        .contentShape(Rectangle())
+        .onTapGesture { toggleOverview() }
+        .accessibilityLabel(overviewMode ? "말 보기로 돌아가기"
+                            : "전체 보기")
     }
 
-    // 하단 오른쪽 어빌리티 칸 (selector.spr). 게이지 100%면 눌러 발동한다.
+    // 하단 오른쪽 어빌리티 칸. selector.bmp(222x152) 틀 위에
+    // 자기 선택 말의 체스맨 2칸을 사진처럼 나란히 둔다.
+    // 왼쪽 아이콘 열의 돋보기는 전체 보기, 화살표는 말 중심.
     @ViewBuilder
     private func selectorPanel(height: CGFloat) -> some View {
-        if let engine {
-            let player = engine.players[localPlayerID]
-            let frameIndex: Int = {
-                switch player.leader.attribute {
-                case .sword: return 0
-                case .cup: return 2
-                case .wand: return 4
-                default: return 6
-                }
-            }()
-            Button {
-                if !isAnimating { showingAbilities = true }
-            } label: {
-                ZStack {
-                    DiceTheme.panelDark
-                    DiceResourceImage(entry: "IMG/selector.spr",
-                                      frame: frameIndex)
-                        .scaledToFill()
-                    VStack(spacing: 2) {
-                        if let portrait = store.chessmanPortrait(player.leader) {
-                            Image(uiImage: portrait)
-                                .resizable()
-                                .interpolation(.none)
-                                .scaledToFit()
-                                .frame(height: max(28, height * 0.45))
-                        } else if let frame = store.chessmanFrame(player.leader) {
-                            Image(uiImage: frame.image)
-                                .resizable()
-                                .interpolation(.none)
-                                .scaledToFit()
-                                .frame(height: max(28, height * 0.45))
-                        }
-                        Text("게이지 \(player.abilityGauge)%")
-                            .font(.caption2.bold())
-                            .foregroundStyle(player.abilityGauge >= 100
-                                             ? DiceTheme.pink : .white)
-                    }
-                    .padding(.bottom, 8)
-                }
-                .frame(width: max(92, height * 0.92), height: height)
-                .clipped()
-                .overlay(Rectangle().stroke(
-                    player.abilityGauge >= 100
-                        ? DiceTheme.pink : DiceTheme.panelLight.opacity(0.7),
-                    lineWidth: player.abilityGauge >= 100 ? 3 : 1))
+        ZStack(alignment: .topLeading) {
+            DiceTheme.panelDark
+            DiceResourceImage(entry: "IMG/selector.bmp")
+                .scaledToFill()
+            if store.uiImage(entry: "IMG/selector.bmp") == nil {
+                Rectangle().stroke(DiceTheme.panelLight.opacity(0.7),
+                                   lineWidth: 1)
             }
-            .buttonStyle(.plain)
-            .disabled(isAnimating || player.abilityGauge < 100)
+            // 왼쪽 아이콘 열 (원작 아이콘 위에 투명 버튼)
+            VStack(spacing: 6) {
+                Button { toggleOverview() } label: {
+                    Color.clear.frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(overviewMode ? "말 보기" : "전체 보기")
+                Button {
+                    followSuspended = false
+                    overviewMode = false
+                    focusCurrentPawn(resetScale: true, animated: true)
+                } label: {
+                    Color.clear.frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("현재 말로 돌아가기")
+            }
+            .offset(x: 1, y: 30)
+            if let engine {
+                let player = engine.players[localPlayerID]
+                let unitIndex = min(
+                    max(0, selectedUnit), player.units.count - 1)
+                let members = player.units[unitIndex].members
+                HStack(alignment: .top, spacing: 2) {
+                    ForEach(0..<2, id: \.self) { slot in
+                        abilitySlot(
+                            member: slot < members.count
+                                ? members[slot] : nil,
+                            gauge: player.abilityGauge)
+                    }
+                }
+                .offset(x: 34, y: 30)
+            }
         }
+        .frame(width: 222, height: height)
+        .clipped()
+    }
+
+    @ViewBuilder
+    private func abilitySlot(member: Chessman?, gauge: Int) -> some View {
+        Button {
+            if !isAnimating { showingAbilities = true }
+        } label: {
+            ZStack(alignment: .top) {
+                Rectangle().fill(DiceTheme.panelDark.opacity(0.55))
+                if let member {
+                    VStack(spacing: 1) {
+                        Group {
+                            if let frame = store.chessmanFrame(member) {
+                                Image(uiImage: frame.image)
+                                    .resizable()
+                                    .interpolation(.none)
+                                    .scaledToFit()
+                            } else if let portrait =
+                                        store.chessmanPortrait(member) {
+                                Image(uiImage: portrait)
+                                    .resizable()
+                                    .interpolation(.none)
+                                    .scaledToFit()
+                            } else {
+                                Color.clear
+                            }
+                        }
+                        .frame(height: 42)
+                        // ABILITY 바 (abilityBar.bmp 상태 4종 중
+                        // 게이지 100%면 분홍, 아니면 기본)
+                        ZStack {
+                            DiceResourceImage(
+                                entry: "IMG/abilityBar.bmp",
+                                crop: CGRect(
+                                    x: 0, y: gauge >= 100 ? 16 : 0,
+                                    width: 92, height: 16))
+                                .scaledToFill()
+                            if store.uiImage(
+                                entry: "IMG/abilityBar.bmp") == nil {
+                                Text("ABILITY")
+                                    .font(.system(size: 11,
+                                                  weight: .heavy))
+                                    .foregroundStyle(
+                                        gauge >= 100
+                                            ? DiceTheme.pink
+                                            : DiceTheme.accent)
+                            }
+                        }
+                        .frame(width: 92, height: 16)
+                        .clipped()
+                        Text("\(member.name) · \(gauge)%")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(gauge >= 100
+                                             ? DiceTheme.pink : .white)
+                            .lineLimit(1)
+                    }
+                }
+            }
+            .frame(width: 92, height: 78)
+            .overlay(Rectangle().stroke(
+                gauge >= 100 && member != nil
+                    ? DiceTheme.pink
+                    : DiceTheme.panelLight.opacity(0.45),
+                lineWidth: gauge >= 100 && member != nil ? 2 : 1))
+            .clipped()
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isAnimating || member == nil)
     }
 
     // 승리/패배 오버레이. YOU WIN 글자 자원은 원본에 없어 그려서 쓴다.
@@ -2012,29 +2096,29 @@ struct BoardView: View {
     @ViewBuilder
     private func diceOverlayView(_ overlay: DiceOverlayState) -> some View {
         if overlay.finalSecondary.isEmpty {
-            VStack(spacing: 8) {
-                DiceResourceImage(
-                    entry: "IMG/eventRoll1.spr",
-                    frame: abs(overlay.displayed.reduce(0, +)) % 16)
-                    .scaledToFit()
-                    .frame(width: 110, height: 62)
-                Text(overlay.label)
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                    .shadow(color: .black, radius: 3)
-                HStack(spacing: 10) {
-                    ForEach(Array(overlay.displayed.enumerated()),
-                            id: \.offset) { _, value in
-                        DieView(value: value)
+            // 이동 주사위는 사진처럼 오른쪽 아래 ROLL 위에 뜬다.
+            VStack {
+                Spacer()
+                HStack {
+                    Spacer()
+                    VStack(spacing: 4) {
+                        HStack(spacing: 8) {
+                            ForEach(Array(overlay.displayed.enumerated()),
+                                    id: \.offset) { _, value in
+                                DieView(value: value, size: 54)
+                            }
+                        }
+                        Text(overlay.label)
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white)
+                            .shadow(color: .black, radius: 3)
+                            .lineLimit(1)
                     }
+                    .scaleEffect(overlay.settled ? 1 : 1.06)
                 }
             }
-            .padding(16)
-            .background(DiceTheme.panelDark.opacity(0.72),
-                        in: RoundedRectangle(cornerRadius: 16))
-            .overlay(RoundedRectangle(cornerRadius: 16)
-                .stroke(DiceTheme.panelLight.opacity(0.8), lineWidth: 1))
-            .scaleEffect(overlay.settled ? 1 : 1.06)
+            .padding(.trailing, 118)
+            .padding(.bottom, 96)
         } else {
             // 전투 주사위: 원작처럼 BATTLE 글자, 양쪽 합계(00에서
             // 최종값으로), VS 받침, 각자 주사위 눈을 나열한다.
@@ -2402,6 +2486,7 @@ struct BoardView: View {
         if let winner = engine?.winner, winner != localPlayerID {
             store.audio.playLoseBGM()
         }
+        updateCameraAfterPlayback()
         // 내 차례가 되면 Your Turn 표시 (같은 차례는 한 번만).
         guard let engine, engine.winner == nil,
               engine.currentPlayer == localPlayerID,
@@ -2483,6 +2568,12 @@ struct BoardView: View {
     @MainActor
     private func playDice(_ presentation: PresentationEvent) async {
         bannerText = nil
+        if let graph, let to = presentation.to {
+            let node = graph.node(to)
+            focusCamera(
+                on: MapData.center(x: node.x, y: node.y),
+                resetScale: false, animated: true)
+        }
         diceOverlay = DiceOverlayState(
             displayed: presentation.rolls,
             displayedSecondary: presentation.secondaryRolls,
@@ -2588,35 +2679,157 @@ struct BoardView: View {
         battleBanner = false
     }
 
-    // 움직이는 말이 화면 중앙 영역을 벗어날 때만 따라갈 목표 오프셋.
-    // 사용자가 팬/줌하면 followSuspended가 켜져 따라가지 않는다.
-    private func followTarget(for center: CGPoint) -> CGSize? {
-        // 전체가 보이는 배율에서는 따라가지 않는다.
-        guard !followSuspended, scale > fitScale * 1.05,
-              let mapData, viewSize.width > 0
-        else { return nil }
+    // MARK: 카메라 (원작 줌인 + 현재 말 중심)
+    //
+    // 기본은 전체 맵이 아니라 원작 사진 배율(1.25)로 줌인해
+    // 현재 말을 화면 중심에 둔다. 이동 연출마다 목적지 칸을
+    // 중심으로 따라가고, 분기/합류/전투 결정 지점에서도 해당
+    // 말이 중심에 온다.
+    // 사용자가 팬/줌하거나 전체 보기를 고르면 그 조작을
+    // 존중해 따라가기를 멈춘다. 다음 플레이어 차례가 되면
+    // 따라가기를 다시 켜고 기본 배율로 현재 말을 중심으로
+    // 돌아온다. 미니맵/돋보기 탭으로 전체 보기와 오간다.
+
+    private func cameraOffset(for center: CGPoint,
+                              scaleValue: CGFloat) -> CGSize {
+        guard let mapData else { return .zero }
         let bounds = boardBounds(mapData)
         let boardCenter = CGPoint(x: bounds.midX, y: bounds.midY)
-        let availableHeight = layoutWide ? viewSize.height
-            : max(200, viewSize.height - 190)
-        let screen = CGPoint(
-            x: viewSize.width / 2 + offset.width
-                + (center.x - boardCenter.x) * scale,
-            y: availableHeight / 2 + offset.height
-                + (center.y - boardCenter.y) * scale)
-        let marginX = viewSize.width * 0.26
-        let marginY = availableHeight * 0.26
-        if screen.x >= marginX, screen.x <= viewSize.width - marginX,
-           screen.y >= marginY, screen.y <= availableHeight - marginY {
-            return nil
-        }
-        let limitX = bounds.width * scale / 2
-        let limitY = bounds.height * scale / 2
+        // 중심에 둘 때 보드 가장자리 너머로 너무 벗어나지 않게
+        // 오프셋을 보드 크기의 절반 정도로 제한한다.
+        let limitX = bounds.width * scaleValue / 2 + 120
+        let limitY = bounds.height * scaleValue / 2 + 90
         return CGSize(
-            width: min(max(-(center.x - boardCenter.x) * scale, -limitX),
-                       limitX),
-            height: min(max(-(center.y - boardCenter.y) * scale, -limitY),
-                        limitY))
+            width: min(max(-(center.x - boardCenter.x) * scaleValue,
+                           -limitX), limitX),
+            height: min(max(-(center.y - boardCenter.y) * scaleValue,
+                            -limitY), limitY))
+    }
+
+    private func focusCamera(on center: CGPoint,
+                             resetScale: Bool,
+                             animated: Bool) {
+        if resetScale {
+            scale = max(fitScale, defaultCameraScale)
+            scaleStart = scale
+        }
+        let target = cameraOffset(for: center, scaleValue: scale)
+        if animated {
+            withAnimation(.easeInOut(duration: 0.35)) {
+                offset = target
+            }
+        } else {
+            offset = target
+        }
+        dragStart = target
+    }
+
+    // 지금 결정/차례의 말 중심 좌표.
+    private func currentPawnCenter() -> CGPoint? {
+        guard let engine, let graph else { return nil }
+        func center(player: Int, unitID: Int?) -> CGPoint? {
+            guard engine.players.indices.contains(player) else {
+                return nil
+            }
+            let units = engine.players[player].units
+            let unit = unitID.flatMap { id in
+                units.first { $0.id == id }
+            } ?? engine.players[player].activeUnit
+            let node = graph.node(unit.position)
+            return MapData.center(x: node.x, y: node.y)
+        }
+        switch engine.phase {
+        case .awaitingBranch(let player, let unit, _, _):
+            guard engine.players[player].units.indices.contains(unit)
+            else { return center(player: player, unitID: nil) }
+            return center(
+                player: player,
+                unitID: engine.players[player].units[unit].id)
+        case .awaitingJoin(let player, let prompt):
+            return center(player: player,
+                          unitID: prompt.activeUnitID)
+        case .awaitingBattle(_, let context):
+            return center(player: context.attacker,
+                          unitID: context.attackerUnitID)
+        case .awaitingRoll(let player):
+            if player == localPlayerID,
+               engine.players[player].units.indices
+                   .contains(selectedUnit) {
+                return center(
+                    player: player,
+                    unitID: engine.players[player]
+                        .units[selectedUnit].id)
+            }
+            return center(player: player, unitID: nil)
+        case .finished(let winner):
+            return center(player: winner, unitID: nil)
+        }
+    }
+
+    private func focusCurrentPawn(resetScale: Bool,
+                                  animated: Bool) {
+        guard let center = currentPawnCenter() else { return }
+        focusCamera(on: center, resetScale: resetScale,
+                    animated: animated)
+    }
+
+    private func showOverview() {
+        guard let mapData else { return }
+        overviewMode = true
+        followSuspended = true
+        withAnimation(.easeInOut(duration: 0.35)) {
+            scale = fitScale
+            offset = .zero
+        }
+        scaleStart = fitScale
+        dragStart = .zero
+        _ = mapData
+    }
+
+    private func toggleOverview() {
+        if overviewMode {
+            overviewMode = false
+            followSuspended = false
+            focusCurrentPawn(resetScale: true, animated: true)
+        } else {
+            showOverview()
+        }
+    }
+
+    // 연출이 끝난 뒤 카메라 정책 적용.
+    private func updateCameraAfterPlayback() {
+        guard let engine else { return }
+        let playerKey = engine.currentPlayer.map(String.init)
+            ?? "winner\(engine.winner ?? -1)"
+        let turnKey = "\(engine.turn)-\(playerKey)"
+        if turnKey != lastCameraTurnKey {
+            // 새 차례: 사용자 팬/줌/전체 보기를 풀고 기본
+            // 배율로 현재 말을 중심으로 돌아온다.
+            lastCameraTurnKey = turnKey
+            followSuspended = false
+            overviewMode = false
+            focusCurrentPawn(resetScale: true, animated: true)
+            return
+        }
+        // 같은 차례의 결정 지점(분기/합류/전투)에서는 해당
+        // 말이 화면 중심에 있게 한다. 사용자가 직접 팬/줌한
+        // 상태(followSuspended)나 전체 보기에서는 건드리지
+        // 않는다.
+        switch engine.phase {
+        case .awaitingBranch, .awaitingJoin, .awaitingBattle:
+            if !followSuspended, !overviewMode {
+                focusCurrentPawn(resetScale: false, animated: true)
+            }
+        default:
+            break
+        }
+    }
+
+    // 이동/강조 연출이 따라갈 목표 오프셋. 사용자가 팬/줌했거나
+    // 전체 보기 중이면 따라가지 않는다.
+    private func followTarget(for center: CGPoint) -> CGSize? {
+        guard !followSuspended, !overviewMode else { return nil }
+        return cameraOffset(for: center, scaleValue: scale)
     }
 
     private func runComputerTurns() async {
@@ -2641,6 +2854,7 @@ struct BoardView: View {
             .onChanged { value in
                 hasAdjustedView = true
                 followSuspended = true
+                overviewMode = false
                 offset = CGSize(
                     width: dragStart.width + value.translation.width,
                     height: dragStart.height + value.translation.height)
@@ -2653,7 +2867,9 @@ struct BoardView: View {
             .onChanged { value in
                 hasAdjustedView = true
                 followSuspended = true
-                scale = min(max(scaleStart * value, 0.2), 6)
+                overviewMode = false
+                scale = min(max(scaleStart * value,
+                                min(fitScale, 0.2)), 3)
             }
             .onEnded { _ in scaleStart = scale }
     }
@@ -2729,7 +2945,7 @@ struct BoardView: View {
             mapData = data
             let loadedGraph = try store.routeGraph(for: info, map: data)
             graph = loadedGraph
-            fitBoard(data, size: size, wide: wide)
+            setupInitialCamera(data, size: size, wide: wide)
             if let roomSetup {
                 startRoomGame(setup: roomSetup, graph: loadedGraph)
             } else if let resumeSlot {
@@ -2741,24 +2957,34 @@ struct BoardView: View {
         }
     }
 
-    // 보드 뷰포트에 보드를 맞춘다. 가로에서는 size가 하단 패널을
-    // 제외한 보드 영역이고 양쪽 사이드 패널 폭을 뺀다. 세로에서는
-    // 하단 패널(약 190pt)을 제외한다.
-    private func fitBoard(_ data: MapData, size: CGSize, wide: Bool) {
+    // 전체 보기 배율을 계산하고, 기본 카메라는 원작 사진
+    // 배율로 줌인해 시작 칸을 중심으로 둔다. 게임이 시작되면
+    // finishPlaybackSideEffects가 현재 말 중심으로 맞춘다.
+    private func setupInitialCamera(_ data: MapData,
+                                    size: CGSize, wide: Bool) {
         let bounds = boardBounds(data)
         let availableHeight = wide ? max(120, size.height - 8)
             : max(200, size.height - 190)
         let availableWidth = max(200, size.width - (wide ? 208 : 0))
-        guard bounds.width > 0, bounds.height > 0, size.width > 0 else { return }
-        let fit = min(availableWidth / bounds.width,
-                      availableHeight / bounds.height)
-        scale = fit
-        scaleStart = fit
-        fitScale = fit
-        offset = .zero
-        dragStart = .zero
+        guard bounds.width > 0, bounds.height > 0, size.width > 0
+        else { return }
+        fitScale = min(availableWidth / bounds.width,
+                       availableHeight / bounds.height)
+        scale = max(fitScale, defaultCameraScale)
+        scaleStart = scale
+        overviewMode = false
         followSuspended = false
         hasAdjustedView = false
+        lastCameraTurnKey = ""
+        if let graph {
+            let node = graph.node(graph.start)
+            offset = cameraOffset(
+                for: MapData.center(x: node.x, y: node.y),
+                scaleValue: scale)
+        } else {
+            offset = .zero
+        }
+        dragStart = offset
     }
 
     private func boardBounds(_ data: MapData) -> CGRect {
@@ -2909,20 +3135,20 @@ struct BoardView: View {
                         + CGFloat(unitIndex) * 12
                     let shiftY = CGFloat(player.id / 4) * 20
                     let baseCenter = CGPoint(x: center.x + shiftX,
-                                             y: center.y - 34 + shiftY)
+                                             y: center.y - 42 + shiftY)
                     let pawnCenter = CGPoint(x: baseCenter.x,
                                              y: baseCenter.y - hop)
                     // 그림자/링은 땅에 남고 점프할수록 옅어진다.
                     let shadowRect = CGRect(
-                        x: baseCenter.x - 24, y: baseCenter.y + 22,
-                        width: 48, height: 16)
+                        x: baseCenter.x - 30, y: baseCenter.y + 30,
+                        width: 60, height: 20)
                     context.fill(
                         Path(ellipseIn: shadowRect),
                         with: .color(.black.opacity(
                             Double(max(0.08, 0.32 - hop / 220)))))
                     if let frame = store.chessmanFrame(unit.leader) {
-                        let height: CGFloat = 76 * stretch
-                        let width = 76 * CGFloat(frame.width)
+                        let height: CGFloat = 96 * stretch
+                        let width = 96 * CGFloat(frame.width)
                             / max(1, CGFloat(frame.height)) / stretch
                         context.draw(
                             Image(uiImage: frame.image),
@@ -2936,7 +3162,7 @@ struct BoardView: View {
                         lineWidth: 5)
                     // 플레이어 번호 배지: 원작 1P~8P 배지(avatar.spr)
                     let badgeRect = CGRect(
-                        x: pawnCenter.x - 40, y: pawnCenter.y - 52,
+                        x: pawnCenter.x - 48, y: pawnCenter.y - 62,
                         width: 34, height: 23)
                     if let badge = store.uiFrame(
                         entry: "IMG/avatar.spr", frame: player.id) {
@@ -3186,6 +3412,287 @@ struct AbilityView: View {
     }
 }
 
+// MARK: - 방 화면 공통 표 (원작 방 사진 구도)
+//
+// 왼쪽 PLAYER/ROOM INFO, 오른쪽 CHESSMAN INFO 표를 방 로비와
+// 컴퓨터 대전 파티 선택이 같은 배치/비율로 쓴다.
+
+struct RoomTopBar: View {
+    @EnvironmentObject private var store: ArchiveStore
+    var status: String = ""
+    var onExit: () -> Void
+
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                colors: [Color(red: 0.35, green: 0.55, blue: 0.95),
+                         DiceTheme.panel],
+                startPoint: .top, endPoint: .bottom)
+            HStack(spacing: 8) {
+                ZStack(alignment: .leading) {
+                    DiceResourceImage(entry: "MainFrame/SnapLogo.gif")
+                        .scaledToFit()
+                    if store.uiImage(entry: "MainFrame/SnapLogo.gif")
+                        == nil {
+                        Text("4LEAF")
+                            .font(.system(size: 30, weight: .heavy,
+                                          design: .rounded).italic())
+                            .foregroundStyle(.white)
+                            .shadow(color: DiceTheme.panelDark,
+                                    radius: 2)
+                    }
+                }
+                .frame(width: 150, height: 46, alignment: .leading)
+                Spacer()
+                if !status.isEmpty {
+                    Text(status)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                }
+                // 상단 아이콘 열은 원본 자원 대응이 없어 그려서
+                // 대체한다(UI_RESOURCES.md 참고).
+                HStack(spacing: 5) {
+                    ForEach(["photo", "bag", "tag", "person.crop.circle",
+                             "briefcase", "gearshape", "camera",
+                             "questionmark.diamond"], id: \.self) { icon in
+                        Image(systemName: icon)
+                            .font(.system(size: 17, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 30, height: 30)
+                            .background(DiceTheme.panelDark.opacity(0.55),
+                                        in: RoundedRectangle(
+                                            cornerRadius: 5))
+                            .overlay(RoundedRectangle(cornerRadius: 5)
+                                .stroke(.white.opacity(0.5),
+                                        lineWidth: 1))
+                    }
+                }
+                Button(action: onExit) {
+                    Text("OUT")
+                        .font(.system(size: 12, weight: .heavy))
+                        .foregroundStyle(.yellow)
+                        .frame(width: 42, height: 28)
+                        .background(.black.opacity(0.65),
+                                    in: RoundedRectangle(
+                                        cornerRadius: 4))
+                        .overlay(RoundedRectangle(cornerRadius: 4)
+                            .stroke(.yellow.opacity(0.8), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("나가기")
+            }
+            .padding(.horizontal, 8)
+        }
+        .frame(width: StageMetrics.designWidth, height: 50)
+        .clipped()
+    }
+}
+
+struct RoomPanel<Content: View>: View {
+    let title: String
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.system(size: 20, weight: .heavy,
+                              design: .rounded).italic())
+                .foregroundStyle(.white)
+                .shadow(color: DiceTheme.accent, radius: 2)
+                .shadow(color: .black, radius: 1)
+                .padding(.leading, 4)
+            content()
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity,
+               alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: 8)
+            .fill(DiceTheme.panel.opacity(0.94)))
+        .overlay(RoundedRectangle(cornerRadius: 8)
+            .stroke(DiceTheme.panelLight.opacity(0.85),
+                    lineWidth: 1.5))
+        .clipped()
+    }
+}
+
+// CHESSMAN INFO 표 한 줄: 이름/소환/어빌리티/이동/공격/방어/지력/아이콘.
+struct ChessmanTableRow: View {
+    @EnvironmentObject private var store: ArchiveStore
+    let chessman: Chessman
+    let abilityName: String
+    var selected: Bool = false
+    var leader: Bool = false
+    var dimmed: Bool = false
+
+    var body: some View {
+        HStack(spacing: 2) {
+            cell(width: 168, alignment: .leading) {
+                HStack(spacing: 4) {
+                    Text(selected ? "●" : "○")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(selected
+                                         ? DiceTheme.pink : .white)
+                    Text(leader ? "★ \(chessman.name)" : chessman.name)
+                        .lineLimit(1)
+                }
+                .padding(.leading, 8)
+            }
+            cell(width: 58) { Text("\(chessman.summonPoint)") }
+            cell(width: 104) {
+                Text(abilityName).lineLimit(1)
+            }
+            cell(width: 24) { Text("\(chessman.moveDice)") }
+            cell(width: 24) { Text("\(chessman.attackDice)") }
+            cell(width: 24) { Text("\(chessman.defenseDice)") }
+            cell(width: 24) { Text("\(chessman.intellect)") }
+            cell(width: 28) {
+                if let portrait = store.chessmanPortrait(chessman) {
+                    Image(uiImage: portrait)
+                        .resizable()
+                        .interpolation(.none)
+                        .scaledToFill()
+                        .frame(width: 24, height: 21)
+                        .clipped()
+                } else {
+                    Image(systemName: attributeIcon)
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(DiceTheme.accent)
+                }
+            }
+        }
+        .font(.system(size: 13, weight: .semibold))
+        .foregroundStyle(.white)
+        .frame(height: 25)
+        .opacity(dimmed ? 0.45 : 1)
+        .overlay(RoundedRectangle(cornerRadius: 5)
+            .stroke(selected ? DiceTheme.pink : Color.clear,
+                    lineWidth: 2))
+    }
+
+    private var attributeIcon: String {
+        switch chessman.attribute {
+        case .sword: return "sword"
+        case .wand: return "wand.and.stars"
+        case .cup: return "cup.and.saucer"
+        case .disk: return "circle.dotted"
+        case .none: return "minus"
+        }
+    }
+
+    @ViewBuilder
+    private func cell<CellContent: View>(
+        width: CGFloat,
+        alignment: Alignment = .center,
+        @ViewBuilder content: () -> CellContent
+    ) -> some View {
+        content()
+            .frame(width: width, height: 25, alignment: alignment)
+            .background(RoundedRectangle(cornerRadius: 5)
+                .fill(DiceTheme.panelDark.opacity(0.78)))
+            .overlay(RoundedRectangle(cornerRadius: 5)
+                .stroke(DiceTheme.panelLight.opacity(0.35),
+                        lineWidth: 1))
+            .clipped()
+    }
+}
+
+struct ChessmanTableHeader: View {
+    var body: some View {
+        HStack(spacing: 2) {
+            header("이름", width: 168, alignment: .leading)
+            header("소환", width: 58)
+            header("어빌리티", width: 104)
+            headerIcon("figure.walk", width: 24)
+            headerIcon("sword", width: 24)
+            headerIcon("shield", width: 24)
+            headerIcon("brain.head.profile", width: 24)
+            headerIcon("gearshape", width: 28)
+        }
+        .frame(height: 20)
+    }
+
+    private func header(_ text: String, width: CGFloat,
+                        alignment: Alignment = .center) -> some View {
+        Text(text)
+            .font(.system(size: 12, weight: .bold))
+            .foregroundStyle(DiceTheme.accent)
+            .frame(width: width, alignment: alignment)
+            .padding(.leading, alignment == .leading ? 8 : 0)
+    }
+
+    private func headerIcon(_ icon: String,
+                            width: CGFloat) -> some View {
+        Image(systemName: icon)
+            .font(.system(size: 12, weight: .bold))
+            .foregroundStyle(.white.opacity(0.85))
+            .frame(width: width)
+    }
+}
+
+// 선택 파티 행 4칸. 빈 칸도 사진처럼 표로 남긴다.
+struct SelectedPartyRows: View {
+    @EnvironmentObject private var store: ArchiveStore
+    let roster: [Chessman]
+    var onRemove: ((Chessman) -> Void)? = nil
+    var onLeader: ((Chessman) -> Void)? = nil
+
+    var body: some View {
+        VStack(spacing: 2) {
+            ForEach(0..<PartyRules.maxRoster, id: \.self) { index in
+                if index < roster.count {
+                    let chessman = roster[index]
+                    HStack(spacing: 2) {
+                        Button {
+                            onLeader?(chessman)
+                        } label: {
+                            ChessmanTableRow(
+                                chessman: chessman,
+                                abilityName: store.abilityNames()[
+                                    chessman.abilityID] ?? "없음",
+                                selected: true,
+                                leader: index == 0)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(onLeader == nil)
+                        Button {
+                            onRemove?(chessman)
+                        } label: {
+                            Text("✕")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 24, height: 25)
+                                .background(RoundedRectangle(
+                                    cornerRadius: 5)
+                                    .fill(DiceTheme.panelDark
+                                        .opacity(0.78)))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(onRemove == nil)
+                        .opacity(onRemove == nil ? 0.35 : 1)
+                    }
+                } else {
+                    HStack(spacing: 2) {
+                        ForEach(Array([168, 58, 104, 24, 24, 24, 24, 28]
+                                        .enumerated()),
+                                id: \.offset) { _, width in
+                            RoundedRectangle(cornerRadius: 5)
+                                .fill(DiceTheme.panelDark.opacity(0.55))
+                                .frame(width: CGFloat(width), height: 25)
+                        }
+                        Text("✕")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.35))
+                            .frame(width: 24, height: 25)
+                            .background(RoundedRectangle(cornerRadius: 5)
+                                .fill(DiceTheme.panelDark.opacity(0.55)))
+                    }
+                }
+            }
+        }
+    }
+}
+
 struct PartySelectionView: View {
     @EnvironmentObject private var store: ArchiveStore
     @Environment(\.dismiss) private var dismiss
@@ -3204,7 +3711,7 @@ struct PartySelectionView: View {
     @State private var sort: SortOrder = .summonPoint
 
     enum SortOrder: String, CaseIterable {
-        case summonPoint = "소환 수치"
+        case summonPoint = "소환"
         case attack = "공격"
         case defense = "방어"
         case intellect = "지력"
@@ -3255,200 +3762,358 @@ struct PartySelectionView: View {
 
     var body: some View {
         NavigationStack {
-            // 헤더(예산/인원/슬롯/선택 현황)와 체스맨 목록을
-            // 하나의 스크롤 목록으로 4:3 무대 안에 넣는다.
-            // 무대가 작아도 헤더가 무대를 넘지 않고 같이 스크롤된다.
-            // searchable/툴바는 무대 밖 내비게이션 바에 그대로 둔다.
-            FourLeafStage {
-                List {
-                    Section {
-                        header
-                            .listRowInsets(EdgeInsets())
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
-                    }
-                    Section {
-                        ForEach(visibleChessmen) { chessman in
-                            row(chessman)
-                        }
-                    }
-                }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
-                .background(LinearGradient(
-                    colors: [DiceTheme.panelDark, DiceTheme.deep],
-                    startPoint: .top, endPoint: .bottom))
-                .environment(\.colorScheme, .dark)
+            // 컴퓨터 대전 파티 선택도 원작 방 화면 구도 그대로:
+            // 상단 로고 바 / 왼쪽 PLAYER+ROOM INFO / 오른쪽
+            // CHESSMAN INFO / START 자리 / 하단 채팅+접속자.
+            FourLeafStage(designScaled: true) {
+                partyStage
             }
-            .navigationTitle("체스맨 선택")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(DiceTheme.deep,
-                               for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarColorScheme(.dark, for: .navigationBar)
-            .searchable(text: $searchText, prompt: "이름 검색")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("취소") { dismiss() }
+            .toolbar(.hidden, for: .navigationBar)
+        }
+    }
+
+    private var partyStage: some View {
+        ZStack {
+            DiceTheme.deep
+            DiceResourceImage(entry: "Gif/D1WaitRoom.gif")
+                .scaledToFill()
+                .frame(width: StageMetrics.designWidth,
+                       height: StageMetrics.designHeight)
+                .clipped()
+                .opacity(0.85)
+            Rectangle().fill(DiceTheme.deep.opacity(0.18))
+            VStack(spacing: 0) {
+                RoomTopBar(status: roomMode ? "방 대전 파티" : "컴퓨터 대전") {
+                    dismiss()
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(roomMode ? "파티 확정" : "게임 시작") {
-                        onStart(selected, budget, playerCount, slot)
-                        dismiss()
+                HStack(alignment: .top, spacing: 10) {
+                    VStack(spacing: 8) {
+                        playerPanel.frame(height: 205)
+                        roomInfoPanel.frame(height: 187)
                     }
-                    .disabled(!isValid)
+                    .frame(width: 317)
+                    chessmanPanel
+                        .frame(width: 463, height: 400)
+                }
+                .padding(.horizontal, 5)
+                .frame(height: 400)
+                startRow.frame(height: 50)
+                bottomRow.frame(height: 100)
+            }
+        }
+        .frame(width: StageMetrics.designWidth,
+               height: StageMetrics.designHeight)
+        .clipped()
+        .foregroundStyle(.white)
+        .environment(\.colorScheme, .dark)
+    }
+
+    private var playerPanel: some View {
+        RoomPanel(title: "PLAYER") {
+            VStack(spacing: 2) {
+                HStack(spacing: 4) {
+                    Text("ID").frame(width: 76, alignment: .leading)
+                    Text("소환").frame(width: 58)
+                    Text("팀").frame(width: 104)
+                    Spacer()
+                }
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(DiceTheme.accent)
+                .frame(height: 16)
+                ForEach(0..<8, id: \.self) { slot in
+                    playerRow(slot: slot)
                 }
             }
         }
     }
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Picker("소환 수치 제한", selection: $budget) {
-                ForEach(PartyRules.budgets, id: \.self) { value in
-                    Text("\(value)").tag(value)
+    @ViewBuilder
+    private func playerRow(slot: Int) -> some View {
+        let active = slot < playerCount
+        HStack(spacing: 4) {
+            HStack(spacing: 4) {
+                ZStack {
+                    DiceResourceImage(entry: "IMG/avatar.spr",
+                                      frame: slot)
+                        .scaledToFit()
+                    if store.uiFrame(entry: "IMG/avatar.spr",
+                                     frame: slot) == nil {
+                        Text("\(slot + 1)P")
+                            .font(.system(size: 11, weight: .heavy))
+                    }
+                }
+                .frame(width: 32, height: 18)
+                Text(active
+                     ? (slot == 0 ? "주인공" : "컴퓨터\(slot)")
+                     : "")
+                    .lineLimit(1)
+            }
+            .frame(width: 132, alignment: .leading)
+            Text(active && slot == 0 ? "\(totalPoint)" : "-")
+                .frame(width: 58)
+            HStack {
+                Text(active ? "나홀로" : "")
+                Spacer()
+                if active {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .bold))
                 }
             }
-            .pickerStyle(.segmented)
-            .disabled(roomMode)
+            .frame(width: 104)
+            Spacer(minLength: 0)
+        }
+        .font(.system(size: 13, weight: .semibold))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 6)
+        .frame(height: 19)
+        .background(RoundedRectangle(cornerRadius: 5)
+            .fill(DiceTheme.panelDark.opacity(active ? 0.78 : 0.45)))
+    }
 
-            if roomMode {
-                Text("방 대전 파티야. 소환 수치 제한은 호스트 설정을 따라.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else {
-                Stepper("전체 인원 \(playerCount)명 (나 + 컴퓨터 \(playerCount - 1)명)",
-                        value: $playerCount, in: 2...8)
-                HStack {
-                    Text("저장 슬롯")
-                    Picker("저장 슬롯", selection: $slot) {
-                        ForEach(1...SaveStore.slotCount, id: \.self) { value in
-                            Text("\(value)").tag(value)
+    private var roomInfoPanel: some View {
+        RoomPanel(title: "ROOM INFO") {
+            VStack(alignment: .leading, spacing: 7) {
+                infoRow(label: "MAP") {
+                    pill(roomMode ? "호스트 설정" : "선택한 맵", width: 82)
+                    pill(roomMode ? "방 대전" : "컴퓨터 대전", width: 118)
+                }
+                infoRow(label: "인원") {
+                    pill("\(playerCount)", width: 82)
+                    if !roomMode {
+                        Stepper("", value: $playerCount, in: 2...8)
+                            .labelsHidden()
+                            .controlSize(.small)
+                    }
+                }
+                infoRow(label: "스타일") {
+                    pill("NORM.", width: 82)
+                    if !roomMode {
+                        Picker("소환 제한", selection: $budget) {
+                            ForEach(PartyRules.budgets, id: \.self) {
+                                Text("\($0)").tag($0)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(width: 150)
+                        .controlSize(.small)
+                    } else {
+                        pill("소환 \(budget)", width: 118)
+                    }
+                }
+                infoRow(label: "공개여부") {
+                    pill(roomMode ? "공개" : "로컬", width: 82)
+                    if !roomMode {
+                        HStack(spacing: 4) {
+                            Text("슬롯")
+                                .font(.system(size: 12, weight: .bold))
+                            Picker("저장 슬롯", selection: $slot) {
+                                ForEach(1...SaveStore.slotCount,
+                                        id: \.self) {
+                                    Text("\($0)").tag($0)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .frame(width: 104)
+                            .controlSize(.small)
                         }
                     }
-                    .pickerStyle(.segmented)
                 }
-                Text("진행 중 게임은 고른 슬롯에 자동 저장돼. 같은 슬롯의 이전 저장은 덮어써.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    Spacer()
+                    Image(systemName: "house.fill")
+                        .font(.system(size: 34))
+                        .foregroundStyle(.orange)
+                    Button("다시만들기") {
+                        selected = []
+                        searchText = ""
+                    }
+                    .font(.system(size: 16, weight: .heavy))
+                    .foregroundStyle(DiceTheme.accent)
+                    .buttonStyle(.plain)
+                    Spacer()
+                }
+                .frame(height: 42)
             }
+        }
+    }
 
-            HStack {
-                Text("선택 \(selected.count)/\(PartyRules.maxRoster)명")
-                    .font(.headline)
-                Spacer()
-                Text("소환 수치 \(totalPoint)/\(budget)")
-                    .font(.headline)
-                    .foregroundStyle(totalPoint > budget ? .red : .primary)
+    @ViewBuilder
+    private func infoRow<RowContent: View>(
+        label: String,
+        @ViewBuilder content: () -> RowContent
+    ) -> some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 4) {
+                Circle().fill(DiceTheme.pink)
+                    .frame(width: 7, height: 7)
+                Text(label)
+                    .font(.system(size: 13, weight: .heavy))
+                    .foregroundStyle(DiceTheme.accent)
             }
-            Text("첫 번째가 리더야. 체스맨은 따로 출발해서 같은 칸에서 최대 3명까지 합류해.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            .frame(width: 72, alignment: .leading)
+            content()
+            Spacer(minLength: 0)
+        }
+        .frame(height: 24)
+    }
 
-            if !selected.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(Array(selected.enumerated()), id: \.element.id) { index, chessman in
+    private func pill(_ text: String, width: CGFloat) -> some View {
+        Text(text)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(.white)
+            .lineLimit(1)
+            .frame(width: width, height: 24)
+            .background(RoundedRectangle(cornerRadius: 6)
+                .fill(DiceTheme.panelDark.opacity(0.85)))
+    }
+
+    private var chessmanPanel: some View {
+        RoomPanel(title: "CHESSMAN INFO") {
+            VStack(spacing: 4) {
+                ChessmanTableHeader()
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(visibleChessmen) { chessman in
                             Button {
                                 toggle(chessman)
                             } label: {
-                                Text(index == 0
-                                     ? "리더 · \(chessman.name)"
-                                     : "\(index + 1) · \(chessman.name)")
-                                    .font(.caption.bold())
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(index == 0 ? Color.blue : Color.gray.opacity(0.35))
-                                    .foregroundStyle(.white)
-                                    .clipShape(Capsule())
+                                ChessmanTableRow(
+                                    chessman: chessman,
+                                    abilityName: abilityName(chessman),
+                                    selected: selected.contains(chessman),
+                                    leader: selected.first == chessman,
+                                    dimmed: !selected.contains(chessman)
+                                        && !canAdd(chessman))
                             }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
-            }
-
-            Picker("정렬", selection: $sort) {
-                ForEach(SortOrder.allCases, id: \.self) { order in
-                    Text(order.rawValue).tag(order)
-                }
-            }
-            .pickerStyle(.segmented)
-        }
-        .padding(12)
-        .background {
-            ZStack {
-                DiceTheme.panelDark.opacity(0.55)
-                DiceResourceImage(entry: "Room/roomback.gif")
-                    .scaledToFill()
-                    .opacity(0.28)
-            }
-            .clipped()
-        }
-    }
-
-    @ViewBuilder
-    private func row(_ chessman: Chessman) -> some View {
-        let isSelected = selected.contains(chessman)
-        let isLeader = selected.first == chessman
-        let canAdd = selected.count < PartyRules.maxRoster
-            && totalPoint + chessman.summonPoint <= budget
-        HStack(spacing: 12) {
-            thumbnail(chessman)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(chessman.name).font(.headline)
-                    if isLeader {
-                        Text("리더")
-                            .font(.caption2.bold())
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color.blue)
-                            .foregroundStyle(.white)
-                            .clipShape(Capsule())
+                .frame(height: 216)
+                HStack(spacing: 10) {
+                    Text("사용량")
+                        .font(.system(size: 16, weight: .heavy))
+                        .foregroundStyle(DiceTheme.pink)
+                    Text("\(totalPoint)/\(budget)")
+                        .font(.system(size: 15, weight: .bold))
+                        .frame(width: 110, height: 26)
+                        .background(RoundedRectangle(cornerRadius: 8)
+                            .fill(DiceTheme.panelDark.opacity(0.9)))
+                    Spacer()
+                    Button {
+                        if isValid {
+                            onStart(selected, budget,
+                                    playerCount, slot)
+                            dismiss()
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "chevron.down")
+                            Text("선택")
+                        }
+                        .font(.system(size: 16, weight: .heavy))
+                        .foregroundStyle(DiceTheme.accent)
+                        .frame(width: 92, height: 30)
+                        .background(RoundedRectangle(cornerRadius: 8)
+                            .fill(DiceTheme.panelDark.opacity(0.9)))
+                        .overlay(RoundedRectangle(cornerRadius: 8)
+                            .stroke(DiceTheme.accent.opacity(0.8),
+                                    lineWidth: 1.5))
                     }
-                    Text(chessman.attribute.displayName)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    .buttonStyle(.plain)
+                    .disabled(!isValid)
+                    .opacity(isValid ? 1 : 0.45)
                 }
-                Text("이동 \(chessman.moveDice) · 공격 \(chessman.attackDice) · 방어 \(chessman.defenseDice) · 지력 \(chessman.intellect)")
-                    .font(.caption)
-                Text("어빌리티 \(abilityName(chessman)) · 소환 수치 \(chessman.summonPoint)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                .frame(height: 30)
+                SelectedPartyRows(
+                    roster: selected,
+                    onRemove: { toggle($0) },
+                    onLeader: { makeLeader($0) })
             }
-            Spacer()
-            if isSelected && !isLeader {
-                Button("리더로") { makeLeader(chessman) }
-                    .font(.caption)
-                    .buttonStyle(.bordered)
-            }
-            Button(isSelected ? "해제" : "선택") { toggle(chessman) }
-                .buttonStyle(.borderedProminent)
-                .tint(isSelected ? .gray : .blue)
-                .disabled(!isSelected && !canAdd)
         }
-        .opacity(!isSelected && !canAdd ? 0.45 : 1)
     }
 
-    @ViewBuilder
-    private func thumbnail(_ chessman: Chessman) -> some View {
-        if let portrait = store.chessmanPortrait(chessman) {
-            Image(uiImage: portrait)
-                .resizable()
-                .interpolation(.none)
-                .scaledToFit()
-                .frame(width: 44, height: 56)
-        } else if let frame = store.chessmanFrame(chessman) {
-            Image(uiImage: frame.image)
-                .resizable()
-                .interpolation(.none)
-                .scaledToFit()
-                .frame(width: 44, height: 56)
-        } else {
-            RoundedRectangle(cornerRadius: 6)
-                .fill(Color.gray.opacity(0.25))
-                .frame(width: 44, height: 56)
+    private var startRow: some View {
+        HStack(spacing: 14) {
+            Spacer()
+            DieView(value: 1, size: 38)
+            Button {
+                if isValid {
+                    onStart(selected, budget, playerCount, slot)
+                    dismiss()
+                }
+            } label: {
+                Text("START")
+                    .font(.system(size: 34, weight: .heavy,
+                                  design: .rounded).italic())
+                    .foregroundStyle(DiceTheme.pink)
+                    .shadow(color: .white, radius: 1)
+                    .shadow(color: .black, radius: 2)
+            }
+            .buttonStyle(.plain)
+            .disabled(!isValid)
+            .opacity(isValid ? 1 : 0.4)
+            DieView(value: 5, size: 38)
+            Spacer()
         }
+        .frame(width: StageMetrics.designWidth, height: 50)
+    }
+
+    private var bottomRow: some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(selected.isEmpty
+                     ? "체스맨을 골라줘. 첫 번째가 리더야."
+                     : "선택 \(selected.count)/\(PartyRules.maxRoster)명 · \(selected.map(\.name).joined(separator: ", "))")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.black)
+                    .lineLimit(2)
+                HStack(spacing: 8) {
+                    TextField("이름 검색", text: $searchText)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 14))
+                    Picker("정렬", selection: $sort) {
+                        ForEach(SortOrder.allCases, id: \.self) {
+                            Text($0.rawValue).tag($0)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 230)
+                    .controlSize(.small)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(10)
+            .frame(width: 532, height: 100, alignment: .topLeading)
+            .background(RoundedRectangle(cornerRadius: 6)
+                .fill(.white))
+            .overlay(RoundedRectangle(cornerRadius: 6)
+                .stroke(DiceTheme.panelLight, lineWidth: 1.5))
+            LazyVGrid(
+                columns: [GridItem(.flexible(), alignment: .leading),
+                          GridItem(.flexible(), alignment: .leading)],
+                alignment: .leading, spacing: 4) {
+                ForEach(0..<playerCount, id: \.self) { slot in
+                    Text(slot == 0 ? "주인공" : "컴퓨터\(slot)")
+                        .font(.system(size: 14))
+                        .foregroundStyle(.black)
+                        .lineLimit(1)
+                }
+            }
+            .padding(10)
+            .frame(width: 252, height: 100, alignment: .topLeading)
+            .background(RoundedRectangle(cornerRadius: 6)
+                .fill(.white))
+            .overlay(RoundedRectangle(cornerRadius: 6)
+                .stroke(DiceTheme.panelLight, lineWidth: 1.5))
+        }
+        .padding(.horizontal, 4)
+        .frame(width: StageMetrics.designWidth, height: 100)
+    }
+
+    private func canAdd(_ chessman: Chessman) -> Bool {
+        selected.count < PartyRules.maxRoster
+            && totalPoint + chessman.summonPoint <= budget
     }
 
     private func abilityName(_ chessman: Chessman) -> String {
@@ -3458,8 +4123,7 @@ struct PartySelectionView: View {
     private func toggle(_ chessman: Chessman) {
         if let index = selected.firstIndex(of: chessman) {
             selected.remove(at: index)
-        } else if selected.count < PartyRules.maxRoster,
-                  totalPoint + chessman.summonPoint <= budget {
+        } else if canAdd(chessman) {
             selected.append(chessman)
         }
     }

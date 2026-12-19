@@ -520,6 +520,7 @@ extension RoomSession: MCNearbyServiceBrowserDelegate {
 
 struct RoomLobbyView: View {
     @EnvironmentObject private var store: ArchiveStore
+    @Environment(\.dismiss) private var dismiss
     @StateObject private var session = RoomSession()
     @State private var deviceName = UIDevice.current.name
     @State private var myRoster: [Chessman] = []
@@ -557,12 +558,7 @@ struct RoomLobbyView: View {
         FourLeafStage(designScaled: true) {
             lobbyStage
         }
-        .navigationTitle("방 대전")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(DiceTheme.deep,
-                           for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
-        .toolbarColorScheme(.dark, for: .navigationBar)
+        .toolbar(.hidden, for: .navigationBar)
         .navigationDestination(isPresented: $navigateToGame) {
             if let setup = session.setup,
                let info = store.maps.first(where: { $0.id == setup.mapID }) {
@@ -616,39 +612,29 @@ struct RoomLobbyView: View {
                 .frame(width: StageMetrics.designWidth,
                        height: StageMetrics.designHeight)
                 .clipped()
-                .opacity(0.5)
-            Rectangle().fill(DiceTheme.deep.opacity(0.55))
-            VStack(spacing: 8) {
-                topBar
-                    .frame(height: 44)
-                HStack(alignment: .top, spacing: 12) {
+                .opacity(0.85)
+            Rectangle().fill(DiceTheme.deep.opacity(0.18))
+            VStack(spacing: 0) {
+                topBar.frame(height: 50)
+                HStack(alignment: .top, spacing: 10) {
                     VStack(spacing: 8) {
-                        playerPanel
-                            .frame(height: 228)
-                        roomInfoPanel
-                            .frame(height: 156)
+                        playerPanel.frame(height: 205)
+                        roomInfoPanel.frame(height: 187)
                     }
-                    .frame(width: 308)
-                    VStack(spacing: 8) {
-                        rightPanel
-                            .frame(height: 312)
-                        startRow
-                            .frame(height: 72)
-                    }
-                    .frame(width: 460)
+                    .frame(width: 317)
+                    rightPanel
+                        .frame(width: 463, height: 400)
                 }
-                .frame(height: 392)
-                HStack(spacing: 12) {
-                    chatPanel
-                        .frame(width: 532)
-                    participantPanel
-                        .frame(width: 236)
+                .padding(.horizontal, 5)
+                .frame(height: 400)
+                startRow.frame(height: 50)
+                HStack(spacing: 8) {
+                    chatPanel.frame(width: 532)
+                    participantPanel.frame(width: 252)
                 }
-                .frame(height: 128)
+                .padding(.horizontal, 4)
+                .frame(height: 100)
             }
-            .padding(.horizontal, 10)
-            .padding(.top, 8)
-            .padding(.bottom, 12)
         }
         .frame(width: StageMetrics.designWidth,
                height: StageMetrics.designHeight)
@@ -657,25 +643,12 @@ struct RoomLobbyView: View {
         .environment(\.colorScheme, .dark)
     }
 
-    // 보라색 패널 틀. 제목 + 내용.
+    // 보라색 패널 틀. 제목 + 내용. 파티 선택과 같은 공통 틀.
     private func roomPanel<PanelContent: View>(
         title: String,
         @ViewBuilder content: () -> PanelContent
     ) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(title)
-                .font(.system(size: 18, weight: .heavy,
-                              design: .rounded).italic())
-                .foregroundStyle(DiceTheme.accent)
-            content()
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, maxHeight: .infinity,
-               alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 10)
-            .fill(DiceTheme.panel.opacity(0.92)))
-        .overlay(RoundedRectangle(cornerRadius: 10)
-            .stroke(DiceTheme.panelLight.opacity(0.8), lineWidth: 1.5))
+        RoomPanel(title: title) { content() }
     }
 
     private var connectionStatus: String {
@@ -700,87 +673,47 @@ struct RoomLobbyView: View {
     }
 
     private var topBar: some View {
-        HStack(spacing: 12) {
-            ZStack(alignment: .leading) {
-                DiceResourceImage(entry: "MainFrame/SnapLogo.gif")
-                    .scaledToFit()
-                if store.uiImage(entry: "MainFrame/SnapLogo.gif") == nil {
-                    Text("4LEAF")
-                        .font(.system(size: 28, weight: .heavy,
-                                      design: .rounded).italic())
-                        .foregroundStyle(DiceTheme.accent)
-                }
-            }
-            .frame(width: 140, height: 40, alignment: .leading)
-            Text("방 대전")
-                .font(.system(size: 20, weight: .bold))
-            Spacer()
-            Text(connectionStatus)
-                .font(.system(size: 15, weight: .semibold))
-                .lineLimit(1)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 5)
-                .background(DiceTheme.panel.opacity(0.85),
-                            in: Capsule())
-                .overlay(Capsule().stroke(
-                    DiceTheme.panelLight.opacity(0.7), lineWidth: 1))
+        RoomTopBar(status: connectionStatus) {
             if session.role != .none {
-                Button("방 나가기", role: .destructive) {
-                    session.leave()
-                    myRoster = []
-                }
-                .buttonStyle(.bordered)
-                .tint(.red)
-                .font(.system(size: 15, weight: .semibold))
+                session.leave()
+                myRoster = []
+            } else {
+                dismiss()
             }
         }
     }
 
     private var playerPanel: some View {
         roomPanel(title: "PLAYER") {
-            VStack(spacing: 1) {
-                HStack(spacing: 6) {
-                    Text("ID")
-                        .frame(width: 40, alignment: .leading)
-                    Text("이름")
-                    Spacer()
-                    Text("소환")
-                        .frame(width: 42, alignment: .trailing)
-                    Text("팀")
-                        .frame(width: 50, alignment: .trailing)
-                    Color.clear.frame(width: 22, height: 1)
+            VStack(spacing: 2) {
+                HStack(spacing: 4) {
+                    Text("ID").frame(width: 132, alignment: .leading)
+                    Text("소환").frame(width: 58)
+                    Text("팀").frame(width: 104, alignment: .leading)
+                    Spacer(minLength: 0)
                 }
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.65))
-                ForEach(0..<displayPlayerCount, id: \.self) { slot in
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(DiceTheme.accent)
+                .frame(height: 16)
+                ForEach(0..<8, id: \.self) { slot in
                     playerRow(slot: slot)
                 }
-                Spacer(minLength: 0)
             }
         }
     }
 
+    private var mapCategoryLabel: String {
+        guard let info = store.maps.first(
+            where: { $0.id == settings.mapID }) else { return "초급" }
+        return ["초급", "중급", "고급"][min(2, max(0, info.category))]
+    }
+
     private var roomInfoPanel: some View {
         roomPanel(title: "ROOM INFO") {
-            VStack(alignment: .leading, spacing: 3) {
-                if session.role == .none {
-                    HStack(spacing: 8) {
-                        Text("내 이름")
-                            .font(.system(size: 16, weight: .semibold))
-                            .frame(width: 64, alignment: .leading)
-                        TextField("기기 이름", text: $deviceName)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 17))
-                    }
-                    .frame(height: 34)
-                    infoRow("MAP·인원", "방을 만들면 설정해")
-                    infoRow("스타일", "NORM · 공개 로컬")
-                } else if session.isHost {
-                    HStack(spacing: 6) {
-                        Text("MAP")
-                            .font(.system(size: 16, weight: .semibold))
-                            .frame(width: 52, alignment: .leading)
-                        Spacer()
+            VStack(alignment: .leading, spacing: 7) {
+                roomInfoRow(label: "MAP") {
+                    pill(mapCategoryLabel, width: 82)
+                    if session.isHost {
                         Picker("MAP", selection: mapBinding) {
                             ForEach(store.maps) { info in
                                 Text(info.name).tag(info.id)
@@ -788,349 +721,332 @@ struct RoomLobbyView: View {
                         }
                         .pickerStyle(.menu)
                         .labelsHidden()
-                        .font(.system(size: 16))
+                        .frame(width: 118, height: 24)
+                        .background(RoundedRectangle(cornerRadius: 6)
+                            .fill(DiceTheme.panelDark.opacity(0.85)))
+                    } else {
+                        pill(session.role == .none
+                             ? "방을 만들면 설정" : mapName, width: 118)
                     }
-                    .frame(height: 26)
-                    HStack(spacing: 6) {
-                        Text("인원")
-                            .font(.system(size: 16, weight: .semibold))
-                            .frame(width: 52, alignment: .leading)
-                        Text("\(settings.playerCount)명 (컴퓨터 \(settings.playerCount - 2))")
-                            .font(.system(size: 15))
-                        Spacer()
-                        Stepper("인원", value: playerCountBinding,
-                                in: 2...8)
+                }
+                roomInfoRow(label: "인원") {
+                    pill("\(settings.playerCount)", width: 82)
+                    if session.isHost {
+                        Stepper("", value: playerCountBinding, in: 2...8)
                             .labelsHidden()
+                            .controlSize(.small)
+                    } else if session.role == .none {
+                        TextField("내 이름", text: $deviceName)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 13))
+                            .frame(width: 118)
                     }
-                    .frame(height: 26)
-                    HStack(spacing: 6) {
-                        Text("소환")
-                            .font(.system(size: 16, weight: .semibold))
-                            .frame(width: 52, alignment: .leading)
-                        Picker("소환 수치 제한", selection: budgetBinding) {
-                            ForEach(PartyRules.budgets, id: \.self) { value in
-                                Text("\(value)").tag(value)
+                }
+                roomInfoRow(label: "스타일") {
+                    pill("NORM.", width: 82)
+                    if session.isHost {
+                        Picker("소환 제한", selection: budgetBinding) {
+                            ForEach(PartyRules.budgets, id: \.self) {
+                                Text("\($0)").tag($0)
                             }
                         }
                         .pickerStyle(.segmented)
-                        .frame(width: 210)
+                        .frame(width: 150)
+                        .controlSize(.small)
+                    } else {
+                        pill("소환 \(settings.budget)", width: 118)
                     }
-                    .frame(height: 26)
-                    infoRow("스타일", "NORM · 공개 로컬")
-                } else {
-                    infoRow("MAP", mapName)
-                    infoRow("인원", "\(settings.playerCount)명")
-                    infoRow("소환 제한", "\(settings.budget)")
-                    infoRow("스타일", "NORM · 공개 로컬")
                 }
-                Spacer(minLength: 0)
-            }
-        }
-    }
-
-    private func infoRow(_ label: String, _ value: String) -> some View {
-        HStack(spacing: 6) {
-            Text(label)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.7))
-                .frame(width: 76, alignment: .leading)
-            Text(value)
-                .font(.system(size: 16))
-                .lineLimit(1)
-            Spacer()
-        }
-        .frame(height: 20)
-    }
-
-    // 오른쪽 큰 패널: 상태에 따라 찾은 방 / 안내 / 체스맨 정보.
-    private var rightPanel: some View {
-        roomPanel(title: rightPanelTitle) {
-            if session.role == .none {
-                preRoomContent
-            } else if session.role == .guest, !session.isConnected {
-                foundRoomsContent
-            } else {
-                chessmanContent
-            }
-        }
-    }
-
-    private var rightPanelTitle: String {
-        if session.role == .guest, !session.isConnected {
-            return "ROOM LIST · 찾은 방"
-        }
-        return "CHESSMAN INFO"
-    }
-
-    private var preRoomContent: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("같은 와이파이에 붙은 기기끼리 서버 없이 대전해.")
-                .font(.system(size: 18, weight: .semibold))
-            Text("· 한쪽이 아래에서 방 만들기를 누르고, 다른 쪽이 방 찾기로 들어가.")
-            Text("· 두 기기 모두 같은 dice.pak이 필요해.")
-            Text("· 방에 들어가면 파티를 고르고 준비 완료를 눌러줘. 호스트가 START를 누르면 시작해.")
-            Text("· 내 이름은 왼쪽 ROOM INFO에서 바꿀 수 있어.")
-            Spacer(minLength: 0)
-            Text("맵 \(store.maps.count)개 · 전체 인원은 방을 만든 뒤 2~8명으로 정해.")
-                .foregroundStyle(.white.opacity(0.7))
-        }
-        .font(.system(size: 16))
-        .frame(maxWidth: .infinity, maxHeight: .infinity,
-               alignment: .topLeading)
-    }
-
-    private var foundRoomsContent: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ScrollView {
-                VStack(spacing: 6) {
-                    if session.foundHosts.isEmpty {
-                        Text("아직 방이 없어. 상대가 방을 만들면 여기 떠.")
-                            .font(.system(size: 16))
-                            .foregroundStyle(.white.opacity(0.75))
-                            .frame(maxWidth: .infinity,
-                                   alignment: .leading)
-                            .padding(.vertical, 8)
-                    }
-                    ForEach(session.foundHosts) { host in
-                        Button {
-                            session.join(host)
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: "person.2.fill")
-                                Text(host.name)
-                                    .font(.system(size: 18,
-                                                  weight: .semibold))
-                                    .lineLimit(1)
-                                Spacer()
-                                Text(session.connection == .connecting
-                                     ? "연결 중" : "들어가기")
-                                    .font(.system(size: 15,
-                                                  weight: .semibold))
-                                    .foregroundStyle(DiceTheme.accent)
-                            }
-                            .padding(.horizontal, 12)
-                            .frame(height: 40)
-                            .background(DiceTheme.panelDark.opacity(0.8),
-                                        in: RoundedRectangle(
-                                            cornerRadius: 8))
-                            .overlay(RoundedRectangle(cornerRadius: 8)
-                                .stroke(DiceTheme.panelLight.opacity(0.6),
-                                        lineWidth: 1))
+                roomInfoRow(label: "공개여부") {
+                    pill("공개", width: 82)
+                    pill("로컬 와이파이", width: 118)
+                }
+                HStack(spacing: 8) {
+                    Spacer()
+                    Image(systemName: "house.fill")
+                        .font(.system(size: 34))
+                        .foregroundStyle(.orange)
+                    Button("다시만들기") {
+                        myRoster = []
+                        if session.role != .none {
+                            session.updateParty(rosterIDs: [])
+                            session.setReady(false)
                         }
-                        .buttonStyle(.plain)
-                        .disabled(session.connection == .connecting)
                     }
+                    .font(.system(size: 16, weight: .heavy))
+                    .foregroundStyle(DiceTheme.accent)
+                    .buttonStyle(.plain)
+                    Spacer()
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: 42)
             }
-            .frame(maxHeight: .infinity)
-            Divider()
-            HStack(spacing: 10) {
-                partyButton
-                Text(myRoster.isEmpty
-                     ? "들어가기 전에 파티를 골라둬도 돼."
-                     : "\(myRoster.map(\.name).joined(separator: ", ")) · 소환장 \(PartyRules.totalSummonPoint(myRoster))/\(settings.budget)")
-                    .font(.system(size: 15))
-                    .foregroundStyle(.white.opacity(0.8))
-                    .lineLimit(2)
-                Spacer()
-            }
-            .frame(height: 38)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity,
-               alignment: .topLeading)
     }
 
-    private var partyButton: some View {
-        Button(myRoster.isEmpty ? "내 파티 고르기" : "내 파티 바꾸기") {
-            showingPartySelection = true
+    @ViewBuilder
+    private func roomInfoRow<RowContent: View>(
+        label: String,
+        @ViewBuilder content: () -> RowContent
+    ) -> some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 4) {
+                Circle().fill(DiceTheme.pink)
+                    .frame(width: 7, height: 7)
+                Text(label)
+                    .font(.system(size: 13, weight: .heavy))
+                    .foregroundStyle(DiceTheme.accent)
+            }
+            .frame(width: 72, alignment: .leading)
+            content()
+            Spacer(minLength: 0)
         }
-        .buttonStyle(.borderedProminent)
-        .tint(DiceTheme.panelLight)
-        .font(.system(size: 16, weight: .bold))
+        .frame(height: 24)
+    }
+
+    private func pill(_ text: String, width: CGFloat) -> some View {
+        Text(text)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(.white)
+            .lineLimit(1)
+            .frame(width: width, height: 24)
+            .background(RoundedRectangle(cornerRadius: 6)
+                .fill(DiceTheme.panelDark.opacity(0.85)))
+    }
+
+    // 오른쪽 큰 패널은 상태와 무관하게 CHESSMAN INFO 표 구도를
+    // 유지한다. 방 찾기 중에는 표 자리에 찾은 방 목록이 뜬다.
+    private var rightPanel: some View {
+        roomPanel(title: "CHESSMAN INFO") {
+            chessmanContent
+        }
+    }
+
+    private var sortedChessmen: [Chessman] {
+        store.chessmen().sorted { $0.summonPoint > $1.summonPoint }
     }
 
     private var chessmanContent: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(spacing: 4) {
+            ChessmanTableHeader()
+            Group {
+                if session.role == .guest, !session.isConnected {
+                    foundRoomsContent
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 2) {
+                            ForEach(sortedChessmen) { chessman in
+                                Button {
+                                    showingPartySelection = true
+                                } label: {
+                                    ChessmanTableRow(
+                                        chessman: chessman,
+                                        abilityName: store
+                                            .abilityNames()[
+                                                chessman.abilityID]
+                                            ?? "없음",
+                                        selected: myRoster
+                                            .contains(chessman),
+                                        leader: myRoster.first
+                                            == chessman)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(height: 216)
             HStack(spacing: 10) {
-                partyButton
-                Spacer()
-                HStack(spacing: 8) {
-                    DiceResourceImage(
-                        entry: "Gif/D1BtnReady.gif",
-                        crop: CGRect(x: session.myReady ? 380 : 0,
-                                     y: 0, width: 190, height: 36))
-                        .scaledToFit()
-                        .frame(width: 100, height: 22)
+                Text("사용량")
+                    .font(.system(size: 16, weight: .heavy))
+                    .foregroundStyle(DiceTheme.pink)
+                Text("\(PartyRules.totalSummonPoint(myRoster))/\(settings.budget)")
+                    .font(.system(size: 15, weight: .bold))
+                    .frame(width: 110, height: 26)
+                    .background(RoundedRectangle(cornerRadius: 8)
+                        .fill(DiceTheme.panelDark.opacity(0.9)))
+                if session.role != .none, session.isConnected {
                     Toggle(isOn: readyBinding) {
-                        Text("준비 완료")
-                            .font(.system(size: 16, weight: .semibold))
+                        Text("준비")
+                            .font(.system(size: 13, weight: .bold))
                     }
                     .fixedSize()
+                    .controlSize(.small)
+                    .disabled(!canReady && !session.myReady)
                 }
-                .disabled(!canReady && !session.myReady)
-            }
-            .frame(height: 38)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 4) {
-                    if session.fingerprintMismatch {
-                        Text("dice.pak이 서로 달라. 같은 파일로 맞추고 다시 들어와줘.")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(.orange)
+                Spacer()
+                Button {
+                    showingPartySelection = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.down")
+                        Text("선택")
                     }
-                    HStack {
-                        Text("내 파티")
-                            .font(.system(size: 16, weight: .bold))
-                        Spacer()
-                        Text("소환장 \(PartyRules.totalSummonPoint(myRoster))/\(settings.budget)")
-                            .font(.system(size: 15))
-                            .foregroundStyle(.white.opacity(0.75))
-                    }
-                    if myRoster.isEmpty {
-                        Text("아직 파티를 고르지 않았어.")
-                            .font(.system(size: 15))
-                            .foregroundStyle(.white.opacity(0.75))
-                    }
-                    ForEach(Array(myRoster.enumerated()),
-                            id: \.element.id) { index, chessman in
-                        chessmanRow(chessman, mine: true,
-                                    isLeader: index == 0)
-                    }
-                    if !myRoster.isEmpty, !rosterValid {
-                        Text("지금 소환 수치 제한을 넘어. 파티를 다시 골라줘.")
-                            .font(.system(size: 15))
-                            .foregroundStyle(.orange)
-                    }
-                    if !overlapIDs.isEmpty {
-                        Text("상대와 같은 체스맨이 겹쳐. 한쪽이 바꿔야 시작할 수 있어.")
-                            .font(.system(size: 15))
-                            .foregroundStyle(.orange)
-                    }
-                    Divider()
-                    if session.isConnected {
-                        Text(peerPartyText)
-                            .font(.system(size: 15))
-                            .foregroundStyle(.white.opacity(0.8))
-                        ForEach(peerRoster) { chessman in
-                            chessmanRow(chessman, mine: false)
-                        }
-                        if !peerRoster.isEmpty {
-                            HStack {
-                                Spacer()
-                                Text("상대 소환장 \(PartyRules.totalSummonPoint(peerRoster))/\(settings.budget)")
-                                    .font(.system(size: 15))
-                                    .foregroundStyle(.white.opacity(0.75))
-                            }
-                        }
-                    } else {
-                        Text("상대가 들어오면 상대 파티가 여기 떠.")
-                            .font(.system(size: 15))
-                            .foregroundStyle(.white.opacity(0.75))
-                    }
+                    .font(.system(size: 16, weight: .heavy))
+                    .foregroundStyle(DiceTheme.accent)
+                    .frame(width: 92, height: 30)
+                    .background(RoundedRectangle(cornerRadius: 8)
+                        .fill(DiceTheme.panelDark.opacity(0.9)))
+                    .overlay(RoundedRectangle(cornerRadius: 8)
+                        .stroke(DiceTheme.accent.opacity(0.8),
+                                lineWidth: 1.5))
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .buttonStyle(.plain)
             }
-            .frame(maxHeight: .infinity)
+            .frame(height: 30)
+            SelectedPartyRows(roster: myRoster)
+            if session.fingerprintMismatch {
+                Text("dice.pak이 서로 달라. 같은 파일로 맞추고 다시 들어와줘.")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.orange)
+                    .lineLimit(1)
+            } else if session.isConnected {
+                Text(peerPartyText)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .lineLimit(1)
+            } else if session.role == .none {
+                Text("같은 와이파이에서 방을 만들거나 찾아 들어가줘.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .lineLimit(1)
+            }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity,
-               alignment: .topLeading)
     }
 
-    // CHESSMAN INFO 아래 START 자리. 상태에 따라 방 만들기/찾기,
-    // START, 대기 안내로 바뀐다.
-    private var startRow: some View {
-        Group {
-            if session.role == .none {
-                HStack(spacing: 14) {
-                    Button {
-                        prepare()
-                        session.startHosting()
-                    } label: {
-                        Text("방 만들기")
-                            .font(.system(size: 20, weight: .heavy))
-                            .frame(width: 200, height: 52)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(DiceTheme.pink)
-                    Button {
-                        prepare()
-                        session.startBrowsing()
-                    } label: {
-                        Text("방 찾기")
-                            .font(.system(size: 20, weight: .heavy))
-                            .frame(width: 200, height: 52)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(DiceTheme.panelLight)
-                }
-            } else if session.isHost {
-                HStack(spacing: 12) {
-                    Text(startHint)
+    private var foundRoomsContent: some View {
+        ScrollView {
+            VStack(spacing: 6) {
+                if session.foundHosts.isEmpty {
+                    Text("아직 방이 없어. 상대가 방을 만들면 여기 떠.")
                         .font(.system(size: 15))
-                        .foregroundStyle(.white.opacity(0.85))
-                        .frame(width: 200, alignment: .leading)
-                    Spacer()
+                        .foregroundStyle(.white.opacity(0.8))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 8)
+                }
+                ForEach(session.foundHosts) { host in
                     Button {
-                        startGame()
+                        session.join(host)
                     } label: {
-                        ZStack {
-                            DiceResourceImage(
-                                entry: "Gif/D1BtnStart.gif",
-                                crop: CGRect(x: canStart ? 380 : 0,
-                                             y: 0, width: 190,
-                                             height: 36))
-                                .scaledToFit()
-                                .frame(height: 48)
-                            if store.uiImage(
-                                entry: "Gif/D1BtnStart.gif") == nil {
-                                Text("🎲 START 🎲")
-                                    .font(.system(size: 26,
-                                                  weight: .heavy))
-                                    .foregroundStyle(DiceTheme.pink)
-                            }
+                        HStack(spacing: 10) {
+                            Image(systemName: "person.2.fill")
+                            Text(host.name)
+                                .font(.system(size: 17, weight: .semibold))
+                                .lineLimit(1)
+                            Spacer()
+                            Text(session.connection == .connecting
+                                 ? "연결 중" : "들어가기")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(DiceTheme.accent)
                         }
-                        .frame(width: 220, height: 56)
-                        .opacity(canStart ? 1 : 0.45)
+                        .padding(.horizontal, 12)
+                        .frame(height: 40)
+                        .background(DiceTheme.panelDark.opacity(0.8),
+                                    in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8)
+                            .stroke(DiceTheme.panelLight.opacity(0.6),
+                                    lineWidth: 1))
                     }
                     .buttonStyle(.plain)
-                    .disabled(!canStart)
+                    .disabled(session.connection == .connecting)
                 }
-                .padding(.horizontal, 12)
-            } else if session.isConnected {
-                HStack(spacing: 10) {
-                    Image(systemName: session.myReady
-                          ? "checkmark.circle.fill" : "hourglass")
-                        .font(.system(size: 20))
-                        .foregroundStyle(session.myReady
-                                         ? .green : DiceTheme.accent)
-                    Text(session.myReady
-                         ? "호스트가 START를 누르길 기다리는 중이야."
-                         : "파티를 고르고 준비 완료를 눌러줘.")
-                        .font(.system(size: 17, weight: .semibold))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    // CHESSMAN INFO 아래 START 자리. 사진처럼 주사위 두 개와
+    // 분홍 START를 가운데 둔다. 상태에 따라 방 만들기/찾기,
+    // START, 대기 안내로 바뀐다.
+    private var startRow: some View {
+        HStack(spacing: 14) {
+            if session.role == .none {
+                Button {
+                    prepare()
+                    session.startHosting()
+                } label: {
+                    Text("방 만들기")
+                        .font(.system(size: 17, weight: .heavy))
+                        .foregroundStyle(.white)
+                        .frame(width: 150, height: 42)
+                        .background(RoundedRectangle(cornerRadius: 8)
+                            .fill(DiceTheme.pink.opacity(0.9)))
                 }
+                .buttonStyle(.plain)
+                Button {
+                    prepare()
+                    session.startBrowsing()
+                } label: {
+                    Text("방 찾기")
+                        .font(.system(size: 17, weight: .heavy))
+                        .foregroundStyle(.white)
+                        .frame(width: 150, height: 42)
+                        .background(RoundedRectangle(cornerRadius: 8)
+                            .fill(DiceTheme.panelLight.opacity(0.9)))
+                }
+                .buttonStyle(.plain)
             } else {
-                Text(session.connection == .connecting
-                     ? "방에 들어가는 중이야."
-                     : "찾은 방에서 방을 골라 들어가줘.")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.9))
+                Text(startHint)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black, radius: 2)
+                    .lineLimit(2)
+                    .frame(width: 300, alignment: .leading)
+                Spacer()
+                DieView(value: 1, size: 38)
+                Button {
+                    startGame()
+                } label: {
+                    ZStack {
+                        DiceResourceImage(
+                            entry: "Gif/D1BtnStart.gif",
+                            crop: CGRect(x: canStart ? 380 : 0,
+                                         y: 0, width: 190,
+                                         height: 36))
+                            .scaledToFit()
+                            .frame(width: 150, height: 34)
+                        if store.uiImage(entry: "Gif/D1BtnStart.gif")
+                            == nil {
+                            Text("START")
+                                .font(.system(size: 34, weight: .heavy,
+                                              design: .rounded).italic())
+                                .foregroundStyle(DiceTheme.pink)
+                                .shadow(color: .white, radius: 1)
+                                .shadow(color: .black, radius: 2)
+                        }
+                    }
+                    .frame(width: 160, height: 44)
+                    .opacity(session.isHost
+                             ? (canStart ? 1 : 0.45) : 0.65)
+                }
+                .buttonStyle(.plain)
+                .disabled(!canStart)
+                DieView(value: 5, size: 38)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(RoundedRectangle(cornerRadius: 10)
-            .fill(DiceTheme.panelDark.opacity(0.65)))
-        .overlay(RoundedRectangle(cornerRadius: 10)
-            .stroke(DiceTheme.panelLight.opacity(0.55), lineWidth: 1))
+        .padding(.horizontal, 18)
+        .frame(width: StageMetrics.designWidth, height: 50)
     }
 
     private var startHint: String {
-        if canStart { return "둘 다 준비됐어. START를 눌러줘." }
-        if session.isConnected {
-            return "둘 다 파티를 고르고 준비 완료를 누르면 시작할 수 있어."
+        if session.isHost {
+            if canStart { return "둘 다 준비됐어. START를 눌러줘." }
+            if session.isConnected {
+                return "둘 다 파티를 고르고 준비를 누르면 시작할 수 있어."
+            }
+            return "상대가 들어오길 기다리는 중이야."
         }
-        return "상대가 들어오길 기다리는 중이야."
+        if session.isConnected {
+            return session.myReady
+                ? "호스트가 START를 누르길 기다리는 중이야."
+                : "파티를 고르고 준비를 눌러줘."
+        }
+        return session.connection == .connecting
+            ? "방에 들어가는 중이야."
+            : "찾은 방에서 방을 골라 들어가줘."
     }
 
+    // 하단 왼쪽 채팅 창. 사진처럼 흰 바탕에 검은 글자다.
     private var chatPanel: some View {
         VStack(alignment: .leading, spacing: 6) {
             ScrollViewReader { proxy in
@@ -1138,23 +1054,25 @@ struct RoomLobbyView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         if !session.statusMessage.isEmpty {
                             Text(session.statusMessage)
-                                .font(.system(size: 15))
+                                .font(.system(size: 13))
                                 .foregroundStyle(
                                     session.fingerprintMismatch
-                                        ? .orange
-                                        : .white.opacity(0.75))
+                                        ? .orange : .black.opacity(0.75))
                         }
                         if session.chatLog.isEmpty,
                            session.statusMessage.isEmpty {
-                            Text("아직 채팅이 없어.")
-                                .font(.system(size: 15))
-                                .foregroundStyle(.white.opacity(0.65))
+                            Text(session.role == .none
+                                 ? "컴퓨터1 : [안내] 같은 와이파이에서 방을 만들거나 찾아줘."
+                                 : "아직 채팅이 없어.")
+                                .font(.system(size: 13))
+                                .foregroundStyle(.black.opacity(0.75))
                         }
                         ForEach(Array(session.chatLog.suffix(20)
                                         .enumerated()),
                                 id: \.offset) { _, line in
                             Text(line)
-                                .font(.system(size: 16))
+                                .font(.system(size: 14))
+                                .foregroundStyle(.black)
                         }
                         Color.clear
                             .frame(height: 1)
@@ -1173,27 +1091,26 @@ struct RoomLobbyView: View {
             HStack(spacing: 8) {
                 TextField("채팅 입력", text: $chatText)
                     .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 17))
+                    .font(.system(size: 14))
+                    .foregroundStyle(.black)
                     .disabled(!session.isConnected)
                     .onSubmit { sendChat() }
                 Button("보내기") { sendChat() }
                     .buttonStyle(.borderedProminent)
                     .tint(DiceTheme.panelLight)
-                    .font(.system(size: 16, weight: .bold))
+                    .font(.system(size: 13, weight: .bold))
                     .disabled(!session.isConnected || chatText.isEmpty)
             }
-            .frame(height: 36)
+            .frame(height: 30)
         }
         .padding(10)
-        .frame(maxWidth: .infinity, maxHeight: .infinity,
-               alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 10)
-            .fill(DiceTheme.panel.opacity(0.92)))
-        .overlay(RoundedRectangle(cornerRadius: 10)
-            .stroke(DiceTheme.panelLight.opacity(0.8), lineWidth: 1.5))
+        .frame(width: 532, height: 100, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: 6).fill(.white))
+        .overlay(RoundedRectangle(cornerRadius: 6)
+            .stroke(DiceTheme.panelLight, lineWidth: 1.5))
+        .clipped()
     }
 
-    // 패널 높이가 고정이라 표시 인원은 2~8명으로 clamp한다.
     private var displayPlayerCount: Int {
         min(8, max(2, settings.playerCount))
     }
@@ -1202,22 +1119,26 @@ struct RoomLobbyView: View {
         (0..<displayPlayerCount).map { playerRowData(slot: $0).name }
     }
 
+    // 하단 오른쪽 접속자 목록. 사진처럼 흰 바탕 2열이다.
     private var participantPanel: some View {
-        roomPanel(title: "참가자") {
-            LazyVGrid(
-                columns: [GridItem(.flexible(), spacing: 8,
-                                   alignment: .leading),
-                          GridItem(.flexible(), spacing: 8,
-                                   alignment: .leading)],
-                alignment: .leading, spacing: 3) {
-                ForEach(Array(participantNames.enumerated()),
-                        id: \.offset) { _, name in
-                    Text(name)
-                        .font(.system(size: 15))
-                        .lineLimit(1)
-                }
+        LazyVGrid(
+            columns: [GridItem(.flexible(), alignment: .leading),
+                      GridItem(.flexible(), alignment: .leading)],
+            alignment: .leading, spacing: 4) {
+            ForEach(Array(participantNames.enumerated()),
+                    id: \.offset) { _, name in
+                Text(name)
+                    .font(.system(size: 14))
+                    .foregroundStyle(.black)
+                    .lineLimit(1)
             }
         }
+        .padding(10)
+        .frame(width: 252, height: 100, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: 6).fill(.white))
+        .overlay(RoundedRectangle(cornerRadius: 6)
+            .stroke(DiceTheme.panelLight, lineWidth: 1.5))
+        .clipped()
     }
 
     // PLAYER 목록 한 줄: 1P 호스트, 2P 게스트, 나머지는 컴퓨터.
@@ -1246,94 +1167,60 @@ struct RoomLobbyView: View {
                 return ("대기 중", "-", nil)
             }
         default:
-            return ("컴퓨터 \(slot - 1)", "-", nil)
+            return ("컴퓨터\(slot - 1)", "-", nil)
         }
     }
 
     @ViewBuilder
     private func playerRow(slot: Int) -> some View {
+        let active = slot < displayPlayerCount
         let row = playerRowData(slot: slot)
-        let name = row.name
-        let summon = row.summon
-        let ready = row.ready
-        let isMe = session.role == .none
-            ? slot == 0 : slot == session.localPlayerIndex
-        HStack(spacing: 6) {
-            ZStack {
-                DiceResourceImage(entry: "IMG/avatar.spr", frame: slot)
-                    .scaledToFit()
-                if store.uiFrame(entry: "IMG/avatar.spr",
-                                 frame: slot) == nil {
-                    Text("\(slot + 1)P")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(playerColor(slot), in: Capsule())
+        HStack(spacing: 4) {
+            HStack(spacing: 4) {
+                ZStack {
+                    DiceResourceImage(entry: "IMG/avatar.spr",
+                                      frame: slot)
+                        .scaledToFit()
+                    if store.uiFrame(entry: "IMG/avatar.spr",
+                                     frame: slot) == nil {
+                        Text("\(slot + 1)P")
+                            .font(.system(size: 11, weight: .heavy))
+                            .foregroundStyle(.white)
+                    }
+                }
+                .frame(width: 32, height: 18)
+                Text(active ? row.name : "")
+                    .lineLimit(1)
+                if active, let ready = row.ready {
+                    Image(systemName: ready
+                          ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 12))
+                        .foregroundStyle(ready
+                                         ? .green
+                                         : .white.opacity(0.5))
                 }
             }
-            .frame(width: 34, height: 18)
-            Text(name)
-                .font(.system(size: 16,
-                              weight: isMe ? .bold : .regular))
-                .lineLimit(1)
-            Spacer()
-            Text(summon)
-                .font(.system(size: 15))
-                .foregroundStyle(.white.opacity(0.75))
-                .frame(width: 42, alignment: .trailing)
-            Text("나홀로")
-                .font(.system(size: 15))
-                .foregroundStyle(.white.opacity(0.75))
-                .frame(width: 50, alignment: .trailing)
-            if let ready {
-                Image(systemName: ready
-                      ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 16))
-                    .foregroundStyle(ready
-                                     ? .green : .white.opacity(0.5))
-                    .frame(width: 22)
-            } else {
-                Color.clear.frame(width: 22, height: 1)
+            .frame(width: 132, alignment: .leading)
+            Text(active ? row.summon : "")
+                .frame(width: 58)
+            HStack {
+                Text(active ? "나홀로" : "")
+                Spacer()
+                if active {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.75))
+                }
             }
+            .frame(width: 104)
+            Spacer(minLength: 0)
         }
+        .font(.system(size: 13, weight: .semibold))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 6)
         .frame(height: 19)
-    }
-
-    // CHESSMAN INFO 한 줄: 이름 / 소환 / 어빌리티 / 능력치.
-    @ViewBuilder
-    private func chessmanRow(_ chessman: Chessman,
-                              mine: Bool,
-                              isLeader: Bool = false) -> some View {
-        HStack(spacing: 8) {
-            if let portrait = store.chessmanPortrait(chessman) {
-                Image(uiImage: portrait)
-                    .resizable()
-                    .interpolation(.none)
-                    .scaledToFit()
-                    .frame(width: 28, height: 34)
-            }
-            Text(isLeader ? "★ \(chessman.name)" : chessman.name)
-                .font(.system(size: 16,
-                              weight: mine ? .semibold : .regular))
-                .foregroundStyle(mine ? .white : .white.opacity(0.8))
-                .lineLimit(1)
-                .frame(width: 118, alignment: .leading)
-            Text("\(chessman.summonPoint)")
-                .font(.system(size: 15))
-                .foregroundStyle(.white.opacity(0.85))
-                .frame(width: 38, alignment: .trailing)
-            Text(store.abilityNames()[chessman.abilityID] ?? "없음")
-                .font(.system(size: 15))
-                .foregroundStyle(DiceTheme.accent)
-                .lineLimit(1)
-                .frame(width: 104, alignment: .leading)
-            Spacer()
-            Text("이\(chessman.moveDice) 공\(chessman.attackDice) 방\(chessman.defenseDice) 지\(chessman.intellect)")
-                .font(.system(size: 14))
-                .foregroundStyle(.white.opacity(0.7))
-        }
-        .frame(height: 22)
+        .background(RoundedRectangle(cornerRadius: 5)
+            .fill(DiceTheme.panelDark.opacity(active ? 0.78 : 0.45)))
     }
 
     private func sendChat() {

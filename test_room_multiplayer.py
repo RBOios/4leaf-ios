@@ -47,7 +47,7 @@ def test_protocol_surface():
                    "fingerprintMismatch", "requestSnapshot",
                    "sendSnapshot", "broadcastApplied",
                    "PLAYER", "ROOM INFO", "CHESSMAN INFO", "START",
-                   "나홀로", "소환장", "채팅"):
+                   "나홀로", "사용량", "채팅"):
         assert symbol in swift, symbol
     app = read("FourLeafApp.swift")
     for symbol in ("RoomLobbyView", "localPlayerID", "canDecide",
