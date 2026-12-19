@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""걷기 이동과 BATTLE 화면 순서 검증.
+"""이동 페이드/방향과 BATTLE 화면 순서 검증.
 
 FourLeafApp.swift의 표시 규칙을 수치 모델로 미러링한다:
-- 일반 이동/후퇴는 점프 없이 등속으로 걷고, 한 칸 진행도에
-  걷기 한 주기를 맞춘다. 워프/시작 귀환만 점프한다.
+- 이동은 말판을 밟고 서서히 사라져 다음 말판에 나타난다.
+  칸 사이를 걸어서 가로지르지 않는다. 워프/시작 귀환은
+  더 길고 크게 사라졌다 나타난다.
+- 방향은 MVE 노드 방향값 0~5를 여섯 방향으로 나눈다.
 - 전투 순서는 내 캐릭터 공격 -> 내 주사위 -> 내 합계 카운트업
   -> 상대 공격 -> 상대 주사위 -> 상대 합계 카운트업 -> 비교
   -> 진 쪽 죽는 연출 -> 차이만큼 후퇴다.
@@ -21,23 +23,76 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 
 def move_style(kind):
-    """Swift playMove 미러: (시간, 점프높이, 등속 여부)."""
+    """Swift playMove 미러: (시간, 큰 페이드 여부)."""
     if kind == "warp":
-        return (0.5, 64, False)
+        return (0.9, True)
     if kind == "returnToStart":
-        return (0.65, 90, False)
+        return (1.1, True)
     if kind == "retreat":
-        return (0.4, 0, True)
-    return (0.45, 0, True)
+        return (0.45, False)
+    return (0.5, False)
 
 
-def test_walk_no_hop():
+def fade_state(progress):
+    """Swift MoveSegment.fadeState 미러."""
+    p = min(1, max(0, progress))
+    if p < 0.5:
+        t = p * 2
+        return False, 1 - t * t * (3 - 2 * t)
+    t = (p - 0.5) * 2
+    return True, t * t * (3 - 2 * t)
+
+
+def test_move_fade():
+    # 양끝은 완전히 보이고 가운데는 완전히 사라진다.
+    assert fade_state(0) == (False, 1)
+    assert fade_state(0.5) == (True, 0)
+    assert fade_state(1) == (True, 1)
+    # 앞 절반은 현재 칸, 뒤 절반은 다음 칸이다. 중간 위치는
+    # 어느 쪽에도 없다(칸 사이를 가로지르지 않는다).
+    assert fade_state(0.49)[0] is False
+    assert fade_state(0.51)[0] is True
+    # 서서히 사라졌다 나타난다(단조 감소 후 단조 증가).
+    out = [fade_state(p / 20)[1] for p in range(11)]
+    back = [fade_state(0.5 + p / 20)[1] for p in range(11)]
+    assert all(a > b for a, b in zip(out, out[1:]))
+    assert all(a < b for a, b in zip(back, back[1:]))
     for kind in ("move", "retreat"):
-        duration, hop, linear = move_style(kind)
-        assert hop == 0 and linear and duration > 0
+        duration, big = move_style(kind)
+        assert not big and 0 < duration < 0.9
     for kind in ("warp", "returnToStart"):
-        _, hop, linear = move_style(kind)
-        assert hop > 0 and not linear
+        duration, big = move_style(kind)
+        assert big and duration >= 0.9
+
+
+def facing_from_node_direction(direction):
+    """Swift facing(nodeDirection:) 미러."""
+    return {0: 0, 1: 4, 2: 3, 3: 2, 4: 5, 5: 1}.get(direction)
+
+
+def facing_from_vector(dx, dy):
+    """Swift facing(dx:dy:) 미러."""
+    if dy == 0:
+        return 3 if dx >= 0 else 1
+    if dy < 0:
+        return 4 if dx > 0 else 0
+    return 5 if dx < 0 else 2
+
+
+def test_facing():
+    # 노드 방향값 0~5가 여섯 방향으로 전부 갈린다.
+    facings = [facing_from_node_direction(d) for d in range(6)]
+    assert sorted(facings) == [0, 1, 2, 3, 4, 5]
+    assert facing_from_node_direction(12) is None
+    assert facing_from_node_direction(13) is None
+    # 한 칸 이동 화면 벡터 ((x-y)*108, (x+y)*48) 여덟 가지가
+    # 정면 하나로 몰리지 않는다. 예전 임계값의 회귀 방지다.
+    deltas = [(1, 0), (0, 1), (-1, 0), (0, -1),
+              (1, 1), (1, -1), (-1, 1), (-1, -1)]
+    got = [facing_from_vector((x - y) * 108, (x + y) * 48)
+           for x, y in deltas]
+    assert got == [2, 5, 0, 4, 2, 3, 1, 0], got
+    assert len(set(got)) == 6
 
 
 def walk_tick(progress, total_ticks):
@@ -50,7 +105,7 @@ def test_walk_frame_sync():
     assert walk_tick(0, total) == 0
     assert walk_tick(0.5, total) == 9
     assert walk_tick(1, total) == 18  # 루프하면 다음 칸 0과 이어짐
-    # 등속이라 진행도와 거리가 비례한다(발 미끄러짐 없음).
+    # 페이드 진행도와 걷기 주기가 비례한다.
     for p in (0.25, 0.5, 0.75):
         # 틱 단위 양자화 오차 안에서 진행도와 비례한다.
         assert abs(p - walk_tick(p, total) / total) <= 1 / total
@@ -202,7 +257,8 @@ def test_attack_sound_entries_exist():
 
 
 if __name__ == "__main__":
-    test_walk_no_hop()
+    test_move_fade()
+    test_facing()
     test_walk_frame_sync()
     test_battle_order()
     test_battle_sequence()

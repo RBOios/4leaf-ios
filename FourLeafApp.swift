@@ -306,6 +306,38 @@ enum DiceParser {
         return RouteGraph(routes: routes)
     }
 
+    // MVE 노드 방향값(0~5, 12/13은 더미/시작). 도착 노드의
+    // 방향값이 그 칸으로 들어오는 이동 방향과 전수 일치한다
+    // (25개 맵 검증, SPRITE_DATA.md). 표시 전용이라 엔진/저장
+    // 형식에는 넣지 않고 보드 화면이 따로 들고 있는다.
+    static func parseNodeDirections(mve: Data) -> [[Int]] {
+        guard mve.count >= 12, mve.count % 4 == 0 else { return [] }
+        let routeCount = mve.u32(at: 0)
+        var pos = 12
+        func takeDirections(_ count: Int) -> [Int]? {
+            var out: [Int] = []
+            for _ in 0..<count {
+                guard pos + 24 <= mve.count else { return nil }
+                out.append(mve.u32(at: pos))
+                pos += 24
+            }
+            return out
+        }
+        guard let main = takeDirections(mve.u32(at: 8)) else {
+            return []
+        }
+        var routes = [main]
+        for _ in 1..<max(1, routeCount) {
+            guard pos + 32 <= mve.count else { return [] }
+            let total = mve.u32(at: pos + 4)
+            pos += 32
+            guard let branch = takeDirections(max(0, total - 1))
+            else { return [] }
+            routes.append(branch)
+        }
+        return pos == mve.count ? routes : []
+    }
+
     // CHR 체스맨. 능력치 배정은 RULES.md 참고.
     static func parseChessman(_ data: Data, id: Int) throws -> Chessman {
         guard data.count == 472 else {
@@ -666,6 +698,16 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
         guard let archive else { throw ArchiveError.entryNotFound("dice.pak") }
         let name = String(format: "DMP/%04d.mve", info.id)
         return try DiceParser.parseRoutes(mve: archive.entryData(name), map: map)
+    }
+
+    // 노드 방향값(표시 전용). 실패하면 빈 배열이고 화면
+    // 벡터로 방향을 추정한다.
+    func routeDirections(for info: MapInfo) -> [[Int]] {
+        guard let archive,
+              let data = try? archive.entryData(
+                String(format: "DMP/%04d.mve", info.id))
+        else { return [] }
+        return DiceParser.parseNodeDirections(mve: data)
     }
 
     private var chessmenCache: [Chessman]?
@@ -1298,12 +1340,29 @@ struct MoveSegment {
     let to: CGPoint
     let start: Date
     let duration: Double
-    let hopHeight: CGFloat
-    // 걷기 이동은 등속(선형)으로 움직여 걷기 프레임 주기와
-    // 발이 미끄러지지 않게 맞춘다. 워프/귀환만 가속 곡선이다.
-    var linear: Bool = false
+    // 원작 이동: 말판을 밟고 서서히 사라져 다음 말판에
+    // 나타난다. 칸 사이를 걸어서 가로지르지 않는다.
+    // fade가 false인 구간은 카메라 이동 전용이다.
+    var fade: Bool = false
+    // 워프/시작 귀환은 더 길고 크게 사라졌다 나타난다.
+    var bigFade: Bool = false
     let fromOffset: CGSize
     let toOffset: CGSize
+
+    // 진행도 -> (다음 칸에 나타났는지, 불투명도).
+    // 앞 절반은 현재 칸에서 사라지고, 뒤 절반은 다음 칸에서
+    // 나타난다. 양끝은 완전히 보이고 가운데는 완전히
+    // 사라진다.
+    static func fadeState(progress: CGFloat)
+        -> (arrived: Bool, opacity: CGFloat) {
+        let p = min(1, max(0, progress))
+        if p < 0.5 {
+            let t = p * 2
+            return (false, 1 - t * t * (3 - 2 * t))
+        }
+        let t = (p - 0.5) * 2
+        return (true, t * t * (3 - 2 * t))
+    }
 
     func progress(at now: Date) -> CGFloat {
         guard duration > 0 else { return 1 }
@@ -1437,9 +1496,13 @@ struct BoardView: View {
     @State private var scaleStart: CGFloat = 1
     // 연출 재생
     @State private var displayPositions: [PawnKey: NodeRef] = [:]
-    // 말 방향: 0 뒤, 1 옆(왼쪽), 2 앞, 3 옆(오른쪽, 거울상).
-    // 이동할 때 정해지고 대기 애니메이션 방향으로 이어진다.
+    // 말 방향: 0 뒤, 1 옆(왼쪽), 2 앞, 3 옆(오른쪽 거울상),
+    // 4 뒤(오른쪽 거울상), 5 앞(왼쪽 거울상). MVE 노드
+    // 방향값 0~5를 여섯 방향으로 나눈 것이다. 이동할 때
+    // 정해지고 대기 애니메이션 방향으로 이어진다.
     @State private var pawnFacings: [PawnKey: Int] = [:]
+    // MVE 노드 방향값(표시 전용, 경로별).
+    @State private var nodeDirections: [[Int]] = []
     @State private var activeSegment: MoveSegment?
     @State private var highlight: HighlightState?
     @State private var diceOverlay: DiceOverlayState?
@@ -3048,14 +3111,45 @@ struct BoardView: View {
         }
     }
 
-    // 화면 이동 벡터 -> 방향. 아래로 가면 앞, 위로 가면 뒤,
-    // 가로 이동이 압도적이면 옆이다. 옆 스프라이트는 왼쪽을
-    // 보므로 오른쪽 이동은 거울상으로 그린다.
+    // MVE 노드 방향값(0~5) -> 말 방향. 방향값은 도착 칸으로
+    // 들어오는 이동 방향과 전수 일치한다(25개 맵, 도착 델타
+    // 대조). 시계 방향으로 뒤/뒤(거울상)/옆(오른쪽)/앞/
+    // 앞(거울상)/옆(왼쪽)이다. 스프라이트는 뒤/옆/앞 세
+    // 방향뿐이라 오른쪽 계열은 거울상으로 그린다.
+    static func facing(nodeDirection: Int) -> Int? {
+        switch nodeDirection {
+        case 0: return 0   // 위/왼쪽 위: 뒤
+        case 1: return 4   // 오른쪽 위: 뒤 거울상
+        case 2: return 3   // 오른쪽/오른쪽 아래: 옆 오른쪽
+        case 3: return 2   // 아래/오른쪽 아래: 앞
+        case 4: return 5   // 왼쪽 아래: 앞 거울상
+        case 5: return 1   // 왼쪽/왼쪽 위: 옆 왼쪽
+        default: return nil  // 12 더미, 13 시작
+        }
+    }
+
+    // 화면 이동 벡터 -> 방향(방향값이 없을 때의 추정).
+    // 타일 중심 간격이 ((x-y)*108, (x+y)*48)라 한 칸 이동은
+    // 항상 대각선이다. 예전 임계값(abs(dx) > abs(dy)*3)은
+    // 한 칸 이동(108, 48)에서 절대 성립하지 않아 옆 방향이
+    // 나오지 않았고, 아래쪽 이동이 전부 정면으로 보였다.
     static func facing(dx: CGFloat, dy: CGFloat) -> Int {
-        if abs(dx) > abs(dy) * 3 {
+        if dy == 0 {
             return dx >= 0 ? 3 : 1
         }
-        return dy < 0 ? 0 : 2
+        if dy < 0 {
+            return dx > 0 ? 4 : 0
+        }
+        return dx < 0 ? 5 : 2
+    }
+
+    // 노드 방향값으로 정한 말 방향. 없으면 nil이다.
+    private func nodeFacing(_ ref: NodeRef) -> Int? {
+        guard nodeDirections.indices.contains(ref.route),
+              nodeDirections[ref.route].indices.contains(ref.index)
+        else { return nil }
+        return Self.facing(
+            nodeDirection: nodeDirections[ref.route][ref.index])
     }
 
     @MainActor
@@ -3068,33 +3162,38 @@ struct BoardView: View {
         let toNode = graph.node(to)
         let fromCenter = MapData.center(x: fromNode.x, y: fromNode.y)
         let toCenter = MapData.center(x: toNode.x, y: toNode.y)
-        pawnFacings[key] = Self.facing(
-            dx: toCenter.x - fromCenter.x,
-            dy: toCenter.y - fromCenter.y)
+        // 방향은 다음 말판 쪽을 본다. 일반 이동은 도착 노드의
+        // 방향값을 쓰고, 후퇴/워프/귀환은 이동 벡터로 정한다.
+        if presentation.kind == .move,
+           let facing = nodeFacing(to) {
+            pawnFacings[key] = facing
+        } else {
+            pawnFacings[key] = Self.facing(
+                dx: toCenter.x - fromCenter.x,
+                dy: toCenter.y - fromCenter.y)
+        }
         displayPositions[key] = from
+        // 원작 이동: 말판을 밟고 서서히 사라져 다음 말판에
+        // 나타난다. 주사위 칸수만큼 칸마다 반복한다.
         let duration: Double
-        let hop: CGFloat
-        let linear: Bool
+        let bigFade: Bool
         switch presentation.kind {
         case .warp:
-            duration = 0.5; hop = 64; linear = false
+            duration = 0.9; bigFade = true
             bannerText = presentation.label
         case .returnToStart:
-            duration = 0.65; hop = 90; linear = false
+            duration = 1.1; bigFade = true
             bannerText = presentation.label
         case .retreat:
-            // 후퇴도 발이 땅에 닿은 채 걸어서 물러난다.
-            duration = 0.4; hop = 0; linear = true
+            duration = 0.45; bigFade = false
         default:
-            // 일반 이동은 점프 없이 걸어서 간다. 한 칸에 걷기
-            // 한 주기를 맞춰 발이 미끄러지지 않게 한다.
-            duration = 0.45; hop = 0; linear = true
+            duration = 0.5; bigFade = false
         }
         let targetOffset = followTarget(for: toCenter) ?? offset
         activeSegment = MoveSegment(
             key: key, from: fromCenter, to: toCenter,
             start: Date(), duration: duration * playbackSpeed,
-            hopHeight: hop, linear: linear,
+            fade: true, bigFade: bigFade,
             fromOffset: offset, toOffset: targetOffset)
         await wait(duration)
         displayPositions[key] = to
@@ -3154,7 +3253,7 @@ struct BoardView: View {
             let segment = MoveSegment(
                 key: PawnKey(player: -1, unitID: -1),
                 from: center, to: center, start: Date(),
-                duration: 0.35 * playbackSpeed, hopHeight: 0,
+                duration: 0.35 * playbackSpeed,
                 fromOffset: offset, toOffset: target)
             activeSegment = segment
             await wait(0.35)
@@ -4091,6 +4190,7 @@ struct BoardView: View {
             mapData = data
             let loadedGraph = try store.routeGraph(for: info, map: data)
             graph = loadedGraph
+            nodeDirections = store.routeDirections(for: info)
             setupInitialCamera(data, size: size, wide: wide)
             if let roomSetup {
                 startRoomGame(setup: roomSetup, graph: loadedGraph)
@@ -4147,15 +4247,25 @@ struct BoardView: View {
 
     // 지금 보여줄 체스맨 프레임과 거울상 여부.
     // 슬롯: 0~2 대기 뒤/옆/앞, 3~5 이동 뒤/옆/앞, 12 공격,
+    // 방향은 여섯 방향(뒤/옆/앞 + 거울상)으로 나눈다.
     // 14 어빌리티/승리. 틱은 1/30초로 추정한다(프레임 길이
     // 3틱=0.1초). 근거와 미확정은 SPRITE_DATA.md 참고.
     private func pawnFrameSelection(
         leader: Chessman, key: PawnKey, isMoving: Bool, now: Date,
-        walkProgress: CGFloat? = nil
+        walkProgress: CGFloat? = nil, defaultFacing: Int = 2
     ) -> (frame: Int, flip: Bool) {
-        let facing = pawnFacings[key] ?? 2
-        let direction = facing == 3 ? 1 : facing
-        let flip = facing == 3
+        // 마지막 이동 방향을 유지하고, 아직 이동한 적이 없으면
+        // 서 있는 칸의 방향값을 쓴다.
+        let facing = pawnFacings[key] ?? defaultFacing
+        // 0 뒤, 1 옆, 2 앞 슬롯으로 접고 오른쪽 계열만 뒤집는다.
+        let direction: Int
+        let flip: Bool
+        switch facing {
+        case 3: direction = 1; flip = true    // 옆 오른쪽
+        case 4: direction = 0; flip = true    // 뒤 오른쪽
+        case 5: direction = 2; flip = true    // 앞 왼쪽
+        default: direction = facing; flip = false
+        }
         let animations = store.chessmanAnimations(leader)
         // 말마다 위상을 어긋나게 해 일제히 움직이지 않게 한다.
         let tick = Int(now.timeIntervalSinceReferenceDate * 30)
@@ -4227,8 +4337,7 @@ struct BoardView: View {
         var effectiveOffset = offset
         if let segment = activeSegment {
             let raw = segment.progress(at: now)
-            let eased = segment.linear
-                ? raw : raw * raw * (3 - 2 * raw)
+            let eased = raw * raw * (3 - 2 * raw)
             effectiveOffset = CGSize(
                 width: segment.fromOffset.width
                     + (segment.toOffset.width - segment.fromOffset.width) * eased,
@@ -4332,15 +4441,16 @@ struct BoardView: View {
             // 말 배치: 발밑 원점(프레임 앵커의 반대 지점)이
             // 타일 중심과 정확히 겹친다. 혼자 있는 말은 오프셋이
             // 없고, 같은 칸에 여럿이 있을 때만 중심을 기준으로
-            // 대칭으로 편다. 이동 중인 말은 경로 중심 위에 둔다.
+            // 대칭으로 편다. 이동 중인 말은 현재 말판 중심에서
+            // 사라져 다음 말판 중심에 나타난다.
             struct PawnDraw {
                 let key: PawnKey
                 let playerID: Int
                 let unit: UnitState
                 let displayRef: NodeRef
                 let center: CGPoint
-                let hop: CGFloat
-                let stretch: CGFloat
+                let opacity: CGFloat
+                let scale: CGFloat
                 let isMoving: Bool
                 let walkProgress: CGFloat?
             }
@@ -4351,37 +4461,34 @@ struct BoardView: View {
                     let displayRef = displayPositions[key] ?? unit.position
                     let node = graph.node(displayRef)
                     var center = MapData.center(x: node.x, y: node.y)
-                    var hop: CGFloat = 0
-                    var stretch: CGFloat = 1
+                    var opacity: CGFloat = 1
+                    var pawnScale: CGFloat = 1
                     var isMoving = false
                     var walkProgress: CGFloat? = nil
-                    if let segment = activeSegment, segment.key == key {
+                    if let segment = activeSegment, segment.key == key,
+                       segment.fade {
                         isMoving = true
                         let raw = segment.progress(at: now)
-                        let eased = segment.linear
-                            ? raw : raw * raw * (3 - 2 * raw)
-                        center = CGPoint(
-                            x: segment.from.x
-                                + (segment.to.x - segment.from.x) * eased,
-                            y: segment.from.y
-                                + (segment.to.y - segment.from.y) * eased)
-                        if segment.linear {
-                            // 걷기: 발이 땅에 닿은 채 등속 이동.
-                            // 점프/늘어남 없이 걷기 프레임만
-                            // 진행도에 맞춰 재생한다.
-                            hop = 0
-                            stretch = 1
-                            walkProgress = raw
-                        } else {
-                            // 워프/시작 귀환만 포물선 점프를 유지한다.
-                            hop = sin(raw * .pi) * segment.hopHeight
-                            stretch = 1 + sin(raw * .pi) * 0.08
+                        // 칸 사이를 가로지르지 않는다. 앞 절반은
+                        // 현재 말판 중심에서 서서히 사라지고,
+                        // 뒤 절반은 다음 말판 중심에 나타난다.
+                        let state = MoveSegment.fadeState(
+                            progress: raw)
+                        center = state.arrived
+                            ? segment.to : segment.from
+                        opacity = state.opacity
+                        walkProgress = raw
+                        if segment.bigFade {
+                            // 워프/시작 귀환은 사라졌다 나타나는
+                            // 동안 조금 커졌다 돌아온다.
+                            pawnScale = 1
+                                + sin(raw * .pi) * 0.25
                         }
                     }
                     pawns.append(PawnDraw(
                         key: key, playerID: player.id, unit: unit,
                         displayRef: displayRef, center: center,
-                        hop: hop, stretch: stretch,
+                        opacity: opacity, scale: pawnScale,
                         isMoving: isMoving,
                         walkProgress: walkProgress))
                 }
@@ -4425,28 +4532,30 @@ struct BoardView: View {
                 let ground = CGPoint(x: pawn.center.x + offset.x,
                                      y: pawn.center.y + offset.y)
                 guard visibleRect.contains(ground) else { continue }
-                let foot = CGPoint(x: ground.x, y: ground.y - pawn.hop)
-                // 그림자/링은 땅에 남고 점프할수록 옅어진다.
+                // 이동 페이드: 말/그림자/링/배지가 함께 옅어진다.
+                var context = context
+                context.opacity = Double(pawn.opacity)
+                let foot = ground
                 let shadowRect = CGRect(
                     x: ground.x - 30, y: ground.y - 10,
                     width: 60, height: 20)
                 context.fill(
                     Path(ellipseIn: shadowRect),
-                    with: .color(.black.opacity(
-                        Double(max(0.08, 0.32 - pawn.hop / 220)))))
+                    with: .color(.black.opacity(0.32)))
                 let selection = pawnFrameSelection(
                     leader: pawn.unit.leader, key: pawn.key,
                     isMoving: pawn.isMoving, now: now,
-                    walkProgress: pawn.walkProgress)
+                    walkProgress: pawn.walkProgress,
+                    defaultFacing: nodeFacing(pawn.displayRef) ?? 2)
                 if let frame = store.chessmanFrame(
                     pawn.unit.leader, frameIndex: selection.frame) {
                     // 표시 높이 96에 맞춰 키우되, 앵커도 같은
                     // 배율로 적용해 발밑 원점이 foot에 정확히
-                    // 오게 한다. stretch는 가로/세로 반대 배율이라
+                    // 오게 한다. 워프 배율도 앵커에 같이 적용돼
                     // 원점은 그대로 유지된다.
-                    let height: CGFloat = 96 * pawn.stretch
+                    let height: CGFloat = 96 * pawn.scale
                     let width = 96 * CGFloat(frame.width)
-                        / max(1, CGFloat(frame.height)) / pawn.stretch
+                        / max(1, CGFloat(frame.height)) * pawn.scale
                     let scaleX = width / max(1, CGFloat(frame.width))
                     let scaleY = height / max(1, CGFloat(frame.height))
                     let rect = CGRect(
