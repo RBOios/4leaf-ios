@@ -1063,9 +1063,24 @@ enum DiceTheme {
 }
 
 // 주사위 한 개. 눈 개수만큼 점을 찍는다.
+struct TriangleShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.midX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+        path.closeSubpath()
+        return path
+    }
+}
+
 struct DieView: View {
     let value: Int
     var size: CGFloat = 48
+    // 삼각 주사위(4면체). 특정 체스맨은 이동 주사위가
+    // 2개라 삼각 주사위 2개를 쓴다(CHR 능력치[7]=2).
+    // 1개 체스맨은 사각 주사위(6면체) 1개다.
+    var triangular: Bool = false
     // 떨어져 튀는 연출용 회전/이동/찌그러짐. 멈추면 기본값이다.
     var rollRotation: Double = 0
     var rollOffsetX: CGFloat = 0
@@ -1075,6 +1090,18 @@ struct DieView: View {
 
     var body: some View {
         ZStack {
+            if triangular {
+                TriangleShape()
+                    .fill(.white)
+                    .overlay(TriangleShape()
+                        .stroke(.black.opacity(0.35), lineWidth: 1))
+                // 삼각 주사위 눈은 꼭짓점 숫자로 읽는다.
+                Text("\(value)")
+                    .font(.system(size: size * 0.34, weight: .heavy,
+                                  design: .rounded))
+                    .foregroundStyle(.black)
+                    .offset(y: size * 0.16)
+            } else {
             RoundedRectangle(cornerRadius: size * 0.18)
                 .fill(.white)
                 .overlay(RoundedRectangle(cornerRadius: size * 0.18)
@@ -1084,6 +1111,7 @@ struct DieView: View {
                     .fill(value == 1 ? Color.red : Color.black)
                     .frame(width: size * 0.16, height: size * 0.16)
                     .offset(x: offset.x * size, y: offset.y * size)
+            }
             }
         }
         .frame(width: size, height: size)
@@ -1539,6 +1567,7 @@ struct HighlightState {
 }
 
 struct DiceOverlayState {
+    var sides: Int = 6
     var displayed: [Int]
     var displayedSecondary: [Int]
     var final: [Int]
@@ -1575,6 +1604,9 @@ struct BattleScreenState {
     var glowDuration: Double = 0.45
     var rollingSide: Int? = nil
     var rollingStartedAt: Date? = nil
+    // 지금 굴러가는 주사위 번호. 주사위는 한 번에 다 굴러가지
+    // 않고 개별로 하나씩 굴러간다(사용자 설명).
+    var rollingDieIndex: Int? = nil
     // 합계 카운트업 표시값. 최종 합계와 따로 둬서 00에서
     // 최종값까지 숫자가 올라가는 연출을 만든다.
     var attackCountUp: Double = 0
@@ -1582,6 +1614,12 @@ struct BattleScreenState {
     var rollPressed: Bool = false
     var deathSide: Int? = nil // 진 쪽 죽는 연출
     var deathStartedAt: Date? = nil
+    // 보정 숫자(+3 등)가 합계 아래에서 올라오는 단계.
+    // 합계는 먼저 주사위 눈 합만 보여주고, 결과 확정 때
+    // 보정이 올라와 최종 합계가 된다(원본 참고 영상).
+    var bonusStartedAt: Date? = nil
+    // WIN/LOSE 글자를 띄울 승자 쪽. nil이면 아직 결과 전.
+    var resultWinSide: Int? = nil
     var resultText: String? = nil
     var bannerText: String? = nil
 
@@ -1597,8 +1635,11 @@ struct BattleScreenState {
             defenseDice = context.defenseRolls
             attackTotal = context.attackTotal
             defenseTotal = context.defenseTotal
-            attackCountUp = Double(context.attackTotal)
-            defenseCountUp = Double(context.defenseTotal)
+            // 합계 표시는 주사위 눈 합부터. 보정은 결과
+            // 확정 때 +숫자가 올라오며 더해진다.
+            attackCountUp = Double(context.attackRolls.reduce(0, +))
+            defenseCountUp = Double(
+                context.defenseRolls.reduce(0, +))
         }
     }
 }
@@ -1905,13 +1946,31 @@ struct BoardView: View {
                                  boardSize: boardSize)
             }
             if showYourTurn, effectiveBattleScreen == nil {
-                Text("Your Turn!")
-                    .font(.system(size: 44, weight: .heavy,
-                                  design: .rounded))
-                    .foregroundStyle(.white)
-                    .shadow(color: DiceTheme.pink, radius: 6)
-                    .shadow(color: .black, radius: 3)
-                    .allowsHitTesting(false)
+                // 원본 참고 영상: "Your Turn!!" 아래 "START!"가
+                // 주황/노랑 그라데이션으로 크게 뜬다. 글자
+                // 자원은 원본에서 찾지 못해 그려서 대체한다.
+                VStack(spacing: 2) {
+                    Text("Your Turn!!")
+                        .font(.system(size: 46, weight: .heavy,
+                                      design: .rounded).italic())
+                    Text("START!")
+                        .font(.system(size: 64, weight: .heavy,
+                                      design: .rounded).italic())
+                }
+                .foregroundStyle(LinearGradient(
+                    colors: [.yellow, .orange, .red],
+                    startPoint: .top, endPoint: .bottom))
+                .shadow(color: .black, radius: 4)
+                .allowsHitTesting(false)
+            }
+            // 합류 확인 창(콤비로 진행?). 원본 dialog.bmp
+            // 틀 위에 묻고 예/아니오로 고른다.
+            if !isAnimating, canDecide, let engine,
+               case .awaitingJoin(let player, let prompt)
+                = engine.phase,
+               player == localPlayerID,
+               effectiveBattleScreen == nil {
+                comboDialog(prompt: prompt)
             }
             if let winner = engine?.winner, !isAnimating,
                effectiveBattleScreen == nil {
@@ -1924,6 +1983,35 @@ struct BoardView: View {
             }
         }
         .clipped()
+    }
+
+    @ViewBuilder
+    private func comboDialog(prompt: JoinPrompt) -> some View {
+        ZStack {
+            DiceResourceImage(entry: "IMG/dialog.bmp")
+                .scaledToFill()
+                .frame(width: 340, height: 150)
+            VStack(spacing: 8) {
+                Text("콤비로 진행합니까?")
+                    .font(.system(size: 19, weight: .heavy))
+                    .foregroundStyle(Color(red: 0.2, green: 0.15,
+                                           blue: 0.45))
+                Text(prompt.candidateNames.joined(separator: ", ")
+                     + "와(과) 합류")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.gray)
+                    .lineLimit(1)
+                HStack(spacing: 14) {
+                    Button("예") { apply(.chooseJoin(true)) }
+                        .buttonStyle(.borderedProminent)
+                    Button("아니오") { apply(.chooseJoin(false)) }
+                        .buttonStyle(.bordered)
+                }
+            }
+            .padding(.top, 18)
+        }
+        .frame(width: 340, height: 150)
+        .shadow(color: .black.opacity(0.5), radius: 10)
     }
 
     @ViewBuilder
@@ -2000,19 +2088,7 @@ struct BoardView: View {
                         }
                     }
                 }
-                if !isAnimating, canDecide,
-                   case .awaitingJoin(let player, let prompt) = engine.phase,
-                   player == localPlayerID {
-                    Text("\(prompt.candidateNames.joined(separator: ", "))와(과) 합류할까?")
-                        .font(.subheadline.bold())
-                        .foregroundStyle(.white)
-                    HStack(spacing: 10) {
-                        Button("합류") { apply(.chooseJoin(true)) }
-                            .buttonStyle(.borderedProminent)
-                        Button("합류 안 함") { apply(.chooseJoin(false)) }
-                            .buttonStyle(.bordered)
-                    }
-                }
+                // 합류 확인은 보드 가운데 콤비 창에서 한다.
                 if !isAnimating,
                    case .awaitingBattle(let player, let context) = engine.phase {
                     battlePanel(engine: engine, player: player, context: context)
@@ -2655,44 +2731,46 @@ struct BoardView: View {
     private func diceOverlayView(_ overlay: DiceOverlayState) -> some View {
         // 이동 주사위만 여기서 그린다. 전투 주사위는 BATTLE
         // 화면(battleScreenView)이 양쪽 순서대로 재생한다.
+        // 원본 참고 영상: ROLL을 누르면 큰 주사위가 보드 위를
+        // 날아다니며 튀고 굴러가다 최종 눈으로 멈춘다.
+        // 삼각 주사위(4면체, 이동 주사위 2개 체스맨)는
+        // 삼각형으로, 사각 주사위(6면체)는 사각형으로 그린다.
         if overlay.finalSecondary.isEmpty {
-            // 이동 주사위는 사진처럼 오른쪽 아래 ROLL 위에 뜬다.
-            VStack {
-                Spacer()
-                HStack {
-                    Spacer()
-                    VStack(spacing: 4) {
-                        TimelineView(.animation(
-                            minimumInterval: 1.0 / 60.0)) { timeline in
-                            HStack(spacing: 8) {
-                                ForEach(Array(overlay.displayed.enumerated()),
-                                        id: \.offset) { index, value in
-                                    let progress = overlay.settled ? 1
-                                        : min(1, timeline.date
-                                            .timeIntervalSince(
-                                                overlay.startedAt) / 0.55)
-                                    let t = Self.diceRollTransform(
-                                        progress: progress, index: index)
-                                    DieView(value: value, size: 54,
-                                            rollRotation: t.rotation,
-                                            rollOffsetX: t.offsetX,
-                                            rollOffsetY: t.offsetY,
-                                            rollScale: t.scale,
-                                            rollScaleY: t.scaleY)
-                                }
-                            }
-                        }
-                        Text(overlay.label)
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(.white)
-                            .shadow(color: .black, radius: 3)
-                            .lineLimit(1)
+            TimelineView(.animation(
+                minimumInterval: 1.0 / 60.0)) { timeline in
+                let progress = overlay.settled ? 1
+                    : min(1, timeline.date.timeIntervalSince(
+                        overlay.startedAt) / 0.95)
+                ZStack {
+                    ForEach(Array(overlay.displayed.enumerated()),
+                            id: \.offset) { index, value in
+                        let t = Self.diceRollTransform(
+                            progress: progress, index: index)
+                        // 보드 위를 가로질러 튀는 궤적. 오른쪽
+                        // ROLL 자리에서 시작해 왼쪽 위로 날아가
+                        // 튀며 멈춘다.
+                        let travel = 1 - pow(1 - progress, 2)
+                        let baseX = 620 - 300 * travel
+                            + Double(index) * 104
+                        let baseY = 330 - 130 * travel
+                        DieView(value: value, size: 92,
+                                triangular: overlay.sides == 4,
+                                rollRotation: t.rotation,
+                                rollOffsetX: t.offsetX,
+                                rollOffsetY: t.offsetY,
+                                rollScale: t.scale,
+                                rollScaleY: t.scaleY)
+                            .shadow(color: .black.opacity(0.4),
+                                    radius: 6, y: 8)
+                            .position(x: baseX, y: baseY)
                     }
-                    .scaleEffect(overlay.settled ? 1 : 1.06)
+                    Text(overlay.label)
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(.white)
+                        .shadow(color: .black, radius: 3)
+                        .position(x: 400, y: 392)
                 }
             }
-            .padding(.trailing, 118)
-            .padding(.bottom, 96)
         }
     }
 
@@ -2755,7 +2833,8 @@ struct BoardView: View {
 
     @ViewBuilder
     private func diceGrid(_ values: [Int],
-                          rollingProgress: Double? = nil) -> some View {
+                          rollingProgress: Double? = nil,
+                          rollingIndex: Int? = nil) -> some View {
         // 주사위 눈 스프라이트는 원본에서 찾지 못해 그려서 쓴다.
         let size: CGFloat = values.count <= 4 ? 48
             : values.count <= 6 ? 42 : 34
@@ -2764,9 +2843,10 @@ struct BoardView: View {
             count: max(1, min(3, values.count)))
         LazyVGrid(columns: columns, spacing: 6) {
             ForEach(Array(values.enumerated()), id: \.offset) { index, value in
-                if let rollingProgress {
+                if let rollingProgress, rollingIndex == index {
+                    // 지금 차례인 주사위만 떨어져 튀며 굴러간다.
                     let t = Self.diceRollTransform(
-                        progress: rollingProgress, index: index)
+                        progress: rollingProgress, index: 0)
                     DieView(value: value, size: size,
                             rollRotation: t.rotation,
                             rollOffsetX: t.offsetX,
@@ -2774,7 +2854,12 @@ struct BoardView: View {
                             rollScale: t.scale,
                             rollScaleY: t.scaleY)
                 } else {
+                    // 먼저 굴러간 주사위는 최종 눈으로 멈춰 있고,
+                    // 아직 차례가 아닌 주사위는 옅게 대기한다.
                     DieView(value: value, size: size)
+                        .opacity(rollingIndex.map {
+                            index > $0 ? 0.25 : 1
+                        } ?? 1)
                 }
             }
         }
@@ -2789,9 +2874,10 @@ struct BoardView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .gesture(dragGesture)
         .simultaneousGesture(magnificationGesture)
-        .onTapGesture {
-            if isAnimating { skipRequested = true }
-        }
+        // 보드 탭 건너뛰기는 두지 않는다. ROLL 버튼 탭이 캔버스
+        // 탭으로 함께 인식되면 이동/빛/주사위 연출이 시작하자마자
+        // 건너뛰어져 체스맨이 이동하지 않는 것처럼 보인다.
+        // 건너뛰기는 하단 패널 버튼으로만 한다.
     }
 
     // 하단 패널의 전투 표시는 정보 전용이다. 카드 선택과 ROLL은
@@ -3208,6 +3294,7 @@ struct BoardView: View {
                 resetScale: false, animated: true)
         }
         diceOverlay = DiceOverlayState(
+            sides: presentation.sides,
             displayed: presentation.rolls,
             displayedSecondary: [],
             final: presentation.rolls,
@@ -3253,6 +3340,8 @@ struct BoardView: View {
         battle.defenseCountUp = 0
         battle.deathSide = nil
         battle.deathStartedAt = nil
+        battle.bonusStartedAt = nil
+        battle.resultWinSide = nil
         battle.resultText = nil
         battle.bannerText = nil
         battle.glowSide = nil
@@ -3267,8 +3356,8 @@ struct BoardView: View {
             // 적/몬스터 차례도 같은 순서다.
             battleScreen?.glowSide = side
             battleScreen?.glowStartedAt = Date()
-            battleScreen?.glowDuration = 0.45 * playbackSpeed
-            await wait(0.45)
+            battleScreen?.glowDuration = 0.65 * playbackSpeed
+            await wait(0.65)
             if skipRequested { return }
             battleScreen?.glowSide = nil
             battleScreen?.glowStartedAt = nil
@@ -3279,35 +3368,45 @@ struct BoardView: View {
             playBattleAttackSound(side: side)
             await wait(0.75)
             if skipRequested { return }
-            // 주사위 굴러가기(회전/튐 + 눈 바뀜)
+            // 주사위 굴러가기: 한 번에 다 굴러가지 않고 개별로
+            // 하나씩 떨어져 튀며 굴러간다(사용자 설명). 먼저
+            // 굴러간 주사위는 최종 눈으로 멈춰 있고, 아직 차례가
+            // 아닌 주사위는 옅게 대기한다.
             battleScreen?.attackingSide = nil
             battleScreen?.rollingSide = side
-            battleScreen?.rollingStartedAt = Date()
-            store.audio.play(.dice)
             let finalRolls = side == 0
                 ? presentation.rolls : presentation.secondaryRolls
-            for _ in 0..<8 {
+            for dieIndex in finalRolls.indices {
                 if skipRequested { return }
-                let rolling = finalRolls.map { _ in
-                    Int.random(in: 1...6)
+                battleScreen?.rollingDieIndex = dieIndex
+                battleScreen?.rollingStartedAt = Date()
+                store.audio.play(.dice)
+                for _ in 0..<8 {
+                    if skipRequested { return }
+                    let face = Int.random(in: 1...6)
+                    if side == 0 {
+                        battleScreen?.attackDice[dieIndex] = face
+                    } else {
+                        battleScreen?.defenseDice[dieIndex] = face
+                    }
+                    await wait(0.07)
                 }
                 if side == 0 {
-                    battleScreen?.attackDice = rolling
+                    battleScreen?.attackDice[dieIndex]
+                        = finalRolls[dieIndex]
                 } else {
-                    battleScreen?.defenseDice = rolling
+                    battleScreen?.defenseDice[dieIndex]
+                        = finalRolls[dieIndex]
                 }
-                await wait(0.07)
+                await wait(0.22)
             }
-            if side == 0 {
-                battleScreen?.attackDice = finalRolls
-            } else {
-                battleScreen?.defenseDice = finalRolls
-            }
-            await wait(0.3)
             battleScreen?.rollingSide = nil
             battleScreen?.rollingStartedAt = nil
-            // 00 자리에 합계가 카운트업으로 올라간다. 값은 주사위
-            // 눈 합에 지력 지원 등 보정을 더한 실제 합계다.
+            battleScreen?.rollingDieIndex = nil
+            // 00 자리에 주사위 눈 합이 카운트업으로 올라간다.
+            // 지력 지원 등 보정은 양쪽 주사위가 끝난 뒤
+            // 결과 확정 때 +숫자가 올라오며 더해진다(영상:
+            // 15 -> +3 -> 18). 최종 합계는 따로 보관한다.
             let total = side == 0
                 ? (presentation.primaryTotal
                    ?? finalRolls.reduce(0, +))
@@ -3318,7 +3417,8 @@ struct BoardView: View {
             } else {
                 battleScreen?.defenseTotal = total
             }
-            await countUpBattleTotal(side: side, to: total)
+            await countUpBattleTotal(
+                side: side, to: finalRolls.reduce(0, +))
             await wait(0.25)
         }
         battleScreen?.rollPressed = false
@@ -3465,6 +3565,8 @@ struct BoardView: View {
                 battle.defenseCountUp = 0
                 battle.resultText = nil
                 battle.deathSide = nil
+                battle.bonusStartedAt = nil
+                battle.resultWinSide = nil
                 battle.bannerText = nil
                 if battle.attackDice.isEmpty {
                     battle.attackDice = Array(
@@ -3636,8 +3738,10 @@ struct BoardView: View {
         else { return }
         battleScreen?.attackTotal = context.attackTotal
         battleScreen?.defenseTotal = context.defenseTotal
-        battleScreen?.attackCountUp = Double(context.attackTotal)
-        battleScreen?.defenseCountUp = Double(context.defenseTotal)
+        battleScreen?.attackCountUp = Double(
+            context.attackRolls.reduce(0, +))
+        battleScreen?.defenseCountUp = Double(
+            context.defenseRolls.reduce(0, +))
         battleScreen?.attackDice = context.attackRolls
         battleScreen?.defenseDice = context.defenseRolls
     }
@@ -3701,9 +3805,35 @@ struct BoardView: View {
         if let totals = pendingBattleTotals {
             battle.attackTotal = totals.0
             battle.defenseTotal = totals.1
-            battle.attackCountUp = Double(totals.0)
-            battle.defenseCountUp = Double(totals.1)
+            // 표시 합계는 주사위 눈 합에서 시작해 보정 단계에서
+            // 최종 합계로 올라간다.
+            battle.attackCountUp = Double(
+                battle.attackDice.reduce(0, +))
+            battle.defenseCountUp = Double(
+                battle.defenseDice.reduce(0, +))
         }
+        battleScreen = battle
+        // 보정 숫자 단계(원본 참고 영상): 양쪽 주사위 합이
+        // 나온 뒤 +3 같은 보정이 합계 아래에서 올라와
+        // 합계에 닿으면 최종 합계로 바뀐다. 보정이 없는
+        // 쪽은 표시하지 않는다.
+        let attackBonus = (battle.attackTotal ?? 0)
+            - battle.attackDice.reduce(0, +)
+        let defenseBonus = (battle.defenseTotal ?? 0)
+            - battle.defenseDice.reduce(0, +)
+        if attackBonus != 0 || defenseBonus != 0 {
+            battleScreen?.bonusStartedAt = Date()
+            await wait(0.65)
+            if let attackTotal = battleScreen?.attackTotal {
+                await countUpBattleTotal(side: 0, to: attackTotal)
+            }
+            if let defenseTotal = battleScreen?.defenseTotal {
+                await countUpBattleTotal(side: 1, to: defenseTotal)
+            }
+            battleScreen?.bonusStartedAt = nil
+            await wait(0.25)
+        }
+        battle = battleScreen ?? battle
         let attack = battle.attackTotal ?? 0
         let defense = battle.defenseTotal ?? 0
         let special = pendingBattleResult
@@ -3721,6 +3851,9 @@ struct BoardView: View {
         } else if attack != defense {
             let loserSide = attack > defense ? 1 : 0
             let diff = abs(attack - defense)
+            // WIN/LOSE 글자와 진 쪽 흰 빛 섬광/무릎 꿇은
+            // 자세가 동시에 나온다(원본 참고 영상).
+            battle.resultWinSide = 1 - loserSide
             battle.deathSide = loserSide
             battle.deathStartedAt = Date()
             battle.resultText = special
@@ -3729,7 +3862,7 @@ struct BoardView: View {
                     : "차이 \(diff)만큼 후퇴")
             battleScreen = battle
             store.audio.play(.lose)
-            await wait(0.95)
+            await wait(1.15)
         } else {
             battle.resultText = special ?? "동점! 다시 굴리기"
             battleScreen = battle
@@ -3751,6 +3884,9 @@ struct BoardView: View {
             battleScreen?.attackingSide = nil
             battleScreen?.rollingSide = nil
             battleScreen?.rollingStartedAt = nil
+            battleScreen?.rollingDieIndex = nil
+            battleScreen?.glowSide = nil
+            battleScreen?.glowStartedAt = nil
             battleScreen?.rollPressed = false
             syncBattleTotalsFromPhase()
         } else if battleScreen != nil {
@@ -3832,11 +3968,10 @@ struct BoardView: View {
             timeline in
             let now = timeline.date
             ZStack {
+                // 배경 탭 건너뛰기는 두지 않는다. ROLL 탭이 배경
+                // 탭으로 함께 인식되면 빛/공격/주사위 연출이
+                // 시작하자마자 건너뛰어진다.
                 Color.black.opacity(0.45)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        if isAnimating { skipRequested = true }
-                    }
                 // 대좌 + VS (winBattle.spr #1). 없으면 그려서 대체.
                 ZStack {
                     if store.uiFrame(entry: "IMG/winBattle.spr",
@@ -3878,29 +4013,76 @@ struct BoardView: View {
                     .position(x: boardSize.width / 2 - 145, y: 78)
                 battleTotal(Int(battle.defenseCountUp.rounded()))
                     .position(x: boardSize.width / 2 + 145, y: 78)
-                Text(battleSideName(battle, side: 0))
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(.white)
-                    .shadow(color: .black, radius: 2)
-                    .position(x: boardSize.width / 2 - 145, y: 110)
-                Text(battleSideName(battle, side: 1))
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(.white)
-                    .shadow(color: .black, radius: 2)
-                    .position(x: boardSize.width / 2 + 145, y: 110)
+                if battle.resultWinSide == nil {
+                    Text(battleSideName(battle, side: 0))
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.white)
+                        .shadow(color: .black, radius: 2)
+                        .position(x: boardSize.width / 2 - 145,
+                                  y: 110)
+                    Text(battleSideName(battle, side: 1))
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.white)
+                        .shadow(color: .black, radius: 2)
+                        .position(x: boardSize.width / 2 + 145,
+                                  y: 110)
+                }
+                // 보정 숫자(+3)가 합계 아래에서 올라온다.
+                battleBonusView(battle, side: 0, now: now)
+                    .position(x: boardSize.width / 2 - 145, y: 112)
+                battleBonusView(battle, side: 1, now: now)
+                    .position(x: boardSize.width / 2 + 145, y: 112)
+                // WIN/LOSE 글자. 자원은 원본에서 찾지 못해
+                // 영상 색(승자 보라/분홍, 패자 돌 질감 주황)
+                // 으로 그려서 대체한다.
+                if let winSide = battle.resultWinSide {
+                    battleResultLabel(win: true)
+                        .position(
+                            x: boardSize.width / 2
+                                + (winSide == 0 ? -145 : 145),
+                            y: 124)
+                    battleResultLabel(win: false)
+                        .position(
+                            x: boardSize.width / 2
+                                + (winSide == 0 ? 145 : -145),
+                            y: 124)
+                }
                 // 대좌 위 체스맨 (합류 멤버는 뒤에 작게)
                 battleChessmen(battle, side: 0, now: now)
                     .position(x: boardSize.width / 2 - 145, y: 187)
                 battleChessmen(battle, side: 1, now: now)
                     .position(x: boardSize.width / 2 + 145, y: 187)
+                // 진 쪽 흰 빛 섬광(효과 OBS 1112 변이 1).
+                if let deathSide = battle.deathSide {
+                    battleDeathFlashView(battle, side: deathSide,
+                                         now: now)
+                        .position(
+                            x: boardSize.width / 2
+                                + (deathSide == 0 ? -145 : 145),
+                            y: 182)
+                }
+                // 공격 직전 빛은 대좌/체스맨 위 최상위에 그린다.
+                // 체스맨 컨테이너 안에 두면 대좌/VS에 가려 안
+                // 보였다(빌드 #28 피드백).
+                if let glowSide = battle.glowSide {
+                    battleGlowView(battle, side: glowSide, now: now)
+                        .position(
+                            x: boardSize.width / 2
+                                + (glowSide == 0 ? -88 : 88),
+                            y: 178)
+                }
                 // 양쪽 주사위
                 diceGrid(battle.attackDice,
                          rollingProgress: battleRollingProgress(
-                            battle, side: 0, now: now))
+                            battle, side: 0, now: now),
+                         rollingIndex: battle.rollingSide == 0
+                            ? battle.rollingDieIndex : nil)
                     .position(x: boardSize.width / 2 - 145, y: 332)
                 diceGrid(battle.defenseDice,
                          rollingProgress: battleRollingProgress(
-                            battle, side: 1, now: now))
+                            battle, side: 1, now: now),
+                         rollingIndex: battle.rollingSide == 1
+                            ? battle.rollingDieIndex : nil)
                     .position(x: boardSize.width / 2 + 145, y: 332)
                 // 왼쪽 카드 손패
                 battleCardHand(battle, engine: engine)
@@ -3920,6 +4102,90 @@ struct BoardView: View {
         }
     }
 
+    @ViewBuilder
+    private func battleBonusView(_ battle: BattleScreenState,
+                                 side: Int, now: Date) -> some View {
+        let total = side == 0 ? battle.attackTotal
+            : battle.defenseTotal
+        let diceSum = (side == 0 ? battle.attackDice
+                       : battle.defenseDice).reduce(0, +)
+        let bonus = (total ?? diceSum) - diceSum
+        if bonus != 0, let started = battle.bonusStartedAt {
+            let progress = min(1, max(0,
+                now.timeIntervalSince(started)
+                / max(0.1, 0.65 * playbackSpeed)))
+            Text(bonus > 0 ? "+\(bonus)" : "\(bonus)")
+                .font(.system(size: 30, weight: .heavy,
+                              design: .rounded))
+                .foregroundStyle(.red)
+                .shadow(color: .white, radius: 2)
+                .shadow(color: .black, radius: 2)
+                .offset(y: 26 * (1 - progress))
+                .opacity(0.3 + 0.7 * progress)
+        }
+    }
+
+    private func battleResultLabel(win: Bool) -> some View {
+        Text(win ? "WIN" : "LOSE")
+            .font(.system(size: 40, weight: .heavy,
+                          design: .rounded).italic())
+            .foregroundStyle(LinearGradient(
+                colors: win
+                    ? [Color(red: 0.85, green: 0.6, blue: 1),
+                       Color(red: 0.45, green: 0.2, blue: 0.8)]
+                    : [Color(red: 1, green: 0.75, blue: 0.6),
+                       Color(red: 0.75, green: 0.4, blue: 0.3)],
+                startPoint: .top, endPoint: .bottom))
+            .shadow(color: .black, radius: 3)
+    }
+
+    @ViewBuilder
+    private func battleDeathFlashView(
+        _ battle: BattleScreenState, side: Int, now: Date
+    ) -> some View {
+        let progress = battleDeathProgress(battle, side: side,
+                                           now: now)
+        if progress < 0.45 {
+            // 원본 슬롯 6~8(무릎 꿇은 자세)에 붙은 효과
+            // OBS 1112 변이 1의 흰 공 섬광. 없으면 원으로 대체.
+            let effectAnimations = store.effectAnimations(
+                effectID: 1112)
+            let frame: SpriteFrame? = {
+                if effectAnimations.indices.contains(1),
+                   effectAnimations[1].isUsable {
+                    let tick = Int(progress / 0.45
+                        * Double(max(1,
+                            effectAnimations[1].totalTicks - 1)))
+                    if let index = effectAnimations[1].frameIndex(
+                        atTick: tick, loop: false) {
+                        return store.objectFrame(
+                            objectID: 1112, frameIndex: index)
+                    }
+                }
+                return store.objectFrame(objectID: 1112,
+                                         frameIndex: 1)
+            }()
+            ZStack {
+                Circle()
+                    .fill(RadialGradient(
+                        colors: [.white, .white.opacity(0.6),
+                                 .clear],
+                        center: .center, startRadius: 4,
+                        endRadius: 70))
+                    .frame(width: 150, height: 150)
+                if let frame {
+                    Image(uiImage: frame.image)
+                        .resizable()
+                        .interpolation(.none)
+                        .scaledToFit()
+                        .frame(width: 150, height: 150)
+                }
+            }
+            .opacity(1 - progress / 0.45 * 0.7)
+            .allowsHitTesting(false)
+        }
+    }
+
     private var battlePedestalFallback: some View {
         VStack(spacing: 0) {
             Rectangle().fill(Color(red: 0.25, green: 0.75,
@@ -3936,8 +4202,10 @@ struct BoardView: View {
         guard battle.rollingSide == side,
               let started = battle.rollingStartedAt
         else { return nil }
+        // 주사위 한 개가 굴러가는 시간(눈 바뀜 8x0.07 + 착지
+        // 0.22). 개별로 하나씩 굴러간다.
         return min(1, now.timeIntervalSince(started)
-                   / max(0.1, 0.86 * playbackSpeed))
+                   / max(0.1, 0.78 * playbackSpeed))
     }
 
     @ViewBuilder
@@ -3980,12 +4248,7 @@ struct BoardView: View {
                 .offset(y: battleDeathSink(battle, side: side,
                                            now: now))
             }
-            // 공격 직전 빛: 캐릭터 앞(상대 쪽)에 효과 OBS를
-            // 띄운다. 키퍼(말판 몬스터)도 같은 순서라 빛만
-            // 그려서 대체한다.
-            if battle.glowSide == side {
-                battleGlowView(battle, side: side, now: now)
-            }
+            // 공격 직전 빛은 battleScreenView 최상위에서 그린다.
         }
         .frame(width: 220, height: 170)
     }
@@ -4006,9 +4269,8 @@ struct BoardView: View {
                                 side: Int, now: Date) -> some View {
         if let progress = battleGlowProgress(battle, side: side,
                                              now: now) {
-            // 상대 쪽(왼쪽 진영은 오른쪽, 오른쪽 진영은 왼쪽)
-            // 앞자리에 빛을 둔다.
-            let frontX: CGFloat = side == 0 ? 165 : 55
+            // 위치는 호출 쪽(battleScreenView 최상위)에서
+            // 캐릭터 앞(상대 쪽)에 둔다.
             let participant = battleParticipant(battle, side: side)
             let effect = participant.flatMap {
                 battleGlowEffect(member: $0, progress: progress)
@@ -4022,21 +4284,21 @@ struct BoardView: View {
                                  .yellow.opacity(0.55),
                                  .clear],
                         center: .center, startRadius: 2,
-                        endRadius: 62))
-                    .frame(width: 124, height: 124)
+                        endRadius: 85))
+                    .frame(width: 170, height: 170)
                     .scaleEffect(0.55 + 0.65 * progress)
-                    .opacity(sin(progress * .pi))
+                    .opacity(0.25 + 0.75 * sin(progress * .pi))
                 if let effect {
                     Image(uiImage: effect.image)
                         .resizable()
                         .interpolation(.none)
                         .scaledToFit()
-                        .frame(width: 150, height: 150)
+                        .frame(width: 190, height: 190)
                         .scaleEffect(x: side == 0 ? -1 : 1, y: 1)
                         .opacity(0.35 + 0.65 * sin(progress * .pi))
                 }
             }
-            .position(x: frontX, y: 92)
+            .frame(width: 190, height: 190)
             .allowsHitTesting(false)
         }
     }
@@ -4083,26 +4345,21 @@ struct BoardView: View {
                           / max(0.1, 0.9 * playbackSpeed)))
     }
 
+    // 죽는 연출(원본 참고 영상): 뒤로 넘어지거나 사라지지
+    // 않는다. 흰 빛 섬광 뒤 무릎 꿇은 자세(슬롯 7)로
+    // 멈춰 서 있고, WIN/LOSE와 함께 보여준 뒤 보드로
+    // 돌아간다. 회전/가라앉음/페이드는 쓰지 않는다.
     private func battleDeathRotation(
         _ battle: BattleScreenState, side: Int, now: Date
-    ) -> Double {
-        // 죽는 연출: 옆으로 쓰러진다. 전용 사망 슬롯을 확정하지
-        // 못해 회전/가라앉음/페이드로 그려서 대체한다.
-        let p = battleDeathProgress(battle, side: side, now: now)
-        return (side == 0 ? -1 : 1) * 78 * p * p
-    }
+    ) -> Double { 0 }
 
     private func battleDeathOpacity(
         _ battle: BattleScreenState, side: Int, now: Date
-    ) -> Double {
-        1 - 0.45 * battleDeathProgress(battle, side: side, now: now)
-    }
+    ) -> Double { 1 }
 
     private func battleDeathSink(
         _ battle: BattleScreenState, side: Int, now: Date
-    ) -> CGFloat {
-        CGFloat(16 * battleDeathProgress(battle, side: side, now: now))
-    }
+    ) -> CGFloat { 0 }
 
     @ViewBuilder
     private func battleChessmanSprite(
@@ -4163,6 +4420,23 @@ struct BoardView: View {
             guard count > 0 else { return 0 }
             let tick = Int(now.timeIntervalSinceReferenceDate * 30)
             return (tick / 3) % count
+        }
+        // 진 쪽은 무릎 꿇은 자세 슬롯 7(옆, 없으면 6/8).
+        // 슬롯 6~8은 높이가 낮아진 자세에 효과 1112가
+        // 붙어 있어 패배 자세로 본다(SPRITE_DATA.md).
+        if isParticipant, battle.deathSide == side {
+            for slot in [7, 6, 8]
+            where animations.indices.contains(slot)
+                && animations[slot].isUsable {
+                let tick = Int(battleDeathProgress(
+                    battle, side: side, now: now)
+                    * Double(max(1,
+                        animations[slot].totalTicks - 1)))
+                if let frame = animations[slot].frameIndex(
+                    atTick: tick, loop: false) {
+                    return frame
+                }
+            }
         }
         // 공격 중이면 공격 슬롯 12를 연출 시간에 비례 재생,
         // 평소에는 옆 대기 슬롯 1이다. 둘 다 원본은 왼쪽을

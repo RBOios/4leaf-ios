@@ -190,6 +190,18 @@ def test_swift_source():
     # 상대 말 위치 비교는 전부 좌표 판정을 쓴다.
     assert "$0.position == players[player].position" not in engine
     assert "unit.position == position" not in engine
+    # 시작 칸은 전원이 겹쳐 출발하므로 상대 말 조우를 판정하지
+    # 않는다. 걸리면 체스맨이 출발하지 못한다(빌드 #28).
+    assert engine.count("sameCell(position, graph.start)") >= 1
+    assert "sameCell(players[player].position, graph.start)" in engine
+    # 보드/전투 배경 탭 건너뛰기는 없다. ROLL 탭이 함께 인식돼
+    # 이동/빛/주사위 연출이 시작하자마자 건너뛰어지는 것을 막는다.
+    assert swift.count("skipRequested = true") == 1
+    # 전투 주사위는 개별로 하나씩 굴러간다.
+    assert "rollingDieIndex" in swift
+    assert "for dieIndex in finalRolls.indices" in swift
+    # 빛 효과는 BATTLE 화면 최상위에서 그린다.
+    assert "if let glowSide = battle.glowSide" in swift
 
 
 def main():

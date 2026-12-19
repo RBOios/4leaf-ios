@@ -1664,6 +1664,11 @@ struct GameEngine {
         if keepers.contains(where: {
             graph.sameCell($0.position, position) && $0.owner != player
         }) { return true }
+        // 시작 칸은 전원이 겹쳐 출발하는 칸이라 상대 말 조우를
+        // 판정하지 않는다. 여기서 전투가 걸리면 이겨도 같은 칸의
+        // 다음 상대와 또 전투해 체스맨이 출발하지 못한다
+        // (빌드 #28 피드백: 체스맨이 이동을 안 해).
+        if graph.sameCell(position, graph.start) { return false }
         let raider = players[player].activeUnit.hasEffect(.raiderAura)
         for other in players.indices where other != player {
             for unit in players[other].units
@@ -1701,6 +1706,12 @@ struct GameEngine {
             startBattle(attacker: player, defenderPlayer: nil,
                         defenderUnitID: nil, keeper: keeper,
                         continuation: rest, resumeMovement: remaining)
+            return
+        }
+        // 시작 칸으로 돌아온 경우도 상대 말 전투는 걸지 않는다
+        // (전원 겹쳐 출발하는 칸, hasCellEncounter와 같은 기준).
+        if graph.sameCell(players[player].position, graph.start) {
+            execute(rest)
             return
         }
         let raider = players[player].activeUnit.hasEffect(.raiderAura)

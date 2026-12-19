@@ -411,6 +411,27 @@ def test_battle_facing():
             assert "bgmMP3Entries.contains(entry)" in sound
             # 전투 종료/곡 교체 뒤에는 되감지 않는다.
             assert "ObjectIdentifier(player) == playerID" in sound
+        # 보정 숫자 -> 최종 합계 -> WIN/LOSE -> 무릎 꿇은 자세.
+        # 합계는 주사위 눈 합까지만 카운트업하고, 보정은
+        # 결과 확정 때 +숫자가 올라오며 더해진다(영상 15+3=18).
+        assert "to: finalRolls.reduce(0, +)" in swift
+        assert "bonusStartedAt = Date()" in swift
+        assert "resultWinSide = 1 - loserSide" in swift
+        assert 'Text(win ? "WIN" : "LOSE")' in swift
+        # 죽는 연출은 회전/페이드가 아니라 슬롯 7 자세와
+        # 효과 OBS 1112 흰 섬광이다.
+        assert "for slot in [7, 6, 8]" in swift
+        assert "effectID: 1112" in swift
+        assert "78 * p * p" not in swift
+        # 이동 주사위: 삼각(4면체)/사각(6면체) 모양 구분과
+        # 큰 주사위가 보드 위를 튀는 궤적.
+        assert "triangular: overlay.sides == 4" in swift
+        assert "struct TriangleShape" in swift
+        assert "size: 92" in swift
+        # Your Turn START와 콤비 확인 창.
+        assert '"Your Turn!!"' in swift and '"START!"' in swift
+        assert "콤비로 진행합니까?" in swift
+        assert '"IMG/dialog.bmp"' in swift
 
 
 if __name__ == "__main__":
