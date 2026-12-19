@@ -548,6 +548,9 @@ struct GameEngine {
         players[player].history.append(ref)
         players[player].abilityGauge = min(
             100, players[player].abilityGauge + Self.gaugePerStep)
+        // 착지 칸만이 아니라 이동 중 지나가는 모든 칸에서 합류한다.
+        // 합류해도 이동은 멈추지 않고, 남은 칸은 합류한 파티가 이어간다.
+        mergeOwnUnits(player: player)
     }
 
     private mutating func land(player: Int) {
@@ -577,6 +580,7 @@ struct GameEngine {
                 log("\(name(player)) 워프")
                 players[player].position = target
                 players[player].history.append(target)
+                mergeOwnUnits(player: player)
                 if tileAt(target) == .goal {
                     finish(winner: player)
                     return
@@ -650,7 +654,8 @@ struct GameEngine {
             break
         }
 
-        // 같은 칸에 있는 아군 말과 합류한다 (최대 3명).
+        // 합류는 이동 중 칸마다 이미 판정했다. 워프 도착 등 남은
+        // 경우를 위해 착지 시점에도 한 번 더 확인한다 (최대 3명).
         mergeOwnUnits(player: player)
 
         // 같은 칸에 있는 상대 말과 전투한다. 아레나는 키퍼 전투가 붙을 자리다.
@@ -731,13 +736,18 @@ struct GameEngine {
     }
 
     private mutating func retreat(player: Int, steps: Int) {
+        // 후진도 한 칸씩 거슬러 가며, 지나가는 칸마다 합류를 판정한다.
         var remaining = steps
         while remaining > 0, players[player].history.count > 1 {
             players[player].history.removeLast()
             remaining -= 1
+            players[player].position = players[player].history.last ?? graph.start
+            mergeOwnUnits(player: player)
         }
-        players[player].position = players[player].history.last ?? graph.start
-        mergeOwnUnits(player: player)
+        if players[player].history.count <= 1 {
+            players[player].position = players[player].history.last ?? graph.start
+            mergeOwnUnits(player: player)
+        }
     }
 
     private mutating func returnToStart(player: Int) {
