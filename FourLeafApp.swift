@@ -349,6 +349,39 @@ struct SpriteFrame {
     let image: UIImage
 }
 
+// OBS 꼬리 애니메이션 테이블의 한 슬롯. 프레임 레코드(type 0)만
+// 추려 시작 틱/길이/프레임 번호로 들고 있는다. 이벤트 레코드
+// (효과 스폰, 소리 등)는 아직 재생하지 않는다.
+// 구조 근거는 SPRITE_DATA.md 참고.
+struct SpriteAnimation {
+    struct FrameStep {
+        let start: Int
+        let duration: Int
+        let frame: Int
+    }
+    let totalTicks: Int
+    let steps: [FrameStep]
+
+    var isUsable: Bool { totalTicks > 0 && !steps.isEmpty }
+
+    // 틱 위치에서 보여줄 프레임 번호. loop면 totalTicks로 감고,
+    // 아니면 마지막 프레임에서 멈춘다.
+    func frameIndex(atTick tick: Int, loop: Bool) -> Int? {
+        guard isUsable else { return nil }
+        var t = tick
+        if loop {
+            t = ((tick % totalTicks) + totalTicks) % totalTicks
+        } else {
+            t = min(max(tick, 0), totalTicks - 1)
+        }
+        for step in steps where t >= step.start
+            && t < step.start + step.duration {
+            return step.frame
+        }
+        return steps.last?.frame
+    }
+}
+
 enum SpriteDecoder {
     private static let signature: [UInt8] = Array("FAST.PAL.COLORKEY".utf8)
 
@@ -365,6 +398,109 @@ enum SpriteDecoder {
             return decodeSprite(in: data, at: sig, frameIndex: index)
         }
         return decodeSprite(in: data, at: 4, frameIndex: index)
+    }
+
+    // 첫 스프라이트의 프레임 수. 실패하면 0이다.
+    static func frameCount(in data: Data) -> Int {
+        guard let layout = spriteLayout(in: data) else { return 0 }
+        return layout.frameCount
+    }
+
+    // OBS 꼬리 애니메이션 테이블을 슬롯 순서대로 파싱한다.
+    // 구조: u32 슬롯 수, 슬롯마다 i32 총 틱(-1이면 빈 슬롯),
+    // u32 레코드 수, 레코드 18바이트(i16 9개:
+    // 시작틱, 길이, 종류, 매개변수, 프레임/변이, dx, dy, ?, ?).
+    // 종류 0만 스프라이트 프레임이고, 나머지는 효과/소리 등
+    // 이벤트라 여기서는 버린다. 1221/1256처럼 스프라이트 뒤에
+    // 896바이트(헤더 128+팔레트 768) 블록이 끼는 파일은 그
+    // 뒤에서 다시 시도한다. 검증에 실패하면 빈 배열이다.
+    static func animations(in data: Data) -> [SpriteAnimation] {
+        guard let layout = spriteLayout(in: data) else { return [] }
+        if let parsed = parseAnimationTable(
+            in: data, at: layout.endOffset,
+            frameCount: layout.frameCount) {
+            return parsed
+        }
+        if let parsed = parseAnimationTable(
+            in: data, at: layout.endOffset + 896,
+            frameCount: layout.frameCount) {
+            return parsed
+        }
+        return []
+    }
+
+    private static func spriteLayout(
+        in data: Data
+    ) -> (frameCount: Int, endOffset: Int)? {
+        let base = findSignature(in: data) ?? 4
+        let headerSize = 128
+        let paletteSize = 768
+        guard base + headerSize <= data.count else { return nil }
+        for i in 0..<headerSize where i >= 18 && i != 66 && i != 67 {
+            if data[base + i] != 0 { return nil }
+        }
+        let frameCount = data.u16(at: base + 66)
+        guard frameCount > 0, frameCount <= 5000 else { return nil }
+        var pos = base + headerSize
+        for _ in 0..<frameCount {
+            guard pos + 12 <= data.count else { return nil }
+            let size = data.u32(at: pos)
+            guard size >= 0, pos + 12 + size <= data.count
+            else { return nil }
+            pos += 12 + size
+        }
+        guard pos + paletteSize <= data.count else { return nil }
+        return (frameCount, pos + paletteSize)
+    }
+
+    private static func parseAnimationTable(
+        in data: Data, at start: Int, frameCount: Int
+    ) -> [SpriteAnimation]? {
+        guard start >= 0, start + 4 <= data.count else { return nil }
+        let slotCount = data.u32(at: start)
+        guard slotCount > 0, slotCount <= 64 else { return nil }
+        var pos = start + 4
+        var result: [SpriteAnimation] = []
+        for _ in 0..<slotCount {
+            guard pos + 8 <= data.count else { return nil }
+            let totalTicks = data.i32(at: pos)
+            let recordCount = data.u32(at: pos + 4)
+            pos += 8
+            guard recordCount >= 0, recordCount <= 1000,
+                  pos + recordCount * 18 <= data.count
+            else { return nil }
+            if totalTicks == -1 {
+                guard recordCount == 0 else { return nil }
+                result.append(SpriteAnimation(totalTicks: -1, steps: []))
+                continue
+            }
+            guard totalTicks > 0, totalTicks <= 100000
+            else { return nil }
+            var steps: [SpriteAnimation.FrameStep] = []
+            for i in 0..<recordCount {
+                let r = pos + i * 18
+                let startTick = data.i16(at: r)
+                let duration = data.i16(at: r + 2)
+                let kind = data.i16(at: r + 4)
+                let frame = data.i16(at: r + 8)
+                guard kind >= 0, kind <= 9, startTick >= 0
+                else { return nil }
+                if kind == 0 {
+                    guard duration > 0, frame >= 0,
+                          frame < frameCount
+                    else { return nil }
+                    steps.append(.init(start: startTick,
+                                       duration: duration,
+                                       frame: frame))
+                }
+            }
+            pos += recordCount * 18
+            result.append(SpriteAnimation(totalTicks: totalTicks,
+                                          steps: steps))
+        }
+        // 프레임 레코드가 하나도 없으면 테이블이 아니다.
+        guard result.contains(where: { $0.isUsable }) else { return nil }
+        return result
     }
 
     private static func findSignature(in data: Data) -> Int? {
@@ -485,6 +621,8 @@ final class ArchiveStore: ObservableObject {
 
     private var imageCache: [String: SpriteFrame] = [:]
     private var uiImageCache: [String: UIImage] = [:]
+    private var animationCache: [Int: [SpriteAnimation]] = [:]
+    private var frameCountCache: [Int: Int] = [:]
     private let bookmarkKey = "dicePakBookmark"
 
     init() {
@@ -505,6 +643,8 @@ final class ArchiveStore: ObservableObject {
             self.errorMessage = nil
             self.imageCache = [:]
             self.uiImageCache = [:]
+            self.animationCache = [:]
+            self.frameCountCache = [:]
             self.abilityNameCache = nil
             self.chessmenCache = nil
             saveBookmark(url: url)
@@ -567,9 +707,61 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
         return result
     }
 
+    // 정지 썸네일용. 대기 앞모습(슬롯 2) 첫 프레임을 쓰고,
+    // 애니메이션 테이블이 없으면 프레임 0으로 폴백한다.
     func chessmanFrame(_ chessman: Chessman) -> SpriteFrame? {
+        let animations = chessmanAnimations(chessman)
+        if animations.count > 2, animations[2].isUsable,
+           let first = animations[2].steps.first {
+            return chessmanFrame(chessman, frameIndex: first.frame)
+        }
+        return chessmanFrame(chessman, frameIndex: 0)
+    }
+
+    func chessmanFrame(_ chessman: Chessman,
+                       frameIndex: Int) -> SpriteFrame? {
         guard let objectID = Int(chessman.obsID) else { return nil }
-        return objectFrame(objectID: objectID)
+        return objectFrame(objectID: objectID, frameIndex: frameIndex)
+    }
+
+    // 체스맨 OBS 애니메이션 슬롯 목록. 슬롯 의미(추정 포함)는
+    // SPRITE_DATA.md 참고: 0~2 대기 뒤/옆/앞, 3~5 이동 뒤/옆/앞,
+    // 12 공격, 14 어빌리티/승리 포즈.
+    func chessmanAnimations(
+        _ chessman: Chessman
+    ) -> [SpriteAnimation] {
+        guard let objectID = Int(chessman.obsID) else { return [] }
+        if let cached = animationCache[objectID] { return cached }
+        var result: [SpriteAnimation] = []
+        if let data = objectData(objectID: objectID) {
+            result = SpriteDecoder.animations(in: data)
+            frameCountCache[objectID]
+                = SpriteDecoder.frameCount(in: data)
+        }
+        animationCache[objectID] = result
+        return result
+    }
+
+    func chessmanFrameCount(_ chessman: Chessman) -> Int {
+        guard let objectID = Int(chessman.obsID) else { return 0 }
+        if let cached = frameCountCache[objectID] { return cached }
+        _ = chessmanAnimations(chessman)
+        return frameCountCache[objectID] ?? 0
+    }
+
+    private func objectEntry(objectID: Int) -> String? {
+        guard let archive else { return nil }
+        for prefix in ["OBS", "OBS2", "OBS3"] {
+            let entry = "\(prefix)/\(objectID).obs"
+            if archive.contains(entry) { return entry }
+        }
+        return nil
+    }
+
+    private func objectData(objectID: Int) -> Data? {
+        guard let archive, let entry = objectEntry(objectID: objectID)
+        else { return nil }
+        return try? archive.entryData(entry)
     }
 
     // CHR ID -> CardData/chm_N.gif 번호. DBInfo.pak의
@@ -619,12 +811,23 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
     }
 
     func objectFrame(objectID: Int) -> SpriteFrame? {
-        for prefix in ["OBS", "OBS2", "OBS3"] {
-            if let frame = spriteFrame(entry: "\(prefix)/\(objectID).obs") {
-                return frame
-            }
-        }
-        return nil
+        objectFrame(objectID: objectID, frameIndex: 0)
+    }
+
+    // 프레임 번호별 캐시. 화면에 보이는 말의 현재 프레임만
+    // 디코딩되므로, 안 보이는 말은 비용이 들지 않는다.
+    func objectFrame(objectID: Int, frameIndex: Int) -> SpriteFrame? {
+        guard let entry = objectEntry(objectID: objectID)
+        else { return nil }
+        let key = "\(entry)#\(frameIndex)"
+        if let cached = imageCache[key] { return cached }
+        guard let archive,
+              let data = try? archive.entryData(entry),
+              let frame = SpriteDecoder.frame(in: data,
+                                              index: frameIndex)
+        else { return nil }
+        imageCache[key] = frame
+        return frame
     }
 
     // 원작 UI 자원. dice.pak에 없으면 nil이라 화면이 기존 방식으로
@@ -1078,6 +1281,9 @@ struct HighlightState {
     let kind: PresentationKind
     let start: Date
     let duration: Double
+    // 연출 주인공 말. 전투는 공격 측, 어빌리티/승리는 발동 측이다.
+    var player: Int = -1
+    var unitID: Int = -1
 }
 
 struct DiceOverlayState {
@@ -1145,6 +1351,9 @@ struct BoardView: View {
     @State private var scaleStart: CGFloat = 1
     // 연출 재생
     @State private var displayPositions: [PawnKey: NodeRef] = [:]
+    // 말 방향: 0 뒤, 1 옆(왼쪽), 2 앞, 3 옆(오른쪽, 거울상).
+    // 이동할 때 정해지고 대기 애니메이션 방향으로 이어진다.
+    @State private var pawnFacings: [PawnKey: Int] = [:]
     @State private var activeSegment: MoveSegment?
     @State private var highlight: HighlightState?
     @State private var diceOverlay: DiceOverlayState?
@@ -1308,12 +1517,12 @@ struct BoardView: View {
         ZStack {
             DiceTheme.deep.ignoresSafeArea()
             if let mapData {
-                if isAnimating {
-                    TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
-                        boardCanvas(mapData, now: timeline.date)
-                    }
-                } else {
-                    boardCanvas(mapData, now: Date())
+                // 대기 애니메이션을 위해 항상 다시 그린다. 연출
+                // 중에는 30fps, 평소에는 20fps로 낮춘다.
+                TimelineView(.animation(
+                    minimumInterval: isAnimating
+                        ? 1.0 / 30.0 : 1.0 / 20.0)) { timeline in
+                    boardCanvas(mapData, now: timeline.date)
                 }
             } else if let loadError {
                 Text(loadError).foregroundStyle(.white).padding()
@@ -2601,6 +2810,16 @@ struct BoardView: View {
         diceOverlay = nil
     }
 
+    // 화면 이동 벡터 -> 방향. 아래로 가면 앞, 위로 가면 뒤,
+    // 가로 이동이 압도적이면 옆이다. 옆 스프라이트는 왼쪽을
+    // 보므로 오른쪽 이동은 거울상으로 그린다.
+    static func facing(dx: CGFloat, dy: CGFloat) -> Int {
+        if abs(dx) > abs(dy) * 3 {
+            return dx >= 0 ? 3 : 1
+        }
+        return dy < 0 ? 0 : 2
+    }
+
     @MainActor
     private func playMove(_ presentation: PresentationEvent) async {
         guard let graph, let unitID = presentation.unitID,
@@ -2611,6 +2830,9 @@ struct BoardView: View {
         let toNode = graph.node(to)
         let fromCenter = MapData.center(x: fromNode.x, y: fromNode.y)
         let toCenter = MapData.center(x: toNode.x, y: toNode.y)
+        pawnFacings[key] = Self.facing(
+            dx: toCenter.x - fromCenter.x,
+            dy: toCenter.y - fromCenter.y)
         displayPositions[key] = from
         let duration: Double
         let hop: CGFloat
@@ -2669,10 +2891,13 @@ struct BoardView: View {
         } else {
             bannerText = presentation.label
         }
-        highlight = HighlightState(center: center,
-                                   kind: presentation.kind,
-                                   start: Date(),
-                                   duration: duration * playbackSpeed)
+        highlight = HighlightState(
+            center: center,
+            kind: presentation.kind,
+            start: Date(),
+            duration: duration * playbackSpeed,
+            player: presentation.player,
+            unitID: presentation.unitID ?? -1)
         await wait(duration)
         highlight = nil
         bannerText = nil
@@ -2999,6 +3224,69 @@ struct BoardView: View {
         return rect
     }
 
+    // 지금 보여줄 체스맨 프레임과 거울상 여부.
+    // 슬롯: 0~2 대기 뒤/옆/앞, 3~5 이동 뒤/옆/앞, 12 공격,
+    // 14 어빌리티/승리. 틱은 1/30초로 추정한다(프레임 길이
+    // 3틱=0.1초). 근거와 미확정은 SPRITE_DATA.md 참고.
+    private func pawnFrameSelection(
+        leader: Chessman, key: PawnKey, isMoving: Bool, now: Date
+    ) -> (frame: Int, flip: Bool) {
+        let facing = pawnFacings[key] ?? 2
+        let direction = facing == 3 ? 1 : facing
+        let flip = facing == 3
+        let animations = store.chessmanAnimations(leader)
+        // 말마다 위상을 어긋나게 해 일제히 움직이지 않게 한다.
+        let tick = Int(now.timeIntervalSinceReferenceDate * 30)
+            + key.player * 7 + key.unitID * 3
+        if let highlight, highlight.player == key.player,
+           highlight.unitID == key.unitID {
+            let slot: Int?
+            switch highlight.kind {
+            case .battle: slot = 12
+            case .ability, .win: slot = 14
+            default: slot = nil
+            }
+            if let slot, animations.indices.contains(slot),
+               animations[slot].isUsable {
+                // 연출 시간 안에 전체 동작이 보이게 비례 재생한다.
+                let raw = highlight.duration > 0
+                    ? min(1, max(0, now.timeIntervalSince(
+                        highlight.start) / highlight.duration))
+                    : 1
+                let at = Int(raw
+                    * Double(animations[slot].totalTicks - 1))
+                if let frame = animations[slot].frameIndex(
+                    atTick: at, loop: false) {
+                    return (frame, flip)
+                }
+            }
+        }
+        guard !animations.isEmpty else {
+            // 테이블을 못 읽으면 전체 프레임을 순서대로 순환한다.
+            let count = store.chessmanFrameCount(leader)
+            guard count > 0 else { return (0, flip) }
+            return ((tick / 3) % count, flip)
+        }
+        let candidates = isMoving
+            ? [3 + direction, direction, 5, 4, 3, 2, 1, 0]
+            : [direction, 3 + direction, 2, 1, 0, 5, 4, 3]
+        for slot in candidates
+        where animations.indices.contains(slot)
+            && animations[slot].isUsable {
+            if let frame = animations[slot].frameIndex(
+                atTick: tick, loop: true) {
+                return (frame, flip)
+            }
+        }
+        for animation in animations where animation.isUsable {
+            if let frame = animation.frameIndex(
+                atTick: tick, loop: true) {
+                return (frame, flip)
+            }
+        }
+        return (0, flip)
+    }
+
     private func draw(_ data: MapData, in context: inout GraphicsContext,
                       size: CGSize, now: Date) {
         context.withCGContext { $0.interpolationQuality = .none }
@@ -3109,15 +3397,32 @@ struct BoardView: View {
                         lineWidth: 7)
                 }
             }
+            // 말 배치: 발밑 원점(프레임 앵커의 반대 지점)이
+            // 타일 중심과 정확히 겹친다. 혼자 있는 말은 오프셋이
+            // 없고, 같은 칸에 여럿이 있을 때만 중심을 기준으로
+            // 대칭으로 편다. 이동 중인 말은 경로 중심 위에 둔다.
+            struct PawnDraw {
+                let key: PawnKey
+                let playerID: Int
+                let unit: UnitState
+                let displayRef: NodeRef
+                let center: CGPoint
+                let hop: CGFloat
+                let stretch: CGFloat
+                let isMoving: Bool
+            }
+            var pawns: [PawnDraw] = []
             for player in engine.players {
-                for (unitIndex, unit) in player.units.enumerated() {
+                for unit in player.units {
                     let key = PawnKey(player: player.id, unitID: unit.id)
                     let displayRef = displayPositions[key] ?? unit.position
                     let node = graph.node(displayRef)
                     var center = MapData.center(x: node.x, y: node.y)
                     var hop: CGFloat = 0
                     var stretch: CGFloat = 1
+                    var isMoving = false
                     if let segment = activeSegment, segment.key == key {
+                        isMoving = true
                         let raw = segment.progress(at: now)
                         let eased = raw * raw * (3 - 2 * raw)
                         center = CGPoint(
@@ -3125,67 +3430,125 @@ struct BoardView: View {
                                 + (segment.to.x - segment.from.x) * eased,
                             y: segment.from.y
                                 + (segment.to.y - segment.from.y) * eased)
-                        // 통통 튀는 이동: 포물선 점프 + 정점에서 살짝 늘어남.
-                        // OBS 프레임 순서는 미해석이라 정지 프레임을 쓴다.
+                        // 통통 튀는 이동: 포물선 점프 + 정점에서
+                        // 살짝 늘어남. 프레임은 이동 애니메이션을
+                        // 시간 기준으로 재생한다.
                         hop = sin(raw * .pi) * segment.hopHeight
                         stretch = 1 + sin(raw * .pi) * 0.08
                     }
-                    // 같은 칸에 여러 명이 있어도 겹치지 않게 4열로 편다.
-                    let shiftX = CGFloat(player.id % 4) * 34 - 51
-                        + CGFloat(unitIndex) * 12
-                    let shiftY = CGFloat(player.id / 4) * 20
-                    let baseCenter = CGPoint(x: center.x + shiftX,
-                                             y: center.y - 42 + shiftY)
-                    let pawnCenter = CGPoint(x: baseCenter.x,
-                                             y: baseCenter.y - hop)
-                    // 그림자/링은 땅에 남고 점프할수록 옅어진다.
-                    let shadowRect = CGRect(
-                        x: baseCenter.x - 30, y: baseCenter.y + 30,
-                        width: 60, height: 20)
-                    context.fill(
-                        Path(ellipseIn: shadowRect),
-                        with: .color(.black.opacity(
-                            Double(max(0.08, 0.32 - hop / 220)))))
-                    if let frame = store.chessmanFrame(unit.leader) {
-                        let height: CGFloat = 96 * stretch
-                        let width = 96 * CGFloat(frame.width)
-                            / max(1, CGFloat(frame.height)) / stretch
-                        context.draw(
-                            Image(uiImage: frame.image),
-                            in: CGRect(x: pawnCenter.x - width / 2,
-                                       y: pawnCenter.y - height / 2,
-                                       width: width, height: height))
-                    }
-                    context.stroke(
-                        Path(ellipseIn: shadowRect),
-                        with: .color(playerColor(player.id)),
-                        lineWidth: 5)
-                    // 플레이어 번호 배지: 원작 1P~8P 배지(avatar.spr)
-                    let badgeRect = CGRect(
-                        x: pawnCenter.x - 48, y: pawnCenter.y - 62,
-                        width: 34, height: 23)
-                    if let badge = store.uiFrame(
-                        entry: "IMG/avatar.spr", frame: player.id) {
-                        context.draw(Image(uiImage: badge.image),
-                                     in: badgeRect)
+                    pawns.append(PawnDraw(
+                        key: key, playerID: player.id, unit: unit,
+                        displayRef: displayRef, center: center,
+                        hop: hop, stretch: stretch,
+                        isMoving: isMoving))
+                }
+            }
+            // 같은 칸 정지 말들의 중심 기준 오프셋. 이동 중인
+            // 말은 세지 않으므로 도착 순간에만 오프셋이 생긴다.
+            var cellGroups: [NodeRef: [PawnKey]] = [:]
+            for pawn in pawns where !pawn.isMoving {
+                cellGroups[pawn.displayRef, default: []].append(pawn.key)
+            }
+            func cellOffset(for pawn: PawnDraw) -> CGPoint {
+                guard !pawn.isMoving,
+                      let group = cellGroups[pawn.displayRef],
+                      group.count > 1,
+                      let index = group.firstIndex(of: pawn.key)
+                else { return .zero }
+                let columns = min(group.count, 4)
+                let rows = (group.count + columns - 1) / columns
+                let row = index / columns
+                let column = index % columns
+                let inRow = min(columns, group.count - row * columns)
+                return CGPoint(
+                    x: (CGFloat(column) - CGFloat(inRow - 1) / 2) * 34,
+                    y: (CGFloat(row) - CGFloat(rows - 1) / 2) * 20)
+            }
+            // 화면에 보이는 보드 영역. 밖의 말은 프레임 디코딩도
+            // 하지 않는다(애니메이션 비용을 보이는 말로 제한).
+            let safeScale = max(scale, 0.01)
+            let visibleRect = CGRect(
+                x: boardCenter.x
+                    - (size.width / 2 + effectiveOffset.width)
+                        / safeScale,
+                y: boardCenter.y
+                    - (centerY + effectiveOffset.height) / safeScale,
+                width: size.width / safeScale,
+                height: size.height / safeScale)
+                .insetBy(dx: -180, dy: -180)
+            for pawn in pawns {
+                let offset = cellOffset(for: pawn)
+                // 발밑 원점이 놓일 지점. 링 중심과 같다.
+                let ground = CGPoint(x: pawn.center.x + offset.x,
+                                     y: pawn.center.y + offset.y)
+                guard visibleRect.contains(ground) else { continue }
+                let foot = CGPoint(x: ground.x, y: ground.y - pawn.hop)
+                // 그림자/링은 땅에 남고 점프할수록 옅어진다.
+                let shadowRect = CGRect(
+                    x: ground.x - 30, y: ground.y - 10,
+                    width: 60, height: 20)
+                context.fill(
+                    Path(ellipseIn: shadowRect),
+                    with: .color(.black.opacity(
+                        Double(max(0.08, 0.32 - pawn.hop / 220)))))
+                let selection = pawnFrameSelection(
+                    leader: pawn.unit.leader, key: pawn.key,
+                    isMoving: pawn.isMoving, now: now)
+                if let frame = store.chessmanFrame(
+                    pawn.unit.leader, frameIndex: selection.frame) {
+                    // 표시 높이 96에 맞춰 키우되, 앵커도 같은
+                    // 배율로 적용해 발밑 원점이 foot에 정확히
+                    // 오게 한다. stretch는 가로/세로 반대 배율이라
+                    // 원점은 그대로 유지된다.
+                    let height: CGFloat = 96 * pawn.stretch
+                    let width = 96 * CGFloat(frame.width)
+                        / max(1, CGFloat(frame.height)) / pawn.stretch
+                    let scaleX = width / max(1, CGFloat(frame.width))
+                    let scaleY = height / max(1, CGFloat(frame.height))
+                    let rect = CGRect(
+                        x: foot.x + CGFloat(frame.anchorX) * scaleX,
+                        y: foot.y + CGFloat(frame.anchorY) * scaleY,
+                        width: width, height: height)
+                    if selection.flip {
+                        var flipped = context
+                        flipped.translateBy(x: foot.x * 2, y: 0)
+                        flipped.scaleBy(x: -1, y: 1)
+                        flipped.draw(Image(uiImage: frame.image),
+                                     in: rect)
                     } else {
-                        context.fill(Path(ellipseIn: badgeRect),
-                                     with: .color(playerColor(player.id)))
-                        context.draw(
-                            Text("\(player.id + 1)")
-                                .font(.system(size: 18, weight: .bold))
-                                .foregroundColor(.white),
-                            at: CGPoint(x: badgeRect.midX,
-                                        y: badgeRect.midY))
+                        context.draw(Image(uiImage: frame.image),
+                                     in: rect)
                     }
-                    if unit.members.count > 1 {
-                        context.draw(
-                            Text("\(unit.members.count)")
-                                .font(.system(size: 26, weight: .bold))
-                                .foregroundColor(.white),
-                            at: CGPoint(x: pawnCenter.x + 26,
-                                        y: pawnCenter.y - 34))
-                    }
+                }
+                context.stroke(
+                    Path(ellipseIn: shadowRect),
+                    with: .color(playerColor(pawn.playerID)),
+                    lineWidth: 5)
+                // 플레이어 번호 배지: 원작 1P~8P 배지(avatar.spr)
+                let badgeRect = CGRect(
+                    x: foot.x - 48, y: foot.y - 104,
+                    width: 34, height: 23)
+                if let badge = store.uiFrame(
+                    entry: "IMG/avatar.spr", frame: pawn.playerID) {
+                    context.draw(Image(uiImage: badge.image),
+                                 in: badgeRect)
+                } else {
+                    context.fill(Path(ellipseIn: badgeRect),
+                                 with: .color(
+                                    playerColor(pawn.playerID)))
+                    context.draw(
+                        Text("\(pawn.playerID + 1)")
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundColor(.white),
+                        at: CGPoint(x: badgeRect.midX,
+                                    y: badgeRect.midY))
+                }
+                if pawn.unit.members.count > 1 {
+                    context.draw(
+                        Text("\(pawn.unit.members.count)")
+                            .font(.system(size: 26, weight: .bold))
+                            .foregroundColor(.white),
+                        at: CGPoint(x: foot.x + 26, y: foot.y - 76))
                 }
             }
             for keeper in engine.keepers {

@@ -168,6 +168,92 @@ def decode_frame(frame, palette):
     return bytes(rgba)
 
 
+# OBS 꼬리 애니메이션 테이블.
+# 구조: u32 슬롯 수, 슬롯마다 i32 총 틱(-1이면 빈 슬롯),
+# u32 레코드 수, 레코드 18바이트(i16 9개: 시작틱, 길이, 종류,
+# 매개변수, 프레임/변이, dx, dy, ?, ?). 종류 0은 스프라이트
+# 프레임, 1은 소리(매개변수=소리 ID 추정), 2는 효과 OBS 스폰
+# (매개변수=OBS ID, 다음 필드=변이, dx/dy=오프셋 추정),
+# 3/4/5/7/9는 미해석 이벤트다. 슬롯 의미와 검증 수치는
+# SPRITE_DATA.md 참고.
+# 1221/1256처럼 첫 스프라이트 뒤에 896바이트(헤더 128+팔레트
+# 768) 블록이 끼는 파일은 그 뒤에서 다시 시도한다.
+
+
+class Animation:
+    def __init__(self, total_ticks, records):
+        self.total_ticks = total_ticks
+        self.records = records  # i16 9개 튜플 목록
+
+    @property
+    def frame_steps(self):
+        """(시작틱, 길이, 프레임) 목록. 종류 0 레코드만."""
+        return [(r[0], r[1], r[4]) for r in self.records if r[2] == 0]
+
+    def frame_at(self, tick, loop=True):
+        steps = self.frame_steps
+        if self.total_ticks <= 0 or not steps:
+            return None
+        t = tick % self.total_ticks if loop else min(
+            max(tick, 0), self.total_ticks - 1)
+        for start, duration, frame in steps:
+            if start <= t < start + duration:
+                return frame
+        return steps[-1][2]
+
+
+def _parse_animation_table(data, start, frame_count):
+    if start < 0 or start + 4 > len(data):
+        return None
+    slot_count = struct.unpack_from("<I", data, start)[0]
+    if slot_count == 0 or slot_count > 64:
+        return None
+    pos = start + 4
+    result = []
+    for _ in range(slot_count):
+        if pos + 8 > len(data):
+            return None
+        total, count = struct.unpack_from("<iI", data, pos)
+        pos += 8
+        if count > 1000 or pos + count * 18 > len(data):
+            return None
+        records = [struct.unpack_from("<9h", data, pos + i * 18)
+                   for i in range(count)]
+        pos += count * 18
+        if total == -1:
+            if count != 0:
+                return None
+        elif total <= 0 or total > 100000:
+            return None
+        for r in records:
+            if not (0 <= r[2] <= 9) or r[0] < 0:
+                return None
+            if r[2] == 0 and (r[1] <= 0
+                              or not (0 <= r[4] < frame_count)):
+                return None
+        result.append(Animation(total, records))
+    if not any(a.frame_steps for a in result):
+        return None
+    return result
+
+
+def parse_animations(data):
+    """OBS 파일 바이트에서 애니메이션 슬롯 목록을 꺼낸다.
+
+    첫 스프라이트 뒤 꼬리에서 파싱하고, 실패하면 896바이트
+    블록 뒤에서 다시 시도한다. 둘 다 실패하면 빈 목록이다.
+    """
+    sprites, tail = parse_sprites(data)
+    if not sprites:
+        return []
+    frame_count = len(sprites[0].frames)
+    for start in (tail, tail + 896):
+        parsed = _parse_animation_table(data, start, frame_count)
+        if parsed is not None:
+            return parsed
+    return []
+
+
 def write_png(path, width, height, rgba, scale=1):
     """표준 라이브러리만으로 RGBA PNG를 쓴다."""
     if scale > 1:
@@ -205,12 +291,25 @@ def main(argv=None):
                     help="선택한 스프라이트의 모든 프레임을 출력 폴더에 저장")
     ap.add_argument("--scale", type=int, default=1, help="최근접 확대 배율")
     ap.add_argument("--info", action="store_true", help="구조 정보만 출력")
+    ap.add_argument("--animations", action="store_true",
+                    help="OBS 꼬리 애니메이션 슬롯만 출력")
     ap.add_argument("-o", "--output", help="출력 PNG 경로 또는 폴더")
     args = ap.parse_args(argv)
 
     data = (read_pak_entry(args.input, args.entry) if args.entry
             else open(args.input, "rb").read())
     sprites, tail = parse_sprites(data)
+
+    if args.animations:
+        animations = parse_animations(data)
+        print(f"애니메이션 슬롯 {len(animations)}개")
+        for i, anim in enumerate(animations):
+            frames = [f for _, _, f in anim.frame_steps]
+            events = [(r[0], r[1], r[2], r[3]) for r in anim.records
+                      if r[2] != 0]
+            print(f"  {i}: 총 {anim.total_ticks}틱 프레임 {frames}"
+                  f" 이벤트 {events}")
+        return 0
 
     if args.info:
         print(f"스프라이트 {len(sprites)}개, 꼬리 {len(data) - tail}바이트"
