@@ -641,7 +641,7 @@ struct BombState: Identifiable, Codable, Equatable {
 // 전투 진행 상태. 주사위를 굴리기 전(발키리/자폭)과 굴린 뒤
 // (체인지/오리발/홀짝 저주/자폭)에 양쪽이 한 번씩 카드를 낼 수 있다.
 struct BattleContext: Equatable, Codable {
-    enum Stage: Equatable {
+    enum Stage: String, Equatable, Codable {
         case preRoll, response
     }
 
