@@ -770,34 +770,35 @@ struct RoomLobbyView: View {
     }
 
     // PLAYER 목록 한 줄: 1P 호스트, 2P 게스트, 나머지는 컴퓨터.
-    @ViewBuilder
-    private func playerRow(slot: Int) -> some View {
+    private func playerRowData(slot: Int)
+        -> (name: String, summon: String, ready: Bool?) {
         let isMe = slot == session.localPlayerIndex
-        let name: String
-        let summon: String
-        let ready: Bool?
         switch slot {
         case 0, 1:
             if isMe {
-                name = session.deviceName + " (나)"
-                summon = myRoster.isEmpty
-                    ? "-" : "\(PartyRules.totalSummonPoint(myRoster))"
-                ready = session.myReady
+                return (session.deviceName + " (나)",
+                        myRoster.isEmpty
+                            ? "-" : "\(PartyRules.totalSummonPoint(myRoster))",
+                        session.myReady)
             } else if session.isConnected {
-                name = session.peerName
-                summon = peerRoster.isEmpty
-                    ? "-" : "\(PartyRules.totalSummonPoint(peerRoster))"
-                ready = session.peerReady
+                return (session.peerName,
+                        peerRoster.isEmpty
+                            ? "-" : "\(PartyRules.totalSummonPoint(peerRoster))",
+                        session.peerReady)
             } else {
-                name = "대기 중"
-                summon = "-"
-                ready = nil
+                return ("대기 중", "-", nil)
             }
         default:
-            name = "컴퓨터 \(slot - 1)"
-            summon = "-"
-            ready = nil
+            return ("컴퓨터 \(slot - 1)", "-", nil)
         }
+    }
+
+    @ViewBuilder
+    private func playerRow(slot: Int) -> some View {
+        let row = playerRowData(slot: slot)
+        let name = row.name
+        let summon = row.summon
+        let ready = row.ready
         HStack(spacing: 8) {
             Text("\(slot + 1)P")
                 .font(.caption.bold())
