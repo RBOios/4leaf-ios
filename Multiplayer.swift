@@ -646,9 +646,9 @@ struct RoomLobbyView: View {
     // 보라색 패널 틀. 제목 + 내용. 파티 선택과 같은 공통 틀.
     private func roomPanel<PanelContent: View>(
         title: String,
-        @ViewBuilder content: () -> PanelContent
+        @ViewBuilder content: @escaping () -> PanelContent
     ) -> some View {
-        RoomPanel(title: title) { content() }
+        RoomPanel(title: title, content: content)
     }
 
     private var connectionStatus: String {
