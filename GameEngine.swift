@@ -337,6 +337,17 @@ struct RouteGraph: Codable, Equatable {
             && routes[ref.route].indices.contains(ref.index)
     }
 
+    // 같은 말판인지 좌표로 판정한다. 분기 합류 지점처럼
+    // 경로/인덱스가 달라도 좌표가 같은 노드가 전 맵에 66곳
+    // 있어, NodeRef 동등성만으로는 같은 칸의 상대 말을
+    // 놓치고 뚫고 지나간다.
+    func sameCell(_ a: NodeRef, _ b: NodeRef) -> Bool {
+        guard contains(a), contains(b) else { return a == b }
+        let na = node(a)
+        let nb = node(b)
+        return na.x == nb.x && na.y == nb.y
+    }
+
     // 한 칸 이동으로 갈 수 있는 다음 노드들. 분기 노드면 2개다.
     func successors(of ref: NodeRef) -> [NodeRef] {
         let nodes = routes[ref.route]
@@ -726,6 +737,9 @@ struct GameEngine {
     // 전투가 끝난 뒤 이어갈 처리. 전투 단계 동안 보관한다.
     private var battleContinuation: [Continuation] = []
     private var battleResumeMovement: Int? = nil
+    // 오리발 등으로 전투가 무효화되면 그 몬스터는 지나갈 수
+    // 있다. 이동 재개 직후 시작 칸 조우를 한 번만 건너뛴다.
+    private var skipStartEncounterOnce = false
     private var rng: SeededRNG
     private var tileOverrides: [NodeRef: TileKind]
     private let goalDistances: [NodeRef: Int]
@@ -1277,6 +1291,20 @@ struct GameEngine {
             land(player: player)
             return
         }
+        // 이동을 시작하는 칸에 상대 말/키퍼/폭탄이 이미 있으면
+        // 먼저 조우 판정을 한다. 비둘기로 전투를 피한 착지,
+        // 키퍼 소환, 같은 좌표 합류 지점 등에서 몬스터를
+        // 뚫고 출발하는 경로를 막는다. 비둘기 효과 중 상대는
+        // encounterCheck가 예외로 지나가게 한다.
+        if skipStartEncounterOnce {
+            skipStartEncounterOnce = false
+        } else if hasCellEncounter(player: player) {
+            encounterCheck(
+                player: player,
+                rest: [.movement(player: player,
+                                  remainingSteps: remainingSteps)])
+            return
+        }
         let options = graph.successors(of: players[player].position)
         if options.isEmpty {
             log("\(name(player)) 더 갈 곳이 없음")
@@ -1328,7 +1356,7 @@ struct GameEngine {
         let active = players[player].activeUnit
         let candidate = players[player].units.first {
             $0.id != active.id
-                && $0.position == active.position
+                && graph.sameCell($0.position, active.position)
                 && active.members.count + $0.members.count <= PartyRules.maxPartySize
                 && !declinedJoins.contains(
                     joinKey(player: player, activeID: active.id, candidateID: $0.id))
@@ -1587,7 +1615,8 @@ struct GameEngine {
         // 착지 칸의 폭탄/키퍼가 먼저, 그다음 같은 칸 상대와 전투한다.
         if checkBomb(player: player) { return }
         if let keeper = keepers.first(where: {
-            $0.position == players[player].position && $0.owner != player
+            graph.sameCell($0.position, players[player].position)
+                && $0.owner != player
         }) {
             startBattle(attacker: player, defenderPlayer: nil,
                         defenderUnitID: nil, keeper: keeper,
@@ -1598,7 +1627,7 @@ struct GameEngine {
         var opponent: (player: Int, unit: Int)?
         for other in players.indices where other != player {
             if let unit = players[other].units.firstIndex(where: {
-                $0.position == players[player].position
+                graph.sameCell($0.position, players[player].position)
             }) {
                 opponent = (other, unit)
                 break
@@ -1625,6 +1654,31 @@ struct GameEngine {
         }
     }
 
+    // 현재 칸에 조우 판정이 필요한 상대가 있는지. 비둘기
+    // 효과로 피할 수 있는 상대만 있으면 false다.
+    private func hasCellEncounter(player: Int) -> Bool {
+        let position = players[player].position
+        if bombs.contains(where: {
+            graph.sameCell($0.position, position) && $0.owner != player
+        }) { return true }
+        if keepers.contains(where: {
+            graph.sameCell($0.position, position) && $0.owner != player
+        }) { return true }
+        let raider = players[player].activeUnit.hasEffect(.raiderAura)
+        for other in players.indices where other != player {
+            for unit in players[other].units
+            where graph.sameCell(unit.position, position) {
+                let forced = raider || unit.keeperAuraActive
+                    || tile(at: position) == .arena
+                if forced || (players[player].peaceTurns == 0
+                              && players[other].peaceTurns == 0) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     // 한 칸 이동 뒤 판정: 골 > 폭탄 > 키퍼 > 상대 말 전투.
     // 상대 말이 있는 칸은 잡지 않으면 지나갈 수 없다(사용자
     // 확인 원작 규칙). 비둘기 효과 중에는 예외로 지나간다.
@@ -1641,7 +1695,8 @@ struct GameEngine {
             return nil
         }()
         if let keeper = keepers.first(where: {
-            $0.position == players[player].position && $0.owner != player
+            graph.sameCell($0.position, players[player].position)
+                && $0.owner != player
         }) {
             startBattle(attacker: player, defenderPlayer: nil,
                         defenderUnitID: nil, keeper: keeper,
@@ -1651,7 +1706,7 @@ struct GameEngine {
         let raider = players[player].activeUnit.hasEffect(.raiderAura)
         for other in players.indices where other != player {
             guard let unitIndex = players[other].units.firstIndex(where: {
-                $0.position == players[player].position
+                graph.sameCell($0.position, players[player].position)
             }) else { continue }
             let defenderUnit = players[other].units[unitIndex]
             // 원작 규칙(사용자 확인): 주사위 숫자가 높아 몬스터를
@@ -1679,7 +1734,8 @@ struct GameEngine {
     // 폭탄을 밟으면 시작 지점으로 돌아가고 턴이 끝난다.
     private mutating func checkBomb(player: Int) -> Bool {
         guard let index = bombs.firstIndex(where: {
-            $0.position == players[player].position && $0.owner != player
+            graph.sameCell($0.position, players[player].position)
+                && $0.owner != player
         }) else { return false }
         bombs.remove(at: index)
         log("\(name(player)) 왕폭탄에 걸려 시작 지점으로 돌아감", sound: .curse)
@@ -2010,6 +2066,8 @@ struct GameEngine {
                                        resumeMovement: Int?) {
         if let resumeMovement {
             if resumeMovement > 0 {
+                // 무효화된 전투의 상대는 지나갈 수 있다(오리발).
+                skipStartEncounterOnce = true
                 continueMovement(player: attacker,
                                  remainingSteps: resumeMovement)
             } else {
@@ -2597,6 +2655,7 @@ extension GameEngine: Codable {
         declinedJoins = try container.decode(
             Set<String>.self, forKey: .declinedJoins)
         goalDistances = graph.goalDistances()
+        skipStartEncounterOnce = false
     }
 
     func encode(to encoder: Encoder) throws {

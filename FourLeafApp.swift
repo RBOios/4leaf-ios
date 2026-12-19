@@ -871,28 +871,29 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
     ]
 
     // 플레이어 아바타. 양옆 패널은 체스맨 초상이 아니라 자기
-    // 아바타다. 원본 Registry.pak의 전신 일러스트 BAva 14종을
-    // 머리/상반신으로 잘라 쓴다. 원작 패널의 치비 아바타는
-    // 머리/몸/옷 파츠 합성이라 파츠 프레임 대응 해석이 따로
-    // 필요하다(UI_RESOURCES.md 구분). 구버전 pak에는 없어
-    // 체스맨 초상으로 폴백한다.
+    // 아바타다. 원본 Registry.pak의 치비 아바타 SAva 14종
+    // (75x141, 녹색 크로마 배경)을 머리/어깨로 잘라 쓴다.
+    // 전신 일러스트 BAva는 패널 아바타가 아니라 쓰지 않는다.
+    // 구버전 pak에는 없어 체스맨 초상으로 폴백한다.
     static let avatarEntries: [String] = [
-        "Registry/BAva00.gif", "Registry/BAva01.gif",
-        "Registry/BAva02.gif", "Registry/BAva03.gif",
-        "Registry/BAva04.gif", "Registry/BAva05.gif",
-        "Registry/BAva06.gif", "Registry/BAva80.gif",
-        "Registry/BAva81.gif", "Registry/BAva82.gif",
-        "Registry/BAva83.gif", "Registry/BAva84.gif",
-        "Registry/BAva85.gif", "Registry/BAva86.gif",
+        "Registry/SAva00.gif", "Registry/SAva01.gif",
+        "Registry/SAva02.gif", "Registry/SAva03.gif",
+        "Registry/SAva04.gif", "Registry/SAva05.gif",
+        "Registry/SAva06.gif", "Registry/SAva80.gif",
+        "Registry/SAva81.gif", "Registry/SAva82.gif",
+        "Registry/SAva83.gif", "Registry/SAva84.gif",
+        "Registry/SAva85.gif", "Registry/SAva86.gif",
     ]
 
     func avatarImage(index: Int) -> UIImage? {
         let entries = Self.avatarEntries
         guard entries.indices.contains(index) else { return nil }
-        // 316x340 전신에서 머리/상반신 영역만 잘라 패널에 맞춘다.
+        // 75x141 치비 전신에서 머리/어깨 영역만 잘라 패널에
+        // 맞추고, 녹색 크로마 배경은 투명하게 만든다.
         return uiImage(entry: entries[index],
-                       crop: CGRect(x: 78, y: 0, width: 160,
-                                    height: 175))
+                       crop: CGRect(x: 0, y: 2, width: 75,
+                                    height: 80),
+                       greenChromaKey: true)
     }
 
     func chessmanPortrait(_ chessman: Chessman) -> UIImage? {
@@ -956,9 +957,11 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
 
     // GIF/BMP UI 자원. crop은 원본 픽셀 좌표의 잘라낼 영역이다
     // (버튼 시트처럼 상태가 한 장에 붙은 자원용).
-    func uiImage(entry: String, crop: CGRect? = nil) -> UIImage? {
-        let key = crop.map { "\(entry)@\(Int($0.origin.x)),\(Int($0.origin.y)),\(Int($0.width))x\(Int($0.height))" }
+    func uiImage(entry: String, crop: CGRect? = nil,
+                 greenChromaKey: Bool = false) -> UIImage? {
+        var key = crop.map { "\(entry)@\(Int($0.origin.x)),\(Int($0.origin.y)),\(Int($0.width))x\(Int($0.height))" }
             ?? entry
+        if greenChromaKey { key += "#green" }
         if let cached = uiImageCache[key] { return cached }
         guard let archive, archive.contains(entry),
               let data = try? archive.entryData(entry),
@@ -968,8 +971,43 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
            let cropped = cg.cropping(to: crop) {
             image = UIImage(cgImage: cropped)
         }
+        if greenChromaKey, let keyed = Self.keyingOutGreen(image) {
+            image = keyed
+        }
         uiImageCache[key] = image
         return image
+    }
+
+    // SAva 치비 아바타처럼 녹색(0,255,0) 배경인 GIF의 배경을
+    // 투명하게 만든다. 가장자리 녹색 번짐도 함께 지운다.
+    private static func keyingOutGreen(_ image: UIImage) -> UIImage? {
+        guard let cg = image.cgImage else { return nil }
+        let width = cg.width
+        let height = cg.height
+        guard width > 0, height > 0 else { return nil }
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let context = CGContext(
+            data: &pixels, width: width, height: height,
+            bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        context.draw(cg, in: CGRect(x: 0, y: 0, width: width,
+                                    height: height))
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            let r = Int(pixels[i])
+            let g = Int(pixels[i + 1])
+            let b = Int(pixels[i + 2])
+            if g > 160 && g > r * 2 && g > b * 2 {
+                pixels[i] = 0
+                pixels[i + 1] = 0
+                pixels[i + 2] = 0
+                pixels[i + 3] = 0
+            }
+        }
+        guard let result = context.makeImage() else { return nil }
+        return UIImage(cgImage: result)
     }
 
     private func spriteFrame(entry: String) -> SpriteFrame? {
@@ -1028,10 +1066,12 @@ enum DiceTheme {
 struct DieView: View {
     let value: Int
     var size: CGFloat = 48
-    // 굴러가는 연출용 회전/튐. 멈추면 전부 0이다.
+    // 떨어져 튀는 연출용 회전/이동/찌그러짐. 멈추면 기본값이다.
     var rollRotation: Double = 0
+    var rollOffsetX: CGFloat = 0
     var rollOffsetY: CGFloat = 0
     var rollScale: CGFloat = 1
+    var rollScaleY: CGFloat = 1
 
     var body: some View {
         ZStack {
@@ -1047,9 +1087,9 @@ struct DieView: View {
             }
         }
         .frame(width: size, height: size)
+        .scaleEffect(x: rollScale, y: rollScale * rollScaleY)
         .rotationEffect(.degrees(rollRotation))
-        .offset(y: rollOffsetY)
-        .scaleEffect(rollScale)
+        .offset(x: rollOffsetX, y: rollOffsetY)
     }
 
     private var pipOffsets: [CGPoint] {
@@ -1091,6 +1131,47 @@ struct DiceResourceImage: View {
             } else {
                 Color.clear
             }
+        }
+    }
+}
+
+// 분홍색 ROLL 버튼. 원본 Dice/IMG.pak의 eventRoll1.spr
+// (16프레임, 69~91x51)이다. 보라색 원형 roll.spr는 주사위
+// ROLL 버튼이 아니라 쓰지 않는다. 굴릴 수 있을 때 프레임
+// 애니메이션을 재생하고, 아니면 가장 큰 프레임(#7)으로 멈춘다.
+struct RollButtonImage: View {
+    @EnvironmentObject private var store: ArchiveStore
+    var animated: Bool = true
+
+    var body: some View {
+        Group {
+            if animated {
+                TimelineView(.animation(minimumInterval: 1.0 / 12.0)) {
+                    context in
+                    let tick = Int(context.date
+                        .timeIntervalSinceReferenceDate * 12)
+                    frameImage(index: ((tick % 16) + 16) % 16)
+                }
+            } else {
+                frameImage(index: 7)
+            }
+        }
+        .frame(width: 118, height: 75)
+    }
+
+    @ViewBuilder
+    private func frameImage(index: Int) -> some View {
+        if let sprite = store.uiFrame(entry: "IMG/eventRoll1.spr",
+                                      frame: index) {
+            Image(uiImage: sprite.image)
+                .resizable()
+                .interpolation(.none)
+                .frame(width: CGFloat(sprite.width) * 1.3,
+                       height: CGFloat(sprite.height) * 1.3)
+        } else {
+            Text("ROLL")
+                .font(.title.bold())
+                .foregroundStyle(.white)
         }
     }
 }
@@ -1400,13 +1481,14 @@ struct MoveSegment {
     }
 
     // 진행도 -> (발밑 위치, 불투명도).
-    // 일반 이동/후퇴: 중심에서 끝자락까지 걷고(0~0.35,
-    // 완전히 보임), 끝자락에서 사라지고(0.35~0.5), 다음
-    // 말판 끝자락에 나타나(0.5~0.65), 중심까지 걸어온다
-    // (0.65~1, 완전히 보임). 끝자락은 두 중심을 잇는 벡터의
-    // 36% 지점이다(타일 145x97, 중심 간격 (108,48) 기준
-    // 말판 가장자리 안쪽). 사라지는 동안에도 조금 더 나아가
-    // 42% 지점까지 간다.
+    // 일반 이동/후퇴: 중심에서 끝자락까지 걷고(0~0.28,
+    // 완전히 보임), 끝자락에서 서서히 사라지고(0.28~0.5),
+    // 다음 말판 끝자락에 서서히 나타나(0.5~0.72), 중심까지
+    // 걸어온다(0.72~1, 완전히 보임). 페이드 구간이 짧으면
+    // 칸마다 깜빡여 보여 전체의 44%를 페이드에 쓴다.
+    // 끝자락은 두 중심을 잇는 벡터의 36% 지점이다(타일
+    // 145x97, 중심 간격 (108,48) 기준 말판 가장자리 안쪽).
+    // 사라지는 동안에도 조금 더 나아가 42% 지점까지 간다.
     // 큰 페이드(워프/귀환): 중심에서 사라져 다음 중심에
     // 나타난다.
     func moveState(progress: CGFloat)
@@ -1424,16 +1506,18 @@ struct MoveSegment {
             return (to, Self.smooth((p - 0.5) * 2))
         }
         switch p {
-        case ..<0.35:
-            return (point(0.36 * Self.smooth(p / 0.35)), 1)
+        case ..<0.28:
+            return (point(0.36 * Self.smooth(p / 0.28)), 1)
         case ..<0.5:
-            let t = (p - 0.35) / 0.15
-            return (point(0.36 + 0.06 * t), 1 - Self.smooth(t))
-        case ..<0.65:
-            let t = (p - 0.5) / 0.15
-            return (point(0.58 + 0.06 * t), Self.smooth(t))
+            let t = (p - 0.28) / 0.22
+            return (point(0.36 + 0.06 * Self.smooth(t)),
+                    1 - Self.smooth(t))
+        case ..<0.72:
+            let t = (p - 0.5) / 0.22
+            return (point(0.58 + 0.06 * Self.smooth(t)),
+                    Self.smooth(t))
         default:
-            let t = (p - 0.65) / 0.35
+            let t = (p - 0.72) / 0.28
             return (point(0.64 + 0.36 * Self.smooth(t)), 1)
         }
     }
@@ -1584,6 +1668,8 @@ struct BoardView: View {
     // MVE 노드 방향값(표시 전용, 경로별).
     @State private var nodeDirections: [[Int]] = []
     @State private var activeSegment: MoveSegment?
+    // 연속 이동 구간을 빈틈없이 잇기 위한 다음 구간 시작 시각.
+    @State private var nextMoveStart: Date?
     @State private var highlight: HighlightState?
     @State private var diceOverlay: DiceOverlayState?
     @State private var bannerText: String?
@@ -1775,10 +1861,11 @@ struct BoardView: View {
             DiceTheme.deep.ignoresSafeArea()
             if let mapData {
                 // 대기 애니메이션을 위해 항상 다시 그린다. 연출
-                // 중에는 30fps, 평소에는 20fps로 낮춘다.
+                // 중에는 페이드가 끊기지 않게 60fps, 평소에는
+                // 20fps로 낮춘다.
                 TimelineView(.animation(
                     minimumInterval: isAnimating
-                        ? 1.0 / 30.0 : 1.0 / 20.0)) { timeline in
+                        ? 1.0 / 60.0 : 1.0 / 20.0)) { timeline in
                     boardCanvas(mapData, now: timeline.date)
                 }
             } else if let loadError {
@@ -2228,7 +2315,8 @@ struct BoardView: View {
         }
     }
 
-    // ROLL 버튼 (roll.spr). 사진처럼 오른쪽 플레이어 열 왼쪽,
+    // ROLL 버튼 (eventRoll1.spr 분홍 버튼). 사진처럼 오른쪽
+    // 플레이어 열 왼쪽,
     // 보드 아래쪽에 둔다. 내 차례에 굴릴 때만 눌린다.
     @ViewBuilder
     private func rollButtonOverlay(_ engine: GameEngine) -> some View {
@@ -2248,17 +2336,8 @@ struct BoardView: View {
                         engine.players[localPlayerID].units.count - 1)
                     apply(.roll(unit: unit))
                 } label: {
-                    ZStack {
-                        DiceResourceImage(entry: "IMG/roll.spr", frame: 0)
-                            .scaledToFit()
-                        if store.uiFrame(entry: "IMG/roll.spr") == nil {
-                            Text("ROLL")
-                                .font(.title.bold())
-                                .foregroundStyle(.white)
-                        }
-                    }
-                    .frame(width: 118, height: 75)
-                    .opacity(canRoll ? 1 : 0.35)
+                    RollButtonImage(animated: canRoll)
+                        .opacity(canRoll ? 1 : 0.35)
                 }
                 .buttonStyle(.plain)
                 .disabled(!canRoll)
@@ -2584,7 +2663,7 @@ struct BoardView: View {
                     Spacer()
                     VStack(spacing: 4) {
                         TimelineView(.animation(
-                            minimumInterval: 1.0 / 30.0)) { timeline in
+                            minimumInterval: 1.0 / 60.0)) { timeline in
                             HStack(spacing: 8) {
                                 ForEach(Array(overlay.displayed.enumerated()),
                                         id: \.offset) { index, value in
@@ -2596,8 +2675,10 @@ struct BoardView: View {
                                         progress: progress, index: index)
                                     DieView(value: value, size: 54,
                                             rollRotation: t.rotation,
+                                            rollOffsetX: t.offsetX,
                                             rollOffsetY: t.offsetY,
-                                            rollScale: t.scale)
+                                            rollScale: t.scale,
+                                            rollScaleY: t.scaleY)
                                 }
                             }
                         }
@@ -2626,17 +2707,50 @@ struct BoardView: View {
             .shadow(color: .black, radius: 2)
     }
 
-    // 주사위 굴러가는 연출: 회전하며 튀다가 최종 눈으로 멈춘다.
-    // 진행도 0~1에서 회전/튐이 줄어들어 정지 상태로 수렴한다.
+    // 주사위 연출(사용자 설명): ROLL을 누르면 위에서 떨어져
+    // 바닥에 닿고 튀어 오르기를 반복하다 최종 눈으로 멈춘다.
+    // 원본 전 PAK에서 주사위 눈 스프라이트는 찾지 못해
+    // (WorldMap/Dice.gif는 월드맵 아이콘) 눈은 그려서 쓰고,
+    // 떨어짐/튐/회전만 재현한다. 진행도 0에서 위쪽
+    // (-150)에서 떨어져 0.42에 첫 착지, 이후 튐 높이가
+    // 줄어들며 1에서 정지 상태로 수렴한다.
     static func diceRollTransform(progress: Double, index: Int)
-        -> (rotation: Double, offsetY: CGFloat, scale: CGFloat) {
+        -> (rotation: Double, offsetX: CGFloat, offsetY: CGFloat,
+            scale: CGFloat, scaleY: CGFloat) {
         let p = min(1, max(0, progress))
-        let energy = 1 - p
-        let phase = Double(index) * 1.7
-        let rotation = sin(p * .pi * 6 + phase) * 160 * energy
-        let bounce = -abs(sin(p * .pi * 5 + phase)) * 26 * energy
-        let scale = 1 + sin(p * .pi * 4 + phase) * 0.12 * energy
-        return (rotation, CGFloat(bounce), CGFloat(scale))
+        let stagger = Double(index % 3) * 0.04
+        let t = min(1, max(0, (p - stagger) / (1 - stagger)))
+        let dropHeight = 150.0
+        let offsetY: Double
+        var squash = 1.0
+        if t < 0.42 {
+            // 중력 낙하: 가속하며 떨어진다.
+            let u = t / 0.42
+            offsetY = -dropHeight * (1 - u * u)
+        } else if t < 0.68 {
+            // 첫 튐
+            let u = (t - 0.42) / 0.26
+            offsetY = -52 * 4 * u * (1 - u)
+            squash = 1 - 0.18 * exp(-u * 9)
+        } else if t < 0.86 {
+            // 둘째 튐
+            let u = (t - 0.68) / 0.18
+            offsetY = -24 * 4 * u * (1 - u)
+            squash = 1 - 0.12 * exp(-u * 9)
+        } else {
+            // 마지막 작은 튐 뒤 정지
+            let u = (t - 0.86) / 0.14
+            offsetY = -8 * 4 * u * (1 - u)
+            squash = 1 - 0.06 * exp(-u * 9)
+        }
+        let direction = index % 2 == 0 ? 1.0 : -1.0
+        // 두 바퀴 돌고 원래 방향으로 멈춘다(끝에서 튀지 않게
+        // 총 회전은 360의 배수다).
+        let rotation = direction * 720 * (1 - pow(1 - t, 2))
+        let offsetX = direction * 26 * (1 - t) * (1 - t)
+        let scale = 1 + 0.08 * (1 - t)
+        return (rotation, CGFloat(offsetX), CGFloat(offsetY),
+                CGFloat(scale), CGFloat(squash))
     }
 
     @ViewBuilder
@@ -2655,8 +2769,10 @@ struct BoardView: View {
                         progress: rollingProgress, index: index)
                     DieView(value: value, size: size,
                             rollRotation: t.rotation,
+                            rollOffsetX: t.offsetX,
                             rollOffsetY: t.offsetY,
-                            rollScale: t.scale)
+                            rollScale: t.scale,
+                            rollScaleY: t.scaleY)
                 } else {
                     DieView(value: value, size: size)
                 }
@@ -3029,6 +3145,7 @@ struct BoardView: View {
         }
         // 건너뛰기/취소/완료 모두 최종 엔진 상태로 맞춘다.
         activeSegment = nil
+        nextMoveStart = nil
         highlight = nil
         diceOverlay = nil
         bannerText = nil
@@ -3058,14 +3175,22 @@ struct BoardView: View {
 
     @MainActor
     private func wait(_ rawSeconds: Double) async {
-        let seconds = rawSeconds * playbackSpeed
-        var elapsed = 0.0
-        while elapsed < seconds {
+        await waitUntil(Date().addingTimeInterval(
+            rawSeconds * playbackSpeed))
+    }
+
+    // 마감 시각 기준 대기. 명목 시간 누적 방식은 Task.sleep
+    // 초과분만큼 구간이 늘어져 칸 사이에서 말 투명도가
+    // 튀어 깜빡여 보였다.
+    @MainActor
+    private func waitUntil(_ deadline: Date) async {
+        while true {
             if skipRequested || Task.isCancelled { return }
-            let slice = min(0.03, seconds - elapsed)
+            let remaining = deadline.timeIntervalSinceNow
+            if remaining <= 0 { return }
+            let slice = min(0.008, remaining)
             try? await Task.sleep(
                 nanoseconds: UInt64(slice * 1_000_000_000))
-            elapsed += slice
         }
     }
 
@@ -3301,17 +3426,23 @@ struct BoardView: View {
             duration = 1.1; bigFade = true
             bannerText = presentation.label
         case .retreat:
-            duration = 0.45; bigFade = false
+            duration = 0.55; bigFade = false
         default:
-            duration = 0.5; bigFade = false
+            duration = 0.65; bigFade = false
         }
         let targetOffset = followTarget(for: toCenter) ?? offset
+        // 연속 칸 이동은 이전 구간 종료 시각에 바로 이어
+        // 시작한다. 구간 사이 빈틈에서 투명도가 튀지 않는다.
+        let now = Date()
+        let start = max(now, nextMoveStart ?? now)
+        let end = start.addingTimeInterval(duration * playbackSpeed)
+        nextMoveStart = end
         activeSegment = MoveSegment(
             key: key, from: fromCenter, to: toCenter,
-            start: Date(), duration: duration * playbackSpeed,
+            start: start, duration: duration * playbackSpeed,
             fade: true, bigFade: bigFade,
             fromOffset: offset, toOffset: targetOffset)
-        await wait(duration)
+        await waitUntil(end)
         displayPositions[key] = to
         offset = targetOffset
         dragStart = targetOffset
@@ -4130,16 +4261,7 @@ struct BoardView: View {
         Button {
             battleRollPressed()
         } label: {
-            ZStack {
-                DiceResourceImage(entry: "IMG/roll.spr", frame: 0)
-                    .scaledToFit()
-                if store.uiFrame(entry: "IMG/roll.spr") == nil {
-                    Text("ROLL")
-                        .font(.title.bold())
-                        .foregroundStyle(.white)
-                }
-            }
-            .frame(width: 118, height: 75)
+            RollButtonImage(animated: canRoll)
             .opacity(canRoll || battle.rollPressed
                      || battle.attackingSide != nil
                      || battle.rollingSide != nil ? 1 : 0.45)
@@ -4702,51 +4824,10 @@ struct BoardView: View {
                         center = state.center
                         opacity = state.opacity
                         walkProgress = raw
-                        // 몬스터(상대 말/키퍼)가 있는 말판을
-                        // 뚫고 지나가지 않게 옆으로 비켜 선다.
-                        // 전투로 멈추는 칸에서도 겹치지 않는다.
-                        if !segment.bigFade {
-                            let occupied = engine.players
-                                .flatMap { other in
-                                    other.units.compactMap {
-                                        otherUnit -> CGPoint? in
-                                        guard !(other.id == player.id
-                                                && otherUnit.id == unit.id)
-                                        else { return nil }
-                                        let n = graph.node(
-                                            displayPositions[
-                                                PawnKey(
-                                                    player: other.id,
-                                                    unitID: otherUnit.id)]
-                                                ?? otherUnit.position)
-                                        return MapData.center(
-                                            x: n.x, y: n.y)
-                                    }
-                                } + engine.keepers.map {
-                                    let n = graph.node($0.position)
-                                    return MapData.center(
-                                        x: n.x, y: n.y)
-                                }
-                            if let near = occupied.min(by: {
-                                hypot($0.x - center.x,
-                                      $0.y - center.y)
-                                    < hypot($1.x - center.x,
-                                            $1.y - center.y)
-                            }) {
-                                let dist = hypot(
-                                    near.x - center.x,
-                                    near.y - center.y)
-                                let dx = segment.to.x - segment.from.x
-                                let dy = segment.to.y - segment.from.y
-                                let length = max(1, hypot(dx, dy))
-                                let weight = max(
-                                    0, 1 - dist / 130)
-                                center.x += -dy / length * 38
-                                    * weight
-                                center.y += dx / length * 38
-                                    * weight
-                            }
-                        }
+                        // 몬스터 칸에서는 비켜 지나가지 않는다.
+                        // 그 칸에 도착해 전투로 멈춘다(엔진 조우
+                        // 판정). 옆으로 비키는 연출은 뚫고
+                        // 지나가는 것처럼 보여 뺐다.
                         if segment.bigFade {
                             // 워프/시작 귀환은 사라졌다 나타나는
                             // 동안 조금 커졌다 돌아온다.
@@ -4764,13 +4845,20 @@ struct BoardView: View {
             }
             // 같은 칸 정지 말들의 중심 기준 오프셋. 이동 중인
             // 말은 세지 않으므로 도착 순간에만 오프셋이 생긴다.
-            var cellGroups: [NodeRef: [PawnKey]] = [:]
+            // 같은 말판 판정은 좌표 기준이다(합류 지점처럼
+            // 경로가 달라도 같은 칸이면 함께 편다).
+            var cellGroups: [String: [PawnKey]] = [:]
+            func cellKey(_ ref: NodeRef) -> String {
+                let n = graph.node(ref)
+                return "\(n.x),\(n.y)"
+            }
             for pawn in pawns where !pawn.isMoving {
-                cellGroups[pawn.displayRef, default: []].append(pawn.key)
+                cellGroups[cellKey(pawn.displayRef), default: []]
+                    .append(pawn.key)
             }
             func cellOffset(for pawn: PawnDraw) -> CGPoint {
                 guard !pawn.isMoving,
-                      let group = cellGroups[pawn.displayRef],
+                      let group = cellGroups[cellKey(pawn.displayRef)],
                       group.count > 1,
                       let index = group.firstIndex(of: pawn.key)
                 else { return .zero }

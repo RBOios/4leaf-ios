@@ -284,9 +284,13 @@ def test_attack_sound_entries_exist():
     items = read_4lpk(Path(pak))
     for entry in entries:
         assert entry in items, entry
-    # 아바타 자원 14종도 들어 있어야 한다.
-    avatars = [n for n in items if n.startswith("Registry/BAva")]
+    # 치비 아바타 자원 14종도 들어 있어야 한다.
+    avatars = [n for n in items if n.startswith("Registry/SAva")]
     assert len(avatars) == 14, avatars
+    # 전신 일러스트 BAva는 패널 아바타가 아니라 들어 있지 않다.
+    assert not [n for n in items if n.startswith("Registry/BAva")]
+    # 분홍 ROLL 버튼 자원(eventRoll1.spr)도 들어 있어야 한다.
+    assert "IMG/eventRoll1.spr" in items
 
 
 def presentation_order(events):

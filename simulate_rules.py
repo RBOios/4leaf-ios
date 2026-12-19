@@ -62,6 +62,11 @@ def goal_distances(routes, tiles):
     return dist
 
 
+def coord(routes, ref):
+    nd = routes[ref[0]]["nodes"][ref[1]]
+    return nd["x"], nd["y"]
+
+
 def simulate_game(tiles, routes, dist, rng, player_count,
                   max_rounds=10000):
     """player_count명이 번갈아 이동한다. 먼저 종료에 닿으면 끝난다.
@@ -106,9 +111,12 @@ def simulate_game(tiles, routes, dist, rng, player_count,
                 # 지면 차이만큼 후퇴하고 이동이 끝난다.
                 lost = False
                 while True:
+                    # 같은 말판 판정은 좌표 기준이다. 합류
+                    # 지점처럼 경로가 달라도 같은 칸이면 전투한다.
                     opponents = [q for q in range(player_count)
                                  if q != player
-                                 and positions[q] == positions[player]]
+                                 and coord(routes, positions[q])
+                                 == coord(routes, positions[player])]
                     if not opponents:
                         break
                     while True:

@@ -25,13 +25,14 @@ VERSION = 1
 # 메인 클라이언트 PAK에서 가져오는 UI 자원. Dice 밖 자원이라
 # --client-dir를 줄 때만 들어간다. 없으면 앱이 기존 화면으로 폴백한다.
 # CardData: 체스맨 초상 chm_*.gif 전부. MainFrame: 로고/벽지 일부.
-# Registry: 아바타 BAva 14종.
+# Registry: 치비 아바타 SAva 14종.
 CLIENT_ENTRIES = {
     "CardData.pak": None,  # 전부
     "MainFrame.pak": {"SnapLogo.gif", "Title.gif", "wallpaper.gif",
                       "Pannel.gif"},
-    # Registry: 플레이어 아바타 전신 일러스트 BAva 14종만.
-    "Registry.pak": {f"BAva{n:02d}.gif" for n in
+    # Registry: 플레이어 치비 아바타 SAva 14종만.
+    # 전신 일러스트 BAva는 양옆 패널 아바타가 아니라 넣지 않는다.
+    "Registry.pak": {f"SAva{n:02d}.gif" for n in
                      list(range(7)) + list(range(80, 87))},
 }
 
