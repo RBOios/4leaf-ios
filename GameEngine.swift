@@ -2021,25 +2021,25 @@ struct GameEngine {
 
     private mutating func summonKeeper(player: Int,
                                        effect: CardKind.Effect) {
-        let name: String
+        let keeperName: String
         let defense: Int
         switch effect {
         case .keeperA:
             if rng.die(sides: 2) == 1 {
-                name = "마장기"; defense = 6
+                keeperName = "마장기"; defense = 6
             } else {
-                name = "쿠르거"; defense = 4
+                keeperName = "쿠르거"; defense = 4
             }
         case .keeperB:
-            name = "키퍼 B"; defense = 3
+            keeperName = "키퍼 B"; defense = 3
         default:
-            name = "키퍼 C"; defense = 2
+            keeperName = "키퍼 C"; defense = 2
         }
         keepers.append(KeeperState(
-            id: nextKeeperID, owner: player, name: name,
+            id: nextKeeperID, owner: player, name: keeperName,
             defenseDice: defense, position: players[player].position))
         nextKeeperID += 1
-        log("\(name(player)) \(name) 소환 (방어 주사위 \(defense))",
+        log("\(name(player)) \(keeperName) 소환 (방어 주사위 \(defense))",
             sound: .battle)
     }
 
