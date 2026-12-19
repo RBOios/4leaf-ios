@@ -710,6 +710,46 @@ enum DiceTheme {
     static let pink = Color(red: 0.95, green: 0.30, blue: 0.75)
 }
 
+// 주사위 한 개. 눈 개수만큼 점을 찍는다.
+struct DieView: View {
+    let value: Int
+    var size: CGFloat = 48
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.18)
+                .fill(.white)
+                .overlay(RoundedRectangle(cornerRadius: size * 0.18)
+                    .stroke(.black.opacity(0.35), lineWidth: 1))
+            ForEach(Array(pipOffsets.enumerated()), id: \.offset) { _, offset in
+                Circle()
+                    .fill(value == 1 ? Color.red : Color.black)
+                    .frame(width: size * 0.16, height: size * 0.16)
+                    .offset(x: offset.x * size, y: offset.y * size)
+            }
+        }
+        .frame(width: size, height: size)
+    }
+
+    private var pipOffsets: [CGPoint] {
+        let a: CGFloat = 0.26
+        switch value {
+        case 1: return [CGPoint(x: 0, y: 0)]
+        case 2: return [CGPoint(x: -a, y: -a), CGPoint(x: a, y: a)]
+        case 3: return [CGPoint(x: -a, y: -a), CGPoint(x: 0, y: 0),
+                        CGPoint(x: a, y: a)]
+        case 4: return [CGPoint(x: -a, y: -a), CGPoint(x: a, y: -a),
+                        CGPoint(x: -a, y: a), CGPoint(x: a, y: a)]
+        case 5: return [CGPoint(x: -a, y: -a), CGPoint(x: a, y: -a),
+                        CGPoint(x: 0, y: 0),
+                        CGPoint(x: -a, y: a), CGPoint(x: a, y: a)]
+        default: return [CGPoint(x: -a, y: -a), CGPoint(x: a, y: -a),
+                         CGPoint(x: -a, y: 0), CGPoint(x: a, y: 0),
+                         CGPoint(x: -a, y: a), CGPoint(x: a, y: a)]
+        }
+    }
+}
+
 // dice.pak UI 자원 한 장. 없으면 아무것도 그리지 않는다(폴백은 호출 쪽).
 struct DiceResourceImage: View {
     @EnvironmentObject private var store: ArchiveStore
