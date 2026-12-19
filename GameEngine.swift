@@ -397,6 +397,9 @@ struct RouteGraph: Codable, Equatable {
 struct SeededRNG: Codable {
     private var state: UInt64
 
+    // 방 대전 동기화 체크섬용. 상태 자체를 바꾸지는 않는다.
+    var stateValue: UInt64 { state }
+
     init(seed: UInt64) {
         state = seed == 0 ? 0x9E37_79B9_7F4A_7C15 : seed
     }
@@ -800,6 +803,87 @@ struct GameEngine {
     var winner: Int? {
         if case .finished(let winner) = phase { return winner }
         return nil
+    }
+
+    // 방 대전에서 양쪽 상태가 같은지 비교하는 체크섬.
+    // 딕셔너리/집합은 정렬해서 넣으므로 기기마다 같은 값이 나온다.
+    var syncChecksum: String {
+        var parts: [String] = [
+            "turn=\(turn)", "rng=\(rng.stateValue)",
+            "actions=\(actionLog.count)", "events=\(events.count)",
+            "attr=\(mapAttribute.rawValue)",
+        ]
+        switch phase {
+        case .awaitingRoll(let player):
+            parts.append("phase=roll:\(player)")
+        case .awaitingBranch(let player, let unit, let options, let remaining):
+            let optionText = options.map { "\($0.route)-\($0.index)" }
+                .joined(separator: ",")
+            parts.append(
+                "phase=branch:\(player):\(unit):\(remaining):\(optionText)")
+        case .awaitingJoin(let player, let prompt):
+            parts.append(
+                "phase=join:\(player):\(prompt.activeUnitID):\(prompt.candidateUnitID)")
+        case .awaitingBattle(let player, let context):
+            let used = context.usedCardPlayers.sorted()
+                .map(String.init).joined(separator: ",")
+            let triggered = context.triggeredEffects.sorted()
+                .joined(separator: ",")
+            parts.append(
+                "phase=battle:\(player):\(context.attacker)"
+                + ":\(context.defenderPlayer ?? -1)"
+                + ":\(context.stage.rawValue):\(context.decisionPlayer)"
+                + ":\(context.attackTotal):\(context.defenseTotal)"
+                + ":used=\(used):fx=\(triggered)")
+        case .finished(let winner):
+            parts.append("phase=finished:\(winner)")
+        }
+        for player in players {
+            let units = player.units.map { unit in
+                let members = unit.members.map { String($0.id) }
+                    .joined(separator: "+")
+                let effects = unit.effects.map {
+                    "\($0.kind.rawValue):\($0.remainingTurns):\($0.magnitude):\($0.sourceMemberID)"
+                }.joined(separator: ",")
+                let penalties = unit.permanentDicePenalty
+                    .sorted { $0.key < $1.key }
+                    .map { "\($0.key)=\($0.value)" }
+                    .joined(separator: ",")
+                return "\(unit.id)[\(members)]@\(unit.position.route)-\(unit.position.index)"
+                    + " jail=\(unit.jailedTurns) bias=\(unit.nextRollBias)"
+                    + " fx=\(effects) pen=\(penalties)"
+                    + " hist=\(unit.history.count)"
+            }.joined(separator: ";")
+            let cards = player.cards.map { String($0.id) }
+                .joined(separator: ",")
+            parts.append(
+                "p\(player.id) active=\(player.activeUnitIndex)"
+                + " gauge=\(player.abilityGauge) cards=\(cards)"
+                + " wisdom=\(player.wisdomRings) peace=\(player.peaceTurns)"
+                + " arma=\(player.armageddonTurns)"
+                + " cardUsed=\(player.cardUsedThisTurn) units=\(units)")
+        }
+        parts.append("keepers=" + keepers.map {
+            "\($0.id):\($0.owner)@\($0.position.route)-\($0.position.index)"
+        }.joined(separator: ","))
+        parts.append("bombs=" + bombs.map {
+            "\($0.id):\($0.owner)@\($0.position.route)-\($0.position.index)"
+        }.joined(separator: ","))
+        parts.append("tiles=" + tileOverrides
+            .sorted {
+                ($0.key.route, $0.key.index) < ($1.key.route, $1.key.index)
+            }
+            .map { "\($0.key.route)-\($0.key.index)=\($0.value.rawValue)" }
+            .joined(separator: ","))
+        parts.append("declined=" + declinedJoins.sorted()
+            .joined(separator: ","))
+        // FNV-1a 64비트
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in parts.joined(separator: "|").utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 0x0000_0100_0000_01b3
+        }
+        return String(format: "%016llx", hash)
     }
 
     // 플레이어 말 중 목표까지 가장 가까운 거리(칸). UI 진행도 표시용.

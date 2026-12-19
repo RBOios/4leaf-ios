@@ -11,11 +11,18 @@ targets:
       - path: FourLeafApp.swift
       - path: GameEngine.swift
       - path: SoundManager.swift
+      - path: Multiplayer.swift
       - path: AppIcon.png
         buildPhase: resources
+    dependencies:
+      - sdk: MultipeerConnectivity.framework
     info:
       path: Info.plist
       properties:
+        NSLocalNetworkUsageDescription: 같은 와이파이에서 기기끼리 방을 만들어 대전하는 데 써.
+        NSBonjourServices:
+          - _4leaf-room._tcp
+          - _4leaf-room._udp
         CFBundleDisplayName: 4LEAF
         CFBundleIcons:
           CFBundlePrimaryIcon:

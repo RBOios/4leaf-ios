@@ -738,6 +738,18 @@ struct ContentView: View {
                                 }
                             }
                         }
+                        Section("방 대전") {
+                            NavigationLink {
+                                RoomLobbyView()
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("로컬 방 대전")
+                                    Text("같은 와이파이에서 기기 2대로 대전해")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
                         Section("맵") {
                             ForEach(store.maps) { info in
                                 NavigationLink(value: info) {
@@ -934,6 +946,28 @@ struct BoardView: View {
     @EnvironmentObject private var store: ArchiveStore
     let info: MapInfo
     var resumeSlot: Int? = nil
+    // 방 대전이면 세션과 시작 설정이 들어온다. 오프라인이면 nil이다.
+    @ObservedObject var room: RoomSession
+    var roomSetup: RoomGameSetup? = nil
+
+    init(info: MapInfo, resumeSlot: Int? = nil,
+         room: RoomSession? = nil, roomSetup: RoomGameSetup? = nil) {
+        self.info = info
+        self.resumeSlot = resumeSlot
+        self.roomSetup = roomSetup
+        _room = ObservedObject(wrappedValue: room ?? .inert)
+    }
+
+    // 이 기기가 조작하는 플레이어. 오프라인은 0, 방에서는
+    // 호스트 0 / 게스트 1이다.
+    private var localPlayerID: Int {
+        roomSetup == nil ? 0 : room.localPlayerIndex
+    }
+    private var isRoomGame: Bool { roomSetup != nil }
+    // 방에서 지금 결정할 수 있는 상태인지 (연결 + 호스트 응답 대기 아님)
+    private var canDecide: Bool {
+        !isRoomGame || (room.isConnected && !pendingGuestAction)
+    }
 
     @State private var mapData: MapData?
     @State private var graph: RouteGraph?
@@ -964,6 +998,10 @@ struct BoardView: View {
     @State private var skipRequested = false
     @State private var visibleEventLimit: Int?
     @State private var playbackTask: Task<Void, Never>?
+    // 방 대전: 게스트 행동 요청의 호스트 응답 대기, 연출 중 도착한
+    // 원격 메시지 대기열.
+    @State private var pendingGuestAction = false
+    @State private var pendingRoomMessages: [RoomMessage] = []
     // 카메라
     @State private var viewSize: CGSize = .zero
     @State private var fitScale: CGFloat = 1
@@ -1023,11 +1061,17 @@ struct BoardView: View {
             .onAppear {
                 viewSize = geometry.size
                 if mapData == nil { load(size: geometry.size) }
+                // 보드 화면에 들어오기 전에 도착한 원격 행동 처리.
+                drainRoomMessages()
                 store.audio.playBoardBGM(mapID: info.id, category: info.category)
             }
             .onDisappear {
                 playbackTask?.cancel()
+                if isRoomGame { room.leave() }
                 if store.archive != nil { store.audio.playMenuBGM() }
+            }
+            .onChange(of: room.inboundVersion) { _ in
+                drainRoomMessages()
             }
             .onChange(of: geometry.size) { newSize in
                 viewSize = newSize
@@ -1067,14 +1111,16 @@ struct BoardView: View {
         }
         .sheet(isPresented: $showingCards) {
             if let engine {
-                CardHandView(engine: engine, unit: selectedUnit) { action in
+                CardHandView(engine: engine, player: localPlayerID,
+                             unit: selectedUnit) { action in
                     apply(action)
                 }
             }
         }
         .sheet(isPresented: $showingAbilities) {
             if let engine {
-                AbilityView(engine: engine, unit: selectedUnit) { action in
+                AbilityView(engine: engine, player: localPlayerID,
+                            unit: selectedUnit) { action in
                     apply(action)
                 }
             }
@@ -1085,6 +1131,12 @@ struct BoardView: View {
     private var gamePanel: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let engine {
+                if isRoomGame {
+                    Text(roomStatusText)
+                        .font(.caption.bold())
+                        .foregroundStyle(room.isConnected
+                                         ? .white.opacity(0.85) : .orange)
+                }
                 Text(isAnimating ? (bannerText ?? "연출 중…") : statusText(engine))
                     .font(.headline)
                     .foregroundStyle(.white)
@@ -1095,10 +1147,10 @@ struct BoardView: View {
                         .foregroundStyle(.white.opacity(0.85))
                         .lineLimit(1)
                 }
-                if engine.players[0].units.count > 1 {
+                if engine.players[localPlayerID].units.count > 1 {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
-                            ForEach(Array(engine.players[0].units.enumerated()),
+                            ForEach(Array(engine.players[localPlayerID].units.enumerated()),
                                     id: \.offset) { index, unit in
                                 Button(unitLabel(unit)) {
                                     selectedUnit = index
@@ -1110,9 +1162,9 @@ struct BoardView: View {
                         }
                     }
                 }
-                if !isAnimating,
+                if !isAnimating, canDecide,
                    case .awaitingJoin(let player, let prompt) = engine.phase,
-                   engine.players[player].kind == .human {
+                   player == localPlayerID {
                     Text("\(prompt.candidateNames.joined(separator: ", "))와(과) 합류할까?")
                         .font(.subheadline.bold())
                         .foregroundStyle(.white)
@@ -1135,28 +1187,28 @@ struct BoardView: View {
                             .font(.caption)
                             .foregroundStyle(.white.opacity(0.8))
                     }
-                    if !isAnimating,
+                    if !isAnimating, canDecide,
                        case .awaitingRoll(let player) = engine.phase,
-                       engine.players[player].kind == .human {
+                       player == localPlayerID {
                         Button("카드") { showingCards = true }
                             .buttonStyle(.bordered)
                         Button("어빌리티") { showingAbilities = true }
                             .buttonStyle(.bordered)
-                            .disabled(engine.players[0].abilityGauge < 100)
+                            .disabled(engine.players[localPlayerID].abilityGauge < 100)
                     }
-                    if !isAnimating,
+                    if !isAnimating, canDecide,
                        case .awaitingRoll(let player) = engine.phase,
-                       engine.players[player].kind == .human {
+                       player == localPlayerID {
                         Button("주사위 굴리기") {
                             let unit = min(selectedUnit,
-                                           engine.players[0].units.count - 1)
+                                           engine.players[localPlayerID].units.count - 1)
                             apply(.roll(unit: unit))
                         }
                         .buttonStyle(.borderedProminent)
                     }
-                    if !isAnimating,
+                    if !isAnimating, canDecide,
                        case .awaitingBranch(let player, _, let options, _) = engine.phase,
-                       engine.players[player].kind == .human {
+                       player == localPlayerID {
                         ForEach(Array(options.enumerated()), id: \.offset) { index, option in
                             Button(branchLabel(option)) {
                                 apply(.chooseBranch(index))
@@ -1164,7 +1216,7 @@ struct BoardView: View {
                             .buttonStyle(.borderedProminent)
                         }
                     }
-                    if !isAnimating, engine.winner != nil {
+                    if !isAnimating, !isRoomGame, engine.winner != nil {
                         Button("다시 시작") {
                             startGame(roster: lastRoster, budget: lastBudget,
                                       playerCount: lastPlayerCount,
@@ -1174,8 +1226,15 @@ struct BoardView: View {
                         Button("파티 바꾸기") { showingPartySelection = true }
                             .buttonStyle(.bordered)
                     }
+                    if isRoomGame, room.isHost, !room.isConnected,
+                       !isAnimating, engine.winner == nil,
+                       engine.currentPlayer == 1,
+                       let action = engine.computerAction() {
+                        Button("컴퓨터가 대신 진행") { apply(action) }
+                            .buttonStyle(.bordered)
+                    }
                     Spacer()
-                    Text("카드 \(engine.players[0].cards.count)장 · 게이지 \(engine.players[0].abilityGauge)%")
+                    Text("카드 \(engine.players[localPlayerID].cards.count)장 · 게이지 \(engine.players[localPlayerID].abilityGauge)%")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.85))
                 }
@@ -1185,13 +1244,15 @@ struct BoardView: View {
                         .font(.subheadline)
                         .foregroundStyle(.orange)
                 }
-                HStack {
-                    Button("체스맨 선택하고 게임 시작") {
-                        showingPartySelection = true
+                if !isRoomGame {
+                    HStack {
+                        Button("체스맨 선택하고 게임 시작") {
+                            showingPartySelection = true
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(graph == nil)
+                        Spacer()
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(graph == nil)
-                    Spacer()
                 }
             }
         }
@@ -1212,9 +1273,11 @@ struct BoardView: View {
                             .fill(playerColor(player.id))
                             .frame(width: 10, height: 10)
                         VStack(alignment: .leading, spacing: 0) {
-                            Text(player.displayName.isEmpty
+                            Text((player.displayName.isEmpty
                                  ? "플레이어 \(player.id + 1)"
                                  : player.displayName)
+                                 + (isRoomGame && player.id == localPlayerID
+                                    ? " (나)" : ""))
                                 .font(.caption.bold())
                             Text(playerSummary(engine, player: player))
                                 .font(.caption2)
@@ -1244,7 +1307,7 @@ struct BoardView: View {
 
     // 진행 중 게임을 슬롯에 자동 저장한다. 끝나면 슬롯을 비운다.
     private func persistSave() {
-        guard let engine else { return }
+        guard !isRoomGame, let engine else { return }
         if engine.winner != nil {
             SaveStore.delete(slot: saveSlot)
             return
@@ -1325,7 +1388,7 @@ struct BoardView: View {
                     .font(.subheadline)
                     .foregroundStyle(.white)
             }
-            if engine.players[player].kind == .human {
+            if player == localPlayerID, canDecide {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(Array(engine.battleCards(player: player)
@@ -1340,16 +1403,30 @@ struct BoardView: View {
                     }
                 }
             } else {
-                Text("\(engine.players[player].displayName)가 전투 카드를 고르는 중")
+                Text(player == localPlayerID
+                     ? "연결을 기다리는 중이야"
+                     : "\(engine.players[player].displayName)가 전투 카드를 고르는 중")
                     .font(.caption)
                     .foregroundStyle(.white.opacity(0.85))
             }
         }
     }
 
+    private var roomStatusText: String {
+        if !room.isConnected {
+            return room.statusMessage.isEmpty
+                ? "연결이 끊겼어. 다시 붙으면 이어서 할 수 있어."
+                : room.statusMessage
+        }
+        if pendingGuestAction { return "호스트 응답을 기다리는 중이야." }
+        return room.isHost
+            ? "방 대전 · 호스트 · \(room.peerName)와(과) 대전 중"
+            : "방 대전 · \(room.peerName) 방"
+    }
+
     private func statusText(_ engine: GameEngine) -> String {
         if let winner = engine.winner {
-            return winner == 0 ? "승리!"
+            return winner == localPlayerID ? "승리!"
                 : "\(engine.players[winner].displayName) 승리"
         }
         let current = engine.currentPlayer ?? 0
@@ -1358,12 +1435,12 @@ struct BoardView: View {
             return "\(engine.turn)턴 · 전투 · \(stage)"
         }
         if case .awaitingJoin = engine.phase {
-            let who = engine.players[current].kind == .computer
-                ? engine.players[current].displayName : "내"
+            let who = current == localPlayerID
+                ? "내" : engine.players[current].displayName
             return "\(engine.turn)턴 · \(who) 차례 · 합류 선택"
         }
-        let who = engine.players[current].kind == .computer
-            ? engine.players[current].displayName : "내"
+        let who = current == localPlayerID
+            ? "내" : engine.players[current].displayName
         let party = engine.players[current].party.map(\.name)
             .joined(separator: ", ")
         return "\(engine.turn)턴 · \(who) 차례 · \(party)"
@@ -1428,30 +1505,58 @@ struct BoardView: View {
         persistSave()
     }
 
+    // 결정 입력의 진입점. 방 대전 게스트는 직접 적용하지 않고
+    // 호스트에게 요청만 보낸다. 호스트/오프라인은 여기서 적용한다.
     private func apply(_ action: GameAction) {
         guard !isAnimating, engine != nil else { return }
+        if isRoomGame, !room.isHost {
+            guard room.isConnected, !pendingGuestAction,
+                  engine?.currentPlayer == localPlayerID else { return }
+            pendingGuestAction = true
+            room.requestAction(action)
+            return
+        }
+        applyAuthoritative(action, broadcast: isRoomGame)
+    }
+
+    // 엔진에 행동을 적용하고 연출을 재생한다. 받아들여지지 않은
+    // 행동(행동 로그에 안 남은 것)은 상태를 바꾸지 않고 버린다.
+    @discardableResult
+    private func applyAuthoritative(_ action: GameAction,
+                                    broadcast: Bool) -> Bool {
+        guard !isAnimating, var probe = engine else { return false }
         if displayPositions.isEmpty { syncDisplayPositions() }
-        let before = engine?.events.count ?? 0
+        let before = probe.events.count
+        let logBefore = probe.actionLog.count
         // 컴퓨터 행동 연출은 인원이 많을수록 빠르게 재생한다.
-        if let actor = engine?.currentPlayer,
-           engine?.players[actor].kind == .computer {
-            playbackSpeed = (engine?.players.count ?? 2) > 4 ? 0.55 : 0.75
+        if let actor = probe.currentPlayer,
+           probe.players[actor].kind == .computer {
+            playbackSpeed = probe.players.count > 4 ? 0.55 : 0.75
         } else {
             playbackSpeed = 1
         }
-        engine?.apply(action)
-        guard let engine else { return }
-        persistSave()
-        if selectedUnit >= engine.players[0].units.count {
-            selectedUnit = max(0, engine.players[0].units.count - 1)
+        probe.apply(action)
+        guard probe.actionLog.count > logBefore else { return false }
+        engine = probe
+        if broadcast {
+            // 연출 재생 전에 전파해 상대 기기도 같이 재생하게 한다.
+            room.broadcastApplied(action: action,
+                                  checksum: probe.syncChecksum)
         }
+        persistSave()
+        if selectedUnit >= probe.players[localPlayerID].units.count {
+            selectedUnit = max(
+                0, probe.players[localPlayerID].units.count - 1)
+        }
+        let engine = probe
         let newEvents = Array(engine.events.dropFirst(before))
         let steps = newEvents.filter { $0.presentation != nil }
         if steps.isEmpty {
             store.audio.play(cues: newEvents.compactMap(\.sound))
             syncDisplayPositions()
             finishPlaybackSideEffects()
-            return
+            processPendingRoomMessages()
+            return true
         }
         // 연출이 끝날 때까지 결정 UI와 컴퓨터 턴을 멈춘다.
         // 엔진은 이미 중단 지점(합류/분기/전투)까지 진행한 상태다.
@@ -1469,10 +1574,93 @@ struct BoardView: View {
         playbackTask = Task { @MainActor in
             await playSteps(steps, trailingCues: trailingCues)
         }
+        return true
+    }
+
+    // MARK: 방 대전 메시지 처리
+
+    private func drainRoomMessages() {
+        pendingRoomMessages.append(contentsOf: room.takeInbound())
+        processPendingRoomMessages()
+    }
+
+    // 연출 재생 중에는 원격 행동을 순서대로 쌓아뒀다 끝나면 적용한다.
+    private func processPendingRoomMessages() {
+        guard isRoomGame, !isAnimating,
+              !pendingRoomMessages.isEmpty else { return }
+        let message = pendingRoomMessages.removeFirst()
+        switch message {
+        case .actionRequest(let baseSeq, let action):
+            // 호스트만 받는다. 게스트 차례 결정이고 순서가 맞을 때만
+            // 적용하고, 아니면 스냅샷으로 상대 상태를 맞춘다.
+            guard room.isHost, let engine,
+                  engine.currentPlayer == 1,
+                  baseSeq == room.lastAppliedSeq,
+                  applyAuthoritative(action, broadcast: true)
+            else {
+                if room.isHost, let engine {
+                    room.sendSnapshot(engine: engine)
+                }
+                processPendingRoomMessages()
+                return
+            }
+        case .actionApplied(let seq, let action, let checksum):
+            // 게스트만 받는다. 번호가 어긋나면 스냅샷을 요청한다.
+            pendingGuestAction = false
+            guard !room.isHost else { break }
+            guard seq == room.lastAppliedSeq + 1 else {
+                room.requestSnapshot()
+                break
+            }
+            if applyAuthoritative(action, broadcast: false) {
+                room.noteApplied(seq: seq)
+                if engine?.syncChecksum != checksum {
+                    room.requestSnapshot()
+                }
+            } else {
+                room.requestSnapshot()
+            }
+        case .snapshotRequest:
+            if room.isHost, let engine {
+                room.sendSnapshot(engine: engine)
+            }
+            processPendingRoomMessages()
+            return
+        case .snapshot(let seq, let snapshotEngine, _):
+            if !room.isHost {
+                pendingGuestAction = false
+                playbackTask?.cancel()
+                isAnimating = false
+                activeSegment = nil
+                highlight = nil
+                diceOverlay = nil
+                bannerText = nil
+                visibleEventLimit = nil
+                engine = snapshotEngine
+                room.resetAppliedSeq(seq)
+                if selectedUnit
+                    >= snapshotEngine.players[localPlayerID].units.count {
+                    selectedUnit = max(
+                        0, snapshotEngine.players[localPlayerID]
+                            .units.count - 1)
+                }
+                syncDisplayPositions()
+                finishPlaybackSideEffects()
+            }
+            processPendingRoomMessages()
+            return
+        default:
+            processPendingRoomMessages()
+            return
+        }
+        // 행동 적용으로 연출이 시작됐으면 끝나고 이어서 처리한다.
+        if !isAnimating {
+            processPendingRoomMessages()
+        }
     }
 
     private func finishPlaybackSideEffects() {
-        if let winner = engine?.winner, winner != 0 {
+        if let winner = engine?.winner, winner != localPlayerID {
             store.audio.playLoseBGM()
         }
     }
@@ -1511,6 +1699,7 @@ struct BoardView: View {
             store.audio.play(cues: trailingCues)
         }
         finishPlaybackSideEffects()
+        processPendingRoomMessages()
     }
 
     @MainActor
@@ -1672,6 +1861,8 @@ struct BoardView: View {
     }
 
     private func runComputerTurns() async {
+        // 방 대전에서는 호스트만 컴퓨터를 굴려 전파한다.
+        guard !isRoomGame || room.isHost else { return }
         // 연출 재생 중에는 멈추고, 끝나면 task가 다시 돌아 이어간다.
         while !isAnimating, let current = engine,
               let player = current.currentPlayer,
@@ -1736,6 +1927,40 @@ struct BoardView: View {
         syncDisplayPositions()
     }
 
+    private func startRoomGame(setup: RoomGameSetup,
+                               graph: RouteGraph) {
+        let byID = Dictionary(uniqueKeysWithValues:
+            store.chessmen().map { ($0.id, $0) })
+        let parties = setup.parties.map { ids in
+            ids.compactMap { byID[$0] }
+        }
+        guard parties.count == setup.parties.count,
+              zip(parties, setup.parties).allSatisfy({ pair in
+                  pair.0.count == pair.1.count && !pair.0.isEmpty
+              }),
+              setup.names.count == parties.count
+        else {
+            loadError = "상대 파티 체스맨을 지금 dice.pak에서 찾을 수 없어. 같은 dice.pak인지 확인해줘."
+            return
+        }
+        lastBudget = setup.budget
+        lastPlayerCount = parties.count
+        lastRoster = parties[localPlayerID]
+        selectedUnit = 0
+        // 양쪽 엔진이 완전히 같아야 체크섬이 맞으므로 사람 둘 다
+        // .human으로 두고, 조작 권한은 localPlayerID로 가른다.
+        engine = GameEngine(
+            graph: graph,
+            playerKinds: parties.indices.map {
+                $0 < 2 ? .human : .computer
+            },
+            parties: parties,
+            cardPool: store.cardPool(),
+            seed: setup.seed,
+            playerNames: setup.names)
+        syncDisplayPositions()
+    }
+
     private func load(size: CGSize) {
         do {
             let data = try store.mapData(for: info)
@@ -1743,7 +1968,9 @@ struct BoardView: View {
             let loadedGraph = try store.routeGraph(for: info, map: data)
             graph = loadedGraph
             fitBoard(data, size: size)
-            if let resumeSlot {
+            if let roomSetup {
+                startRoomGame(setup: roomSetup, graph: loadedGraph)
+            } else if let resumeSlot {
                 resumeGame(slot: resumeSlot, graph: loadedGraph)
             }
         } catch {
@@ -2009,6 +2236,7 @@ struct CardHandView: View {
     @EnvironmentObject private var store: ArchiveStore
     @Environment(\.dismiss) private var dismiss
     let engine: GameEngine
+    var player: Int = 0
     let unit: Int
     let onAction: (GameAction) -> Void
 
@@ -2034,11 +2262,11 @@ struct CardHandView: View {
                         Stepper("\(fourSteps)칸", value: $fourSteps, in: 1...4)
                     }
                 }
-                Section("소지 카드 \(engine.players[0].cards.count)장") {
-                    if engine.players[0].cards.isEmpty {
+                Section("소지 카드 \(engine.players[player].cards.count)장") {
+                    if engine.players[player].cards.isEmpty {
                         Text("카드가 없어").foregroundStyle(.secondary)
                     }
-                    ForEach(Array(engine.players[0].cards.enumerated()),
+                    ForEach(Array(engine.players[player].cards.enumerated()),
                             id: \.offset) { _, card in
                         HStack(spacing: 12) {
                             if let frame = store.cardFrame(id: card.id) {
@@ -2072,7 +2300,7 @@ struct CardHandView: View {
                             }
                             .buttonStyle(.borderedProminent)
                             .disabled(!engine.canUseCard(
-                                player: 0, card: card, unit: unit))
+                                player: player, card: card, unit: unit))
                         }
                     }
                 }
@@ -2099,21 +2327,22 @@ struct CardHandView: View {
 struct AbilityView: View {
     @Environment(\.dismiss) private var dismiss
     let engine: GameEngine
+    var player: Int = 0
     let unit: Int
     let onAction: (GameAction) -> Void
 
     @State private var warpSteps = 3
 
     private var members: [Chessman] {
-        engine.players[0].units.indices.contains(unit)
-            ? engine.players[0].units[unit].members : []
+        engine.players[player].units.indices.contains(unit)
+            ? engine.players[player].units[unit].members : []
     }
 
     var body: some View {
         NavigationStack {
             List {
                 Section {
-                    Text("어빌리티 게이지 \(engine.players[0].abilityGauge)% · 100%에서 발동하면 0%가 돼.")
+                    Text("어빌리티 게이지 \(engine.players[player].abilityGauge)% · 100%에서 발동하면 0%가 돼.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Stepper("자유 이동 \(warpSteps)칸", value: $warpSteps,
@@ -2138,7 +2367,7 @@ struct AbilityView: View {
                             }
                             .buttonStyle(.borderedProminent)
                             .disabled(!engine.canUseAbility(
-                                player: 0, unit: unit, member: member))
+                                player: player, unit: unit, member: member))
                         }
                     }
                 }
@@ -2169,6 +2398,7 @@ struct PartySelectionView: View {
     let initialBudget: Int
     let initialPlayerCount: Int
     let initialSlot: Int
+    var roomMode: Bool = false
     let onStart: ([Chessman], Int, Int, Int) -> Void
 
     @State private var budget: Int
@@ -2188,11 +2418,13 @@ struct PartySelectionView: View {
 
     init(initialRoster: [Chessman], initialBudget: Int,
          initialPlayerCount: Int, initialSlot: Int,
+         roomMode: Bool = false,
          onStart: @escaping ([Chessman], Int, Int, Int) -> Void) {
         self.initialRoster = initialRoster
         self.initialBudget = initialBudget
         self.initialPlayerCount = initialPlayerCount
         self.initialSlot = initialSlot
+        self.roomMode = roomMode
         self.onStart = onStart
         _budget = State(initialValue: initialBudget)
         _playerCount = State(initialValue: min(8, max(2, initialPlayerCount)))
@@ -2243,7 +2475,7 @@ struct PartySelectionView: View {
                     Button("취소") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("게임 시작") {
+                    Button(roomMode ? "파티 확정" : "게임 시작") {
                         onStart(selected, budget, playerCount, slot)
                         dismiss()
                     }
@@ -2261,21 +2493,28 @@ struct PartySelectionView: View {
                 }
             }
             .pickerStyle(.segmented)
+            .disabled(roomMode)
 
-            Stepper("전체 인원 \(playerCount)명 (나 + 컴퓨터 \(playerCount - 1)명)",
-                    value: $playerCount, in: 2...8)
-            HStack {
-                Text("저장 슬롯")
-                Picker("저장 슬롯", selection: $slot) {
-                    ForEach(1...SaveStore.slotCount, id: \.self) { value in
-                        Text("\(value)").tag(value)
+            if roomMode {
+                Text("방 대전 파티야. 소환 수치 제한은 호스트 설정을 따라.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                Stepper("전체 인원 \(playerCount)명 (나 + 컴퓨터 \(playerCount - 1)명)",
+                        value: $playerCount, in: 2...8)
+                HStack {
+                    Text("저장 슬롯")
+                    Picker("저장 슬롯", selection: $slot) {
+                        ForEach(1...SaveStore.slotCount, id: \.self) { value in
+                            Text("\(value)").tag(value)
+                        }
                     }
+                    .pickerStyle(.segmented)
                 }
-                .pickerStyle(.segmented)
+                Text("진행 중 게임은 고른 슬롯에 자동 저장돼. 같은 슬롯의 이전 저장은 덮어써.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
-            Text("진행 중 게임은 고른 슬롯에 자동 저장돼. 같은 슬롯의 이전 저장은 덮어써.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
 
             HStack {
                 Text("선택 \(selected.count)/\(PartyRules.maxRoster)명")
