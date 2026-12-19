@@ -564,6 +564,10 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
         }
     }
 
+    func cardFrame(id: Int) -> SpriteFrame? {
+        spriteFrame(entry: String(format: "CRD/%04d.crd", id))
+    }
+
     func tileFrame(file: String) -> SpriteFrame? {
         spriteFrame(entry: "TIS/" + file)
     }
@@ -701,6 +705,8 @@ struct BoardView: View {
     @State private var engine: GameEngine?
     @State private var loadError: String?
     @State private var showingPartySelection = false
+    @State private var showingCards = false
+    @State private var showingAbilities = false
     @State private var selectedUnit = 0
     @State private var lastRoster: [Chessman] = []
     @State private var lastBudget = PartyRules.defaultBudget
@@ -768,6 +774,20 @@ struct BoardView: View {
                 startGame(roster: roster, budget: budget)
             }
         }
+        .sheet(isPresented: $showingCards) {
+            if let engine {
+                CardHandView(engine: engine, unit: selectedUnit) { action in
+                    apply(action)
+                }
+            }
+        }
+        .sheet(isPresented: $showingAbilities) {
+            if let engine {
+                AbilityView(engine: engine, unit: selectedUnit) { action in
+                    apply(action)
+                }
+            }
+        }
     }
 
 @ViewBuilder
@@ -809,7 +829,18 @@ struct BoardView: View {
                             .buttonStyle(.bordered)
                     }
                 }
+                if case .awaitingBattle(let player, let context) = engine.phase {
+                    battlePanel(engine: engine, player: player, context: context)
+                }
                 HStack(spacing: 10) {
+                    if case .awaitingRoll(let player) = engine.phase,
+                       engine.players[player].kind == .human {
+                        Button("카드") { showingCards = true }
+                            .buttonStyle(.bordered)
+                        Button("어빌리티") { showingAbilities = true }
+                            .buttonStyle(.bordered)
+                            .disabled(engine.players[0].abilityGauge < 100)
+                    }
                     if case .awaitingRoll(let player) = engine.phase,
                        engine.players[player].kind == .human {
                         Button("주사위 굴리기") {
@@ -856,11 +887,50 @@ struct BoardView: View {
         .background(.black.opacity(0.55))
     }
 
+    @ViewBuilder
+    private func battlePanel(engine: GameEngine, player: Int,
+                             context: BattleContext) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if context.stage == .response {
+                Text("공격 \(context.attackRolls) 합 \(context.attackTotal) vs 방어 \(context.defenseRolls) 합 \(context.defenseTotal)")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(.white)
+            } else {
+                Text("전투 카드를 낼 수 있어 (발키리의창/자폭)")
+                    .font(.subheadline)
+                    .foregroundStyle(.white)
+            }
+            if engine.players[player].kind == .human {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(Array(engine.battleCards(player: player)
+                            .enumerated()), id: \.offset) { _, card in
+                            Button(card.name) {
+                                apply(.battleCard(cardID: card.id))
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                        Button("카드 안 냄") { apply(.passBattle) }
+                            .buttonStyle(.bordered)
+                    }
+                }
+            } else {
+                Text("컴퓨터가 전투 카드를 고르는 중")
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.85))
+            }
+        }
+    }
+
     private func statusText(_ engine: GameEngine) -> String {
         if let winner = engine.winner {
             return winner == 0 ? "승리!" : "컴퓨터 승리"
         }
         let current = engine.currentPlayer ?? 0
+        if case .awaitingBattle(_, let context) = engine.phase {
+            let stage = context.stage == .preRoll ? "주사위 굴리기 전" : "주사위 결과"
+            return "\(engine.turn)턴 · 전투 · \(stage)"
+        }
         if case .awaitingJoin = engine.phase {
             let who = engine.players[current].kind == .computer ? "컴퓨터" : "내"
             return "\(engine.turn)턴 · \(who) 차례 · 합류 선택"
@@ -1072,6 +1142,29 @@ struct BoardView: View {
                     }
                 }
             }
+            for keeper in engine.keepers {
+                let node = graph.node(keeper.position)
+                let center = MapData.center(x: node.x, y: node.y)
+                let rect = CGRect(x: center.x - 26, y: center.y - 62,
+                                  width: 52, height: 52)
+                context.fill(Path(ellipseIn: rect),
+                             with: .color(.purple.opacity(0.85)))
+                context.draw(
+                    Text("K\(keeper.defenseDice)")
+                        .font(.system(size: 24, weight: .bold))
+                        .foregroundColor(.white),
+                    at: CGPoint(x: center.x, y: center.y - 36))
+            }
+            for bomb in engine.bombs {
+                let node = graph.node(bomb.position)
+                let center = MapData.center(x: node.x, y: node.y)
+                let rect = CGRect(x: center.x - 20, y: center.y - 20,
+                                  width: 40, height: 40)
+                context.fill(Path(ellipseIn: rect),
+                             with: .color(.black.opacity(0.9)))
+                context.stroke(Path(ellipseIn: rect),
+                               with: .color(.orange), lineWidth: 4)
+            }
         }
     }
 }
@@ -1106,6 +1199,165 @@ struct AudioToggleButtons: View {
         } label: {
             Image(systemName: audio.bgmEnabled
                 ? "music.note" : "music.note.slash")
+        }
+    }
+}
+
+// MARK: - 카드 손패 / 어빌리티
+
+struct CardHandView: View {
+    @EnvironmentObject private var store: ArchiveStore
+    @Environment(\.dismiss) private var dismiss
+    let engine: GameEngine
+    let unit: Int
+    let onAction: (GameAction) -> Void
+
+    @State private var wingSteps = 6
+    @State private var fourSteps = 2
+    @State private var fourForward = true
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Text("자기 턴에 한 장, 전투 중에도 한 장씩 낼 수 있어. 이동 카드는 그 턴의 이동을 대신해.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Stepper("날개 이동 \(wingSteps)칸", value: $wingSteps,
+                            in: 1...12)
+                    HStack {
+                        Picker("방향", selection: $fourForward) {
+                            Text("전방").tag(true)
+                            Text("후방").tag(false)
+                        }
+                        .pickerStyle(.segmented)
+                        Stepper("\(fourSteps)칸", value: $fourSteps, in: 1...4)
+                    }
+                }
+                Section("소지 카드 \(engine.players[0].cards.count)장") {
+                    if engine.players[0].cards.isEmpty {
+                        Text("카드가 없어").foregroundStyle(.secondary)
+                    }
+                    ForEach(Array(engine.players[0].cards.enumerated()),
+                            id: \.offset) { _, card in
+                        HStack(spacing: 12) {
+                            if let frame = store.cardFrame(id: card.id) {
+                                Image(uiImage: frame.image)
+                                    .resizable()
+                                    .interpolation(.none)
+                                    .scaledToFit()
+                                    .frame(width: 52, height: 72)
+                            } else {
+                                RoundedRectangle(cornerRadius: 6)
+                                    .fill(Color.gray.opacity(0.25))
+                                    .frame(width: 52, height: 72)
+                            }
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(card.name).font(.headline)
+                                Text(card.effectDescription)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                if card.effect.isBattleOnly {
+                                    Text("전투 중에만 사용")
+                                        .font(.caption2)
+                                        .foregroundStyle(.orange)
+                                }
+                            }
+                            Spacer()
+                            Button("사용") {
+                                onAction(.useCard(
+                                    cardID: card.id, unit: unit,
+                                    parameter: parameter(for: card)))
+                                dismiss()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(!engine.canUseCard(
+                                player: 0, card: card, unit: unit))
+                        }
+                    }
+                }
+            }
+            .navigationTitle("카드")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("닫기") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func parameter(for card: CardKind) -> Int {
+        switch card.effect {
+        case .wing: return wingSteps
+        case .fourStep: return fourForward ? fourSteps : -fourSteps
+        default: return 0
+        }
+    }
+}
+
+struct AbilityView: View {
+    @Environment(\.dismiss) private var dismiss
+    let engine: GameEngine
+    let unit: Int
+    let onAction: (GameAction) -> Void
+
+    @State private var warpSteps = 3
+
+    private var members: [Chessman] {
+        engine.players[0].units.indices.contains(unit)
+            ? engine.players[0].units[unit].members : []
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Text("어빌리티 게이지 \(engine.players[0].abilityGauge)% · 100%에서 발동하면 0%가 돼.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Stepper("자유 이동 \(warpSteps)칸", value: $warpSteps,
+                            in: 1...6)
+                }
+                Section("선택한 말의 체스맨") {
+                    ForEach(members) { member in
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("\(member.name) · \(member.ability?.displayName ?? "없음")")
+                                    .font(.headline)
+                                Text(member.ability?.effectDescription ?? "")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("발동") {
+                                onAction(.useAbility(
+                                    memberID: member.id, unit: unit,
+                                    parameter: parameter(for: member)))
+                                dismiss()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(!engine.canUseAbility(
+                                player: 0, unit: unit, member: member))
+                        }
+                    }
+                }
+            }
+            .navigationTitle("어빌리티")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("닫기") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func parameter(for member: Chessman) -> Int {
+        switch member.ability {
+        case .freeWarp: return min(4, warpSteps)
+        case .exWarp: return warpSteps
+        default: return 0
         }
     }
 }
