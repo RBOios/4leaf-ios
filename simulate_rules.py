@@ -2,7 +2,8 @@
 """이동 규칙 다인전 시뮬레이션.
 
 MVE 경로 그래프 위에서 주사위 이동, 분기 선택(목표에 가까운 쪽),
-워프 착지, 전진 타일, 감옥, 같은 칸 전투(패배 시 후진/시작 귀환),
+워프 착지, 전진 타일, 감옥, 몬스터 통과 전투(잡아야 지나감,
+패배 시 후진/시작 귀환),
 목표 도달을 흉내 내어 맵 25개 x 인원수(2/4/8명)에서 게임이
 끝나지 않고 막히는 경우가 없는지 검증한다.
 게임 데이터 자체는 포함하지 않는다.
@@ -100,6 +101,35 @@ def simulate_game(tiles, routes, dist, rng, player_count,
                 steps -= 1
                 if tiles[positions[player]] == "종료":
                     return round_no, player
+                # 몬스터 통과 전투: 상대 말이 있는 칸은 잡아야
+                # 지나간다. 이기면 남은 칸수만큼 계속 이동하고,
+                # 지면 차이만큼 후퇴하고 이동이 끝난다.
+                lost = False
+                while True:
+                    opponents = [q for q in range(player_count)
+                                 if q != player
+                                 and positions[q] == positions[player]]
+                    if not opponents:
+                        break
+                    while True:
+                        attack = sum(rng.randint(1, 6)
+                                     for _ in range(rng.randint(1, 4)))
+                        defense = sum(rng.randint(1, 6)
+                                      for _ in range(rng.randint(1, 4)))
+                        if attack != defense:
+                            break
+                    diff = abs(attack - defense)
+                    loser = opponents[0] if attack > defense else player
+                    if diff >= 7:
+                        positions[loser] = (0, 0)
+                        histories[loser] = [(0, 0)]
+                    else:
+                        retreat(loser, diff)
+                    if loser == player:
+                        lost = True
+                        break
+                if lost:
+                    break
                 if steps == 0:
                     tile = tiles[positions[player]]
                     nd = routes[positions[player][0]][
@@ -116,32 +146,6 @@ def simulate_game(tiles, routes, dist, rng, player_count,
                         steps = 4
                     elif tile == "감옥":
                         jailed[player] = 3
-            # 같은 칸 상대와 전투: 패배하면 차이만큼 후진,
-            # 7 이상이면 시작 지점으로 돌아간다.
-            opponents = [q for q in range(player_count)
-                         if q != player
-                         and positions[q] == positions[player]
-                         and positions[player] != (0, 0)]
-            if opponents:
-                attack = sum(rng.randint(1, 6)
-                             for _ in range(rng.randint(1, 4)))
-                defense = sum(rng.randint(1, 6)
-                              for _ in range(rng.randint(1, 4)))
-                if attack < defense:
-                    diff = defense - attack
-                    if diff >= 7:
-                        positions[player] = (0, 0)
-                        histories[player] = [(0, 0)]
-                    else:
-                        retreat(player, diff)
-                elif attack > defense:
-                    diff = attack - defense
-                    loser = opponents[0]
-                    if diff >= 7:
-                        positions[loser] = (0, 0)
-                        histories[loser] = [(0, 0)]
-                    else:
-                        retreat(loser, diff)
     return None
 
 

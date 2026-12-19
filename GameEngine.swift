@@ -1591,8 +1591,9 @@ struct GameEngine {
         }
     }
 
-    // 한 칸 이동 뒤 판정: 골 > 폭탄 > 키퍼 > 강제 전투(Raider/
-    // Keeper/아레나). 일반 상대는 지나쳐도 전투하지 않는다.
+    // 한 칸 이동 뒤 판정: 골 > 폭탄 > 키퍼 > 상대 말 전투.
+    // 상대 말이 있는 칸은 잡지 않으면 지나갈 수 없다(사용자
+    // 확인 원작 규칙). 비둘기 효과 중에는 예외로 지나간다.
     private mutating func encounterCheck(player: Int,
                                          rest: [Continuation]) {
         if winner != nil { return }
@@ -1619,16 +1620,20 @@ struct GameEngine {
                 $0.position == players[player].position
             }) else { continue }
             let defenderUnit = players[other].units[unitIndex]
+            // 원작 규칙(사용자 확인): 주사위 숫자가 높아 몬스터를
+            // 넘는 구간이어도, 몬스터를 잡지 않으면 지나갈 수
+            // 없다. 이동 경로 중간 상대 말 칸에서 멈춰 전투하고,
+            // 이기면 남은 칸수만큼 계속 이동한다.
             let forced = raider || defenderUnit.keeperAuraActive
                 || tile(at: players[player].position) == .arena
-            guard forced else { continue }
-            if !raider, !defenderUnit.keeperAuraActive,
+            if !forced,
                players[player].peaceTurns > 0
                 || players[other].peaceTurns > 0 {
-                continue // 아레나는 비둘기로 무시할 수 있다.
+                continue // 비둘기 효과 중에는 전투 없이 지나간다.
             }
             log(raider ? "Raider 어빌리티로 강제 전투"
-                       : "강제 전투 발생", sound: .battle)
+                       : "몬스터와 조우, 잡아야 지나갈 수 있다",
+                sound: .battle)
             startBattle(attacker: player, defenderPlayer: other,
                         defenderUnitID: defenderUnit.id, keeper: nil,
                         continuation: rest, resumeMovement: remaining)
@@ -1943,12 +1948,20 @@ struct GameEngine {
                 log("키퍼 \(context.keeperName ?? "") 격파", sound: .win)
             } else if let defender = context.defenderPlayer {
                 setActiveUnit(player: defender, unitID: context.defenderUnitID)
-                retreatLoser(player: defender, diff: diff,
-                             continuation: continuation)
+                // 같은 칸에 다른 상대가 또 있으면 그 상대도
+                // 잡아야 지나간다. 후퇴 뒤 조우 판정을 다시 한다.
+                retreatLoser(
+                    player: defender, diff: diff,
+                    continuation: [.encounter(player: attacker,
+                                              rest: continuation)])
                 return
             }
-            finishBattle(attackerWon: true, attacker: attacker,
-                         continuation: continuation, resumeMovement: resume)
+            // 키퍼를 잡은 뒤에도 같은 칸 상대가 있으면 전투한다.
+            encounterCheck(
+                player: attacker,
+                rest: resume.map {
+                    [.movement(player: attacker, remainingSteps: $0)]
+                } ?? continuation)
         } else {
             setActiveUnit(player: attacker, unitID: context.attackerUnitID)
             retreatLoser(player: attacker, diff: diff,

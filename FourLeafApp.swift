@@ -1340,28 +1340,58 @@ struct MoveSegment {
     let to: CGPoint
     let start: Date
     let duration: Double
-    // 원작 이동: 말판을 밟고 서서히 사라져 다음 말판에
-    // 나타난다. 칸 사이를 걸어서 가로지르지 않는다.
+    // 원작 이동(사용자 설명): 말판 위를 걸어서 끝자락까지
+    // 가고, 다음 말판으로 넘어갈 때만 사라졌다 나타난다.
     // fade가 false인 구간은 카메라 이동 전용이다.
     var fade: Bool = false
-    // 워프/시작 귀환은 더 길고 크게 사라졌다 나타난다.
+    // 워프/시작 귀환은 중심에서 더 길고 크게 사라졌다
+    // 나타난다(끝자락 걷기 없음).
     var bigFade: Bool = false
     let fromOffset: CGSize
     let toOffset: CGSize
 
-    // 진행도 -> (다음 칸에 나타났는지, 불투명도).
-    // 앞 절반은 현재 칸에서 사라지고, 뒤 절반은 다음 칸에서
-    // 나타난다. 양끝은 완전히 보이고 가운데는 완전히
-    // 사라진다.
-    static func fadeState(progress: CGFloat)
-        -> (arrived: Bool, opacity: CGFloat) {
+    private static func smooth(_ t: CGFloat) -> CGFloat {
+        let t = min(1, max(0, t))
+        return t * t * (3 - 2 * t)
+    }
+
+    // 진행도 -> (발밑 위치, 불투명도).
+    // 일반 이동/후퇴: 중심에서 끝자락까지 걷고(0~0.35,
+    // 완전히 보임), 끝자락에서 사라지고(0.35~0.5), 다음
+    // 말판 끝자락에 나타나(0.5~0.65), 중심까지 걸어온다
+    // (0.65~1, 완전히 보임). 끝자락은 두 중심을 잇는 벡터의
+    // 36% 지점이다(타일 145x97, 중심 간격 (108,48) 기준
+    // 말판 가장자리 안쪽). 사라지는 동안에도 조금 더 나아가
+    // 42% 지점까지 간다.
+    // 큰 페이드(워프/귀환): 중심에서 사라져 다음 중심에
+    // 나타난다.
+    func moveState(progress: CGFloat)
+        -> (center: CGPoint, opacity: CGFloat) {
         let p = min(1, max(0, progress))
-        if p < 0.5 {
-            let t = p * 2
-            return (false, 1 - t * t * (3 - 2 * t))
+        let dx = to.x - from.x
+        let dy = to.y - from.y
+        func point(_ f: CGFloat) -> CGPoint {
+            CGPoint(x: from.x + dx * f, y: from.y + dy * f)
         }
-        let t = (p - 0.5) * 2
-        return (true, t * t * (3 - 2 * t))
+        if bigFade {
+            if p < 0.5 {
+                return (from, 1 - Self.smooth(p * 2))
+            }
+            return (to, Self.smooth((p - 0.5) * 2))
+        }
+        switch p {
+        case ..<0.35:
+            return (point(0.36 * Self.smooth(p / 0.35)), 1)
+        case ..<0.5:
+            let t = (p - 0.35) / 0.15
+            return (point(0.36 + 0.06 * t), 1 - Self.smooth(t))
+        case ..<0.65:
+            let t = (p - 0.5) / 0.15
+            return (point(0.58 + 0.06 * t), Self.smooth(t))
+        default:
+            let t = (p - 0.65) / 0.35
+            return (point(0.64 + 0.36 * Self.smooth(t)), 1)
+        }
     }
 
     func progress(at now: Date) -> CGFloat {
@@ -3173,8 +3203,9 @@ struct BoardView: View {
                 dy: toCenter.y - fromCenter.y)
         }
         displayPositions[key] = from
-        // 원작 이동: 말판을 밟고 서서히 사라져 다음 말판에
-        // 나타난다. 주사위 칸수만큼 칸마다 반복한다.
+        // 원작 이동: 말판 위를 걸어 끝자락까지 가고, 다음
+        // 말판으로 넘어갈 때만 사라졌다 나타난다. 주사위
+        // 칸수만큼 칸마다 반복한다.
         let duration: Double
         let bigFade: Bool
         switch presentation.kind {
@@ -4441,8 +4472,8 @@ struct BoardView: View {
             // 말 배치: 발밑 원점(프레임 앵커의 반대 지점)이
             // 타일 중심과 정확히 겹친다. 혼자 있는 말은 오프셋이
             // 없고, 같은 칸에 여럿이 있을 때만 중심을 기준으로
-            // 대칭으로 편다. 이동 중인 말은 현재 말판 중심에서
-            // 사라져 다음 말판 중심에 나타난다.
+            // 대칭으로 편다. 이동 중인 말은 말판 끝자락까지
+            // 걸어가 다음 말판 끝자락에 나타난다.
             struct PawnDraw {
                 let key: PawnKey
                 let playerID: Int
@@ -4469,15 +4500,58 @@ struct BoardView: View {
                        segment.fade {
                         isMoving = true
                         let raw = segment.progress(at: now)
-                        // 칸 사이를 가로지르지 않는다. 앞 절반은
-                        // 현재 말판 중심에서 서서히 사라지고,
-                        // 뒤 절반은 다음 말판 중심에 나타난다.
-                        let state = MoveSegment.fadeState(
+                        // 말판 위를 걸어 끝자락까지 가고, 다음
+                        // 말판으로 넘어갈 때만 사라졌다 나타난다.
+                        let state = segment.moveState(
                             progress: raw)
-                        center = state.arrived
-                            ? segment.to : segment.from
+                        center = state.center
                         opacity = state.opacity
                         walkProgress = raw
+                        // 몬스터(상대 말/키퍼)가 있는 말판을
+                        // 뚫고 지나가지 않게 옆으로 비켜 선다.
+                        // 전투로 멈추는 칸에서도 겹치지 않는다.
+                        if !segment.bigFade {
+                            let occupied = engine.players
+                                .flatMap { other in
+                                    other.units.compactMap {
+                                        otherUnit -> CGPoint? in
+                                        guard !(other.id == player.id
+                                                && otherUnit.id == unit.id)
+                                        else { return nil }
+                                        let n = graph.node(
+                                            displayPositions[
+                                                PawnKey(
+                                                    player: other.id,
+                                                    unitID: otherUnit.id)]
+                                                ?? otherUnit.position)
+                                        return MapData.center(
+                                            x: n.x, y: n.y)
+                                    }
+                                } + engine.keepers.map {
+                                    let n = graph.node($0.position)
+                                    return MapData.center(
+                                        x: n.x, y: n.y)
+                                }
+                            if let near = occupied.min(by: {
+                                hypot($0.x - center.x,
+                                      $0.y - center.y)
+                                    < hypot($1.x - center.x,
+                                            $1.y - center.y)
+                            }) {
+                                let dist = hypot(
+                                    near.x - center.x,
+                                    near.y - center.y)
+                                let dx = segment.to.x - segment.from.x
+                                let dy = segment.to.y - segment.from.y
+                                let length = max(1, hypot(dx, dy))
+                                let weight = max(
+                                    0, 1 - dist / 130)
+                                center.x += -dy / length * 38
+                                    * weight
+                                center.y += dx / length * 38
+                                    * weight
+                            }
+                        }
                         if segment.bigFade {
                             // 워프/시작 귀환은 사라졌다 나타나는
                             // 동안 조금 커졌다 돌아온다.

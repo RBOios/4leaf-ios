@@ -168,3 +168,15 @@ SPR, OBS 내장 스프라이트, TIS/CRD 내장 SPR이 전부 같은 구조다.
   `python3 tools/sprite_decode.py ../../extracted/4LEAF/Dice/OBS.pak --entry 1025.obs --frame 0 --scale 4 -o obs1025.png`
   `python3 tools/sprite_decode.py ../../extracted/4LEAF/Dice/IMG.pak --entry avatar.spr --info`
   `python3 tools/sprite_decode.py ../../extracted/4LEAF/Dice/OBS3.pak --entry 1267.obs --animations`
+
+### 말판 끝자락 페이드 (2026-12-19, 빌드 #25 피드백)
+
+사용자 설명으로 이동 방식을 정정했다: 캐릭터는 말판 위를
+걸어서 끝자락까지 가고, 다음 말판으로 넘어갈 때만 사라졌다
+나타난다. 원본 파일 근거는 위와 같다(OBS 이동 슬롯에
+페이드 전용 이벤트 없음, Dice.dll에 관련 문자열 없음,
+MVE 방향값은 도착 방향과 전수 일치). 참고 영상 프레임
+대조에서는 이동 장면이 짧아 끝자락 페이드를 확정하지
+못했다. 끝자락 위치(중심 벡터 36%)와 구간 비율
+(걷기 0.35/사라짐 0.15/나타남 0.15/걷기 0.35)은
+사용자 설명 기준 추정이다.
