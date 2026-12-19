@@ -696,6 +696,77 @@ struct ContentView: View {
     }
 }
 
+// 연출 재생 상태. 엔진 상태와 분리된 표시 전용 값이다.
+struct PawnKey: Hashable {
+    let player: Int
+    let unitID: Int
+}
+
+struct MoveSegment {
+    let key: PawnKey
+    let from: CGPoint // 타일 중심(보드 좌표)
+    let to: CGPoint
+    let start: Date
+    let duration: Double
+    let hopHeight: CGFloat
+    let fromOffset: CGSize
+    let toOffset: CGSize
+
+    func progress(at now: Date) -> CGFloat {
+        guard duration > 0 else { return 1 }
+        return min(1, max(0, CGFloat(now.timeIntervalSince(start) / duration)))
+    }
+}
+
+struct HighlightState {
+    let center: CGPoint
+    let kind: PresentationKind
+    let start: Date
+    let duration: Double
+}
+
+struct DiceOverlayState {
+    var displayed: [Int]
+    var displayedSecondary: [Int]
+    let final: [Int]
+    let finalSecondary: [Int]
+    let label: String
+    var settled: Bool
+}
+
+// 주사위 한 개. 4면체도 눈 개수만으로 표시한다.
+struct DieView: View {
+    let value: Int
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 8)
+                .fill(.white)
+                .frame(width: 44, height: 44)
+                .shadow(radius: 3)
+            ForEach(Array(pips.enumerated()), id: \.offset) { _, pip in
+                Circle()
+                    .fill(value == 1 ? Color.red : Color.black)
+                    .frame(width: value == 1 ? 14 : 9,
+                           height: value == 1 ? 14 : 9)
+                    .offset(x: pip.0, y: pip.1)
+            }
+        }
+    }
+
+    private var pips: [(CGFloat, CGFloat)] {
+        let d: CGFloat = 12
+        switch value {
+        case 1: return [(0, 0)]
+        case 2: return [(-d, -d), (d, d)]
+        case 3: return [(-d, -d), (0, 0), (d, d)]
+        case 4: return [(-d, -d), (d, -d), (-d, d), (d, d)]
+        case 5: return [(-d, -d), (d, -d), (0, 0), (-d, d), (d, d)]
+        default: return [(-d, -d), (d, -d), (-d, 0), (d, 0), (-d, d), (d, d)]
+        }
+    }
+}
+
 struct BoardView: View {
     @EnvironmentObject private var store: ArchiveStore
     let info: MapInfo
@@ -715,40 +786,88 @@ struct BoardView: View {
     @State private var dragStart: CGSize = .zero
     @State private var scale: CGFloat = 1
     @State private var scaleStart: CGFloat = 1
+    // 연출 재생
+    @State private var displayPositions: [PawnKey: NodeRef] = [:]
+    @State private var activeSegment: MoveSegment?
+    @State private var highlight: HighlightState?
+    @State private var diceOverlay: DiceOverlayState?
+    @State private var bannerText: String?
+    @State private var isAnimating = false
+    @State private var skipRequested = false
+    @State private var visibleEventLimit: Int?
+    @State private var playbackTask: Task<Void, Never>?
+    // 카메라
+    @State private var viewSize: CGSize = .zero
+    @State private var fitScale: CGFloat = 1
+    @State private var followSuspended = false
 
     var body: some View {
         GeometryReader { geometry in
             ZStack {
                 Color(red: 0.09, green: 0.09, blue: 0.13).ignoresSafeArea()
                 if let mapData {
-                    Canvas { context, size in
-                        draw(mapData, in: &context, size: size)
+                    if isAnimating {
+                        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+                            boardCanvas(mapData, now: timeline.date)
+                        }
+                    } else {
+                        boardCanvas(mapData, now: Date())
                     }
-                    .gesture(dragGesture)
-                    .simultaneousGesture(magnificationGesture)
                 } else if let loadError {
                     Text(loadError).foregroundStyle(.white).padding()
                 } else {
                     ProgressView().tint(.white)
                 }
                 VStack {
+                    HStack {
+                        Button("전체 보기") {
+                            if let mapData { fitBoard(mapData, size: viewSize) }
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.white)
+                        .disabled(isAnimating)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.top, 8)
                     Spacer()
                     gamePanel
                 }
+                if let bannerText {
+                    VStack {
+                        Text(bannerText)
+                            .font(.title3.bold())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                            .background(.black.opacity(0.65),
+                                        in: Capsule())
+                        Spacer()
+                    }
+                    .padding(.top, 56)
+                    .allowsHitTesting(false)
+                }
+                if let diceOverlay {
+                    diceOverlayView(diceOverlay)
+                        .allowsHitTesting(false)
+                }
             }
             .onAppear {
+                viewSize = geometry.size
                 if mapData == nil { load(size: geometry.size) }
                 store.audio.playBoardBGM(mapID: info.id, category: info.category)
             }
             .onDisappear {
+                playbackTask?.cancel()
                 if store.archive != nil { store.audio.playMenuBGM() }
             }
             .onChange(of: geometry.size) { newSize in
+                viewSize = newSize
                 if let mapData, !hasAdjustedView {
                     fitBoard(mapData, size: newSize)
                 }
             }
-            .task(id: engine?.events.count ?? -1) {
+            .task(id: "\(engine?.events.count ?? -1)-\(isAnimating)") {
                 await runComputerTurns()
             }
         }
@@ -794,10 +913,10 @@ struct BoardView: View {
     private var gamePanel: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let engine {
-                Text(statusText(engine))
+                Text(isAnimating ? (bannerText ?? "연출 중…") : statusText(engine))
                     .font(.headline)
                     .foregroundStyle(.white)
-                ForEach(engine.events.suffix(3)) { event in
+                ForEach(visibleEvents(engine)) { event in
                     Text(event.text)
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.85))
@@ -813,11 +932,13 @@ struct BoardView: View {
                                 }
                                 .buttonStyle(.bordered)
                                 .tint(index == selectedUnit ? .blue : .gray)
+                                .disabled(isAnimating)
                             }
                         }
                     }
                 }
-                if case .awaitingJoin(let player, let prompt) = engine.phase,
+                if !isAnimating,
+                   case .awaitingJoin(let player, let prompt) = engine.phase,
                    engine.players[player].kind == .human {
                     Text("\(prompt.candidateNames.joined(separator: ", "))와(과) 합류할까?")
                         .font(.subheadline.bold())
@@ -829,11 +950,20 @@ struct BoardView: View {
                             .buttonStyle(.bordered)
                     }
                 }
-                if case .awaitingBattle(let player, let context) = engine.phase {
+                if !isAnimating,
+                   case .awaitingBattle(let player, let context) = engine.phase {
                     battlePanel(engine: engine, player: player, context: context)
                 }
                 HStack(spacing: 10) {
-                    if case .awaitingRoll(let player) = engine.phase,
+                    if isAnimating {
+                        Button("건너뛰기") { skipRequested = true }
+                            .buttonStyle(.borderedProminent)
+                        Text("보드를 탭해도 건너뛰어")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.8))
+                    }
+                    if !isAnimating,
+                       case .awaitingRoll(let player) = engine.phase,
                        engine.players[player].kind == .human {
                         Button("카드") { showingCards = true }
                             .buttonStyle(.bordered)
@@ -841,7 +971,8 @@ struct BoardView: View {
                             .buttonStyle(.bordered)
                             .disabled(engine.players[0].abilityGauge < 100)
                     }
-                    if case .awaitingRoll(let player) = engine.phase,
+                    if !isAnimating,
+                       case .awaitingRoll(let player) = engine.phase,
                        engine.players[player].kind == .human {
                         Button("주사위 굴리기") {
                             let unit = min(selectedUnit,
@@ -850,7 +981,8 @@ struct BoardView: View {
                         }
                         .buttonStyle(.borderedProminent)
                     }
-                    if case .awaitingBranch(let player, _, let options, _) = engine.phase,
+                    if !isAnimating,
+                       case .awaitingBranch(let player, _, let options, _) = engine.phase,
                        engine.players[player].kind == .human {
                         ForEach(Array(options.enumerated()), id: \.offset) { index, option in
                             Button(branchLabel(option)) {
@@ -859,7 +991,7 @@ struct BoardView: View {
                             .buttonStyle(.borderedProminent)
                         }
                     }
-                    if engine.winner != nil {
+                    if !isAnimating, engine.winner != nil {
                         Button("다시 시작") {
                             startGame(roster: lastRoster, budget: lastBudget)
                         }
@@ -885,6 +1017,58 @@ struct BoardView: View {
         }
         .padding(12)
         .background(.black.opacity(0.55))
+    }
+
+    // 연출 중에는 아직 재생하지 않은 이벤트를 숨긴다.
+    private func visibleEvents(_ engine: GameEngine) -> [GameEvent] {
+        let limit = visibleEventLimit ?? engine.events.count
+        return Array(engine.events.prefix(limit)
+            .filter { !$0.text.isEmpty }.suffix(3))
+    }
+
+    @ViewBuilder
+    private func diceOverlayView(_ overlay: DiceOverlayState) -> some View {
+        VStack(spacing: 10) {
+            Text(overlay.label)
+                .font(.headline)
+                .foregroundStyle(.white)
+            HStack(spacing: 10) {
+                if !overlay.finalSecondary.isEmpty {
+                    Text("공격").font(.caption.bold())
+                        .foregroundStyle(.white)
+                }
+                ForEach(Array(overlay.displayed.enumerated()),
+                        id: \.offset) { _, value in
+                    DieView(value: value)
+                }
+            }
+            if !overlay.finalSecondary.isEmpty {
+                HStack(spacing: 10) {
+                    Text("방어").font(.caption.bold())
+                        .foregroundStyle(.white)
+                    ForEach(Array(overlay.displayedSecondary.enumerated()),
+                            id: \.offset) { _, value in
+                        DieView(value: value)
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .background(.black.opacity(0.6),
+                    in: RoundedRectangle(cornerRadius: 16))
+        .scaleEffect(overlay.settled ? 1 : 1.06)
+    }
+
+    @ViewBuilder
+    private func boardCanvas(_ data: MapData, now: Date) -> some View {
+        Canvas { context, size in
+            draw(data, in: &context, size: size, now: now)
+        }
+        .gesture(dragGesture)
+        .simultaneousGesture(magnificationGesture)
+        .onTapGesture {
+            if isAnimating { skipRequested = true }
+        }
     }
 
     @ViewBuilder
@@ -961,6 +1145,15 @@ struct BoardView: View {
         lastRoster = roster
         lastBudget = budget
         selectedUnit = 0
+        playbackTask?.cancel()
+        isAnimating = false
+        skipRequested = false
+        activeSegment = nil
+        highlight = nil
+        diceOverlay = nil
+        bannerText = nil
+        visibleEventLimit = nil
+        displayPositions = [:]
         let seed = UInt64.random(in: 1...UInt64.max)
         let computer = PartyRules.computerRoster(
             from: store.chessmen(), budget: budget, seed: seed)
@@ -970,36 +1163,253 @@ struct BoardView: View {
             parties: [roster, computer],
             cardPool: store.cardPool(),
             seed: seed)
+        syncDisplayPositions()
     }
 
     private func apply(_ action: GameAction) {
+        guard !isAnimating, engine != nil else { return }
+        if displayPositions.isEmpty { syncDisplayPositions() }
         let before = engine?.events.count ?? 0
         engine?.apply(action)
         guard let engine else { return }
         if selectedUnit >= engine.players[0].units.count {
             selectedUnit = max(0, engine.players[0].units.count - 1)
         }
-        var cues = engine.events.dropFirst(before).compactMap(\.sound)
-        if case .roll = action, cues.first == .dice {
-            cues.insert(.move, at: 1)
+        let newEvents = Array(engine.events.dropFirst(before))
+        let steps = newEvents.filter { $0.presentation != nil }
+        if steps.isEmpty {
+            store.audio.play(cues: newEvents.compactMap(\.sound))
+            syncDisplayPositions()
+            finishPlaybackSideEffects()
+            return
         }
-        if case .chooseBranch = action {
-            cues.insert(.move, at: 0)
+        // 연출이 끝날 때까지 결정 UI와 컴퓨터 턴을 멈춘다.
+        // 엔진은 이미 중단 지점(합류/분기/전투)까지 진행한 상태다.
+        visibleEventLimit = before
+        skipRequested = false
+        isAnimating = true
+        let hasMoveStep = steps.contains {
+            $0.presentation?.kind == .move
+                || $0.presentation?.kind == .retreat
         }
-        store.audio.play(cues: cues)
-        if let winner = engine.winner, winner != 0 {
+        let trailingCues = newEvents
+            .filter { $0.presentation == nil }
+            .compactMap(\.sound)
+            .filter { !(hasMoveStep && $0 == .move) }
+        playbackTask = Task { @MainActor in
+            await playSteps(steps, trailingCues: trailingCues)
+        }
+    }
+
+    private func finishPlaybackSideEffects() {
+        if let winner = engine?.winner, winner != 0 {
             store.audio.playLoseBGM()
         }
     }
 
+    private func syncDisplayPositions() {
+        guard let engine else { displayPositions = [:]; return }
+        var positions: [PawnKey: NodeRef] = [:]
+        for player in engine.players {
+            for unit in player.units {
+                positions[PawnKey(player: player.id, unitID: unit.id)]
+                    = unit.position
+            }
+        }
+        displayPositions = positions
+    }
+
+    @MainActor
+    private func playSteps(_ steps: [GameEvent],
+                           trailingCues: [SoundCue]) async {
+        for event in steps {
+            if skipRequested || Task.isCancelled { break }
+            guard let presentation = event.presentation else { continue }
+            visibleEventLimit = event.id + 1
+            if let sound = event.sound { store.audio.play(sound) }
+            await playStep(presentation)
+        }
+        // 건너뛰기/취소/완료 모두 최종 엔진 상태로 맞춘다.
+        activeSegment = nil
+        highlight = nil
+        diceOverlay = nil
+        bannerText = nil
+        syncDisplayPositions()
+        visibleEventLimit = nil
+        isAnimating = false
+        if !skipRequested, !trailingCues.isEmpty {
+            store.audio.play(cues: trailingCues)
+        }
+        finishPlaybackSideEffects()
+    }
+
+    @MainActor
+    private func playStep(_ presentation: PresentationEvent) async {
+        switch presentation.kind {
+        case .dice:
+            await playDice(presentation)
+        case .move, .retreat, .warp, .returnToStart:
+            await playMove(presentation)
+        case .branch, .joinPrompt, .join, .decline,
+             .battle, .card, .ability, .tile, .win:
+            await playHighlight(presentation)
+        }
+    }
+
+    @MainActor
+    private func wait(_ seconds: Double) async {
+        var elapsed = 0.0
+        while elapsed < seconds {
+            if skipRequested || Task.isCancelled { return }
+            let slice = min(0.03, seconds - elapsed)
+            try? await Task.sleep(
+                nanoseconds: UInt64(slice * 1_000_000_000))
+            elapsed += slice
+        }
+    }
+
+    @MainActor
+    private func playDice(_ presentation: PresentationEvent) async {
+        bannerText = nil
+        diceOverlay = DiceOverlayState(
+            displayed: presentation.rolls,
+            displayedSecondary: presentation.secondaryRolls,
+            final: presentation.rolls,
+            finalSecondary: presentation.secondaryRolls,
+            label: presentation.label ?? "주사위",
+            settled: false)
+        // 눈이 바뀌다 멈추는 연출. 무작위 표시는 UI 전용이라
+        // 엔진 RNG와 행동 로그 재현성에 영향을 주지 않는다.
+        for _ in 0..<7 {
+            if skipRequested { return }
+            diceOverlay?.displayed = presentation.rolls.map { _ in
+                Int.random(in: 1...max(2, presentation.sides))
+            }
+            diceOverlay?.displayedSecondary
+                = presentation.secondaryRolls.map { _ in
+                    Int.random(in: 1...6)
+                }
+            await wait(0.07)
+        }
+        diceOverlay?.displayed = presentation.rolls
+        diceOverlay?.displayedSecondary = presentation.secondaryRolls
+        diceOverlay?.settled = true
+        await wait(0.38)
+        diceOverlay = nil
+    }
+
+    @MainActor
+    private func playMove(_ presentation: PresentationEvent) async {
+        guard let graph, let unitID = presentation.unitID,
+              let from = presentation.from, let to = presentation.to
+        else { return }
+        let key = PawnKey(player: presentation.player, unitID: unitID)
+        let fromNode = graph.node(from)
+        let toNode = graph.node(to)
+        let fromCenter = MapData.center(x: fromNode.x, y: fromNode.y)
+        let toCenter = MapData.center(x: toNode.x, y: toNode.y)
+        displayPositions[key] = from
+        let duration: Double
+        let hop: CGFloat
+        switch presentation.kind {
+        case .warp:
+            duration = 0.5; hop = 64
+            bannerText = presentation.label
+        case .returnToStart:
+            duration = 0.65; hop = 90
+            bannerText = presentation.label
+        case .retreat:
+            duration = 0.22; hop = 30
+        default:
+            duration = 0.27; hop = 38
+        }
+        let targetOffset = followTarget(for: toCenter) ?? offset
+        activeSegment = MoveSegment(
+            key: key, from: fromCenter, to: toCenter,
+            start: Date(), duration: duration, hopHeight: hop,
+            fromOffset: offset, toOffset: targetOffset)
+        await wait(duration)
+        displayPositions[key] = to
+        offset = targetOffset
+        dragStart = targetOffset
+        activeSegment = nil
+        if presentation.kind == .warp
+            || presentation.kind == .returnToStart {
+            bannerText = nil
+        }
+    }
+
+    @MainActor
+    private func playHighlight(_ presentation: PresentationEvent) async {
+        guard let graph, let to = presentation.to else { return }
+        let node = graph.node(to)
+        let center = MapData.center(x: node.x, y: node.y)
+        // 강조 지점이 화면 밖이면 카메라를 부드럽게 옮긴다.
+        if let target = followTarget(for: center) {
+            let segment = MoveSegment(
+                key: PawnKey(player: -1, unitID: -1),
+                from: center, to: center, start: Date(),
+                duration: 0.35, hopHeight: 0,
+                fromOffset: offset, toOffset: target)
+            activeSegment = segment
+            await wait(0.35)
+            offset = target
+            dragStart = target
+            activeSegment = nil
+        }
+        let duration: Double = presentation.kind == .win ? 1.0
+            : presentation.kind == .battle ? 0.55 : 0.45
+        bannerText = presentation.label
+        highlight = HighlightState(center: center,
+                                   kind: presentation.kind,
+                                   start: Date(), duration: duration)
+        await wait(duration)
+        highlight = nil
+        bannerText = nil
+    }
+
+    // 움직이는 말이 화면 중앙 영역을 벗어날 때만 따라갈 목표 오프셋.
+    // 사용자가 팬/줌하면 followSuspended가 켜져 따라가지 않는다.
+    private func followTarget(for center: CGPoint) -> CGSize? {
+        // 전체가 보이는 배율에서는 따라가지 않는다.
+        guard !followSuspended, scale > fitScale * 1.05,
+              let mapData, viewSize.width > 0
+        else { return nil }
+        let bounds = boardBounds(mapData)
+        let boardCenter = CGPoint(x: bounds.midX, y: bounds.midY)
+        let availableHeight = max(200, viewSize.height - 190)
+        let screen = CGPoint(
+            x: viewSize.width / 2 + offset.width
+                + (center.x - boardCenter.x) * scale,
+            y: availableHeight / 2 + offset.height
+                + (center.y - boardCenter.y) * scale)
+        let marginX = viewSize.width * 0.26
+        let marginY = availableHeight * 0.26
+        if screen.x >= marginX, screen.x <= viewSize.width - marginX,
+           screen.y >= marginY, screen.y <= availableHeight - marginY {
+            return nil
+        }
+        let limitX = bounds.width * scale / 2
+        let limitY = bounds.height * scale / 2
+        return CGSize(
+            width: min(max(-(center.x - boardCenter.x) * scale, -limitX),
+                       limitX),
+            height: min(max(-(center.y - boardCenter.y) * scale, -limitY),
+                        limitY))
+    }
+
     private func runComputerTurns() async {
-        while let current = engine,
+        // 연출 재생 중에는 멈추고, 끝나면 task가 다시 돌아 이어간다.
+        while !isAnimating, let current = engine,
               let player = current.currentPlayer,
               current.players[player].kind == .computer,
               let action = current.computerAction() {
-            try? await Task.sleep(nanoseconds: 700_000_000)
-            if Task.isCancelled { return }
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            if Task.isCancelled || isAnimating { return }
+            let before = engine?.events.count ?? 0
             apply(action)
+            if isAnimating { return }
+            if (engine?.events.count ?? 0) == before { return }
         }
     }
 
@@ -1007,6 +1417,7 @@ struct BoardView: View {
         DragGesture()
             .onChanged { value in
                 hasAdjustedView = true
+                followSuspended = true
                 offset = CGSize(
                     width: dragStart.width + value.translation.width,
                     height: dragStart.height + value.translation.height)
@@ -1018,6 +1429,7 @@ struct BoardView: View {
         MagnificationGesture()
             .onChanged { value in
                 hasAdjustedView = true
+                followSuspended = true
                 scale = min(max(scaleStart * value, 0.2), 6)
             }
             .onEnded { _ in scaleStart = scale }
@@ -1044,8 +1456,11 @@ struct BoardView: View {
                       availableHeight / bounds.height)
         scale = fit
         scaleStart = fit
+        fitScale = fit
         offset = .zero
         dragStart = .zero
+        followSuspended = false
+        hasAdjustedView = false
     }
 
     private func boardBounds(_ data: MapData) -> CGRect {
@@ -1060,12 +1475,24 @@ struct BoardView: View {
         return rect
     }
 
-    private func draw(_ data: MapData, in context: inout GraphicsContext, size: CGSize) {
+    private func draw(_ data: MapData, in context: inout GraphicsContext,
+                      size: CGSize, now: Date) {
         context.withCGContext { $0.interpolationQuality = .none }
         let bounds = boardBounds(data)
         let boardCenter = CGPoint(x: bounds.midX, y: bounds.midY)
-        context.translateBy(x: size.width / 2 + offset.width,
-                            y: max(200, size.height - 190) / 2 + offset.height)
+        // 카메라 따라가기는 이동 구간과 같은 진행도로 보간한다.
+        var effectiveOffset = offset
+        if let segment = activeSegment {
+            let raw = segment.progress(at: now)
+            let eased = raw * raw * (3 - 2 * raw)
+            effectiveOffset = CGSize(
+                width: segment.fromOffset.width
+                    + (segment.toOffset.width - segment.fromOffset.width) * eased,
+                height: segment.fromOffset.height
+                    + (segment.toOffset.height - segment.fromOffset.height) * eased)
+        }
+        context.translateBy(x: size.width / 2 + effectiveOffset.width,
+                            y: max(200, size.height - 190) / 2 + effectiveOffset.height)
         context.scaleBy(x: scale, y: scale)
         context.translateBy(x: -boardCenter.x, y: -boardCenter.y)
 
@@ -1108,28 +1535,80 @@ struct BoardView: View {
         // 플레이어 말 표시. 사람은 파랑, 컴퓨터는 빨강 링.
         // 합류한 파티는 리더 스프라이트에 인원수를 붙여 보여준다.
         if let engine, let graph {
+            // 강조 링(합류/전투/카드/어빌리티/승리)
+            if let highlight {
+                let raw = min(1, max(0, CGFloat(
+                    now.timeIntervalSince(highlight.start)
+                        / highlight.duration)))
+                let color: Color
+                switch highlight.kind {
+                case .battle: color = .red
+                case .join, .joinPrompt: color = .green
+                case .card: color = .orange
+                case .ability: color = .purple
+                case .win: color = .yellow
+                default: color = .cyan
+                }
+                let ringCount = highlight.kind == .win ? 3 : 1
+                for index in 0..<ringCount {
+                    let p = min(1, raw + CGFloat(index) * 0.18)
+                    let radius = 34 + 78 * p
+                    let rect = CGRect(
+                        x: highlight.center.x - radius,
+                        y: highlight.center.y - radius * 0.55,
+                        width: radius * 2, height: radius * 1.1)
+                    context.stroke(
+                        Path(ellipseIn: rect),
+                        with: .color(color.opacity(Double(1 - p) * 0.9)),
+                        lineWidth: 7)
+                }
+            }
             for player in engine.players {
                 for (unitIndex, unit) in player.units.enumerated() {
-                    let node = graph.node(unit.position)
-                    let center = MapData.center(x: node.x, y: node.y)
+                    let key = PawnKey(player: player.id, unitID: unit.id)
+                    let displayRef = displayPositions[key] ?? unit.position
+                    let node = graph.node(displayRef)
+                    var center = MapData.center(x: node.x, y: node.y)
+                    var hop: CGFloat = 0
+                    var stretch: CGFloat = 1
+                    if let segment = activeSegment, segment.key == key {
+                        let raw = segment.progress(at: now)
+                        let eased = raw * raw * (3 - 2 * raw)
+                        center = CGPoint(
+                            x: segment.from.x
+                                + (segment.to.x - segment.from.x) * eased,
+                            y: segment.from.y
+                                + (segment.to.y - segment.from.y) * eased)
+                        // 통통 튀는 이동: 포물선 점프 + 정점에서 살짝 늘어남.
+                        // OBS 프레임 순서는 미해석이라 정지 프레임을 쓴다.
+                        hop = sin(raw * .pi) * segment.hopHeight
+                        stretch = 1 + sin(raw * .pi) * 0.08
+                    }
                     let shiftX = CGFloat(player.id * 44 + unitIndex * 22 - 33)
-                    let pawnCenter = CGPoint(x: center.x + shiftX,
+                    let baseCenter = CGPoint(x: center.x + shiftX,
                                              y: center.y - 34)
+                    let pawnCenter = CGPoint(x: baseCenter.x,
+                                             y: baseCenter.y - hop)
+                    // 그림자/링은 땅에 남고 점프할수록 옅어진다.
+                    let shadowRect = CGRect(
+                        x: baseCenter.x - 24, y: baseCenter.y + 22,
+                        width: 48, height: 16)
+                    context.fill(
+                        Path(ellipseIn: shadowRect),
+                        with: .color(.black.opacity(
+                            Double(max(0.08, 0.32 - hop / 220)))))
                     if let frame = store.chessmanFrame(unit.leader) {
-                        let height: CGFloat = 76
-                        let width = height * CGFloat(frame.width)
-                            / max(1, CGFloat(frame.height))
+                        let height: CGFloat = 76 * stretch
+                        let width = 76 * CGFloat(frame.width)
+                            / max(1, CGFloat(frame.height)) / stretch
                         context.draw(
                             Image(uiImage: frame.image),
                             in: CGRect(x: pawnCenter.x - width / 2,
                                        y: pawnCenter.y - height / 2,
                                        width: width, height: height))
                     }
-                    let ringRect = CGRect(
-                        x: pawnCenter.x - 24, y: pawnCenter.y + 22,
-                        width: 48, height: 16)
                     context.stroke(
-                        Path(ellipseIn: ringRect),
+                        Path(ellipseIn: shadowRect),
                         with: .color(player.id == 0 ? .blue : .red),
                         lineWidth: 4)
                     if unit.members.count > 1 {

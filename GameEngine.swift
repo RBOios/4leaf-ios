@@ -671,10 +671,32 @@ enum GamePhase: Equatable {
     case finished(winner: Int)
 }
 
+// UI 연출용 이벤트. 규칙 판정에는 쓰이지 않고, 행동이 끝난 뒤
+// UI가 순서대로 재생한다. 중단 지점(합류/분기/전투 결정)에서는
+// 엔진이 그 단계에서 멈추므로 연출도 자연히 거기서 끊긴다.
+enum PresentationKind: Equatable {
+    case dice, move, warp, retreat, returnToStart
+    case branch, joinPrompt, join, decline
+    case battle, card, ability, tile, win
+}
+
+struct PresentationEvent: Equatable {
+    let kind: PresentationKind
+    let player: Int
+    let unitID: Int?
+    let from: NodeRef?
+    let to: NodeRef?
+    var rolls: [Int] = []
+    var secondaryRolls: [Int] = [] // 전투 주사위의 방어 측
+    var sides: Int = 6
+    var label: String? = nil
+}
+
 struct GameEvent: Identifiable, Equatable {
     let id: Int
     let text: String
     let sound: SoundCue?
+    var presentation: PresentationEvent? = nil
 }
 
 struct GameEngine {
@@ -1084,10 +1106,15 @@ struct GameEngine {
             let b = rng.die(sides: 6)
             if a == b {
                 players[player].jailedTurns = 0
-                log("\(name(player)) 감옥 탈출 판정 성공 (\(a), \(b))")
+                log("\(name(player)) 감옥 탈출 판정 성공 (\(a), \(b))",
+                    sound: .dice,
+                    presentation: present(.dice, player: player,
+                                          rolls: [a, b], label: "감옥 탈출 판정"))
             } else {
                 players[player].jailedTurns -= 1
-                log("\(name(player)) 감옥에 갇혀 있음 (\(a), \(b)), 남은 \(players[player].jailedTurns)턴", sound: .jail)
+                log("\(name(player)) 감옥에 갇혀 있음 (\(a), \(b)), 남은 \(players[player].jailedTurns)턴", sound: .jail,
+                    presentation: present(.dice, player: player,
+                                          rolls: [a, b], label: "감옥 판정"))
                 endTurn(after: player)
                 return
             }
@@ -1112,9 +1139,15 @@ struct GameEngine {
         let steps = rolls.reduce(0, +) + finalBonus
         if finalBonus > 0 {
             log("\(name(player)) 주사위 \(rolls) + 이동 보정 \(finalBonus) = \(steps)칸",
-                sound: .dice)
+                sound: .dice,
+                presentation: present(.dice, player: player, rolls: rolls,
+                                      sides: sides,
+                                      label: "주사위 \(rolls) + \(finalBonus) = \(steps)칸"))
         } else {
-            log("\(name(player)) 주사위 \(rolls) = \(steps)칸", sound: .dice)
+            log("\(name(player)) 주사위 \(rolls) = \(steps)칸", sound: .dice,
+                presentation: present(.dice, player: player, rolls: rolls,
+                                      sides: sides,
+                                      label: "주사위 \(rolls) = \(steps)칸"))
         }
         continueMovement(player: player, remainingSteps: steps)
     }
@@ -1150,7 +1183,9 @@ struct GameEngine {
             phase = .awaitingBranch(
                 player: player, unit: players[player].activeUnitIndex,
                 options: options, remainingSteps: remainingSteps)
-            log("\(name(player)) 분기 선택 대기", sound: .branch)
+            log("\(name(player)) 분기 선택 대기", sound: .branch,
+                presentation: present(.branch, player: player,
+                                      label: "분기 선택"))
             return
         }
         moveStep(player: player, to: options[0],
@@ -1162,7 +1197,11 @@ struct GameEngine {
     // 선택이 끝나면 continuation으로 남은 처리를 이어간다.
     private mutating func moveStep(player: Int, to ref: NodeRef,
                                    continuation: [Continuation]) {
+        let from = players[player].position
         players[player].position = ref
+        log("", sound: .move,
+            presentation: present(.move, player: player,
+                                  from: from, to: ref))
         players[player].history.append(ref)
         let charge = players[player].leader.ability?.gaugePerStep
             ?? Self.gaugePerStep
@@ -1203,7 +1242,9 @@ struct GameEngine {
         pendingContinuation = continuation
         phase = .awaitingJoin(player: player, prompt: prompt)
         log("\(candidateNamesText(prompt))와(과) 만났다. 합류할까?",
-            sound: .joinPrompt)
+            sound: .joinPrompt,
+            presentation: present(.joinPrompt, player: player,
+                                  label: "\(candidateNamesText(prompt))와(과) 합류할까?"))
     }
 
     private func candidateNamesText(_ prompt: JoinPrompt) -> String {
@@ -1236,13 +1277,17 @@ struct GameEngine {
                 players[player].activeUnitIndex = activeIndex - 1
             }
             let names = players[player].party.map(\.name).joined(separator: ", ")
-            log("\(name(player)) 파티 합류 (\(names))", sound: .join)
+            log("\(name(player)) 파티 합류 (\(names))", sound: .join,
+                presentation: present(.join, player: player,
+                                      label: "파티 합류"))
         } else {
             declinedJoins.insert(joinKey(
                 player: player, activeID: prompt.activeUnitID,
                 candidateID: prompt.candidateUnitID))
             log("\(candidateNamesText(prompt))와(과) 합류하지 않고 따로 행동",
-                sound: .declineJoin)
+                sound: .declineJoin,
+                presentation: present(.decline, player: player,
+                                      label: "합류하지 않음"))
         }
         // 같은 칸에 또 다른 아군 말이 있으면 이어서 묻고,
         // 없으면 멈춰 있던 처리를 재개한다.
@@ -1304,8 +1349,12 @@ struct GameEngine {
             let node = graph.node(players[player].position)
             let target = NodeRef(route: node.linkRoute, index: node.linkNode)
             if graph.contains(target) {
-                log("\(name(player)) 워프", sound: .warp)
+                let from = players[player].position
                 players[player].position = target
+                log("\(name(player)) 워프", sound: .warp,
+                    presentation: present(.warp, player: player,
+                                          from: from, to: target,
+                                          label: "워프"))
                 players[player].history.append(target)
                 attemptJoin(player: player,
                             continuation: [.afterWarp(player: player)])
@@ -1515,7 +1564,9 @@ struct GameEngine {
         phase = .awaitingBattle(player: attacker, context: context)
         log("전투 시작: \(name(attacker)) vs "
             + (keeper?.name ?? defenderPlayer.map { name($0) } ?? "상대"),
-            sound: .battle)
+            sound: .battle,
+            presentation: present(.battle, player: attacker,
+                                  label: "전투 시작"))
     }
 
     private mutating func passBattle(player: Int) {
@@ -1553,17 +1604,21 @@ struct GameEngine {
             if isAttacker { context.attackerValkyrie = true }
             else { context.defenderValkyrie = true }
             log("\(name(player)) \(source) 사용: 상대 주사위 절반 복사",
-                sound: .card)
+                sound: .card,
+                presentation: present(.card, player: player, label: source))
         case .selfDestruct:
             context.selfDestructBy = player
-            log("\(name(player)) \(source) 사용: 자폭", sound: .battle)
+            log("\(name(player)) \(source) 사용: 자폭", sound: .battle,
+                presentation: present(.card, player: player, label: source))
         case .change:
             swap(&context.attackTotal, &context.defenseTotal)
             log("\(name(player)) \(source) 사용: 최종값 교환 "
                 + "(\(context.attackTotal) vs \(context.defenseTotal))",
-                sound: .card)
+                sound: .card,
+                presentation: present(.card, player: player, label: source))
         case .duckFeet:
-            log("\(name(player)) \(source) 사용: 전투 무효화", sound: .card)
+            log("\(name(player)) \(source) 사용: 전투 무효화", sound: .card,
+                presentation: present(.card, player: player, label: source))
             context.selfDestructBy = -2 // 무효화 표시로 재사용한다
         case .oddCurse, .evenCurse:
             if isAttacker {
@@ -1579,7 +1634,8 @@ struct GameEngine {
             }
             log("\(name(player)) \(source) 사용: 상대 마지막 주사위 파괴 "
                 + "(\(context.attackTotal) vs \(context.defenseTotal))",
-                sound: .curse)
+                sound: .curse,
+                presentation: present(.card, player: player, label: source))
         default:
             break
         }
@@ -1693,7 +1749,11 @@ struct GameEngine {
             ?? context.defenderPlayer.map { name($0) } ?? "상대"
         log("전투 \(name(attacker)) \(context.attackRolls) 합 \(context.attackTotal) vs "
             + "\(defenderLabel) \(context.defenseRolls) 합 \(context.defenseTotal)",
-            sound: .battle)
+            sound: .battle,
+            presentation: present(.dice, player: attacker,
+                                  rolls: context.attackRolls,
+                                  secondaryRolls: context.defenseRolls,
+                                  label: "전투 주사위"))
         context.stage = .response
         context.decisionPlayer = attacker
         phase = .awaitingBattle(player: attacker, context: context)
@@ -1902,9 +1962,14 @@ struct GameEngine {
         // 후진도 한 칸씩 거슬러 가며, 지나가는 칸마다 합류를 묻는다.
         var remaining = steps
         while remaining > 0, players[player].history.count > 1 {
+            let from = players[player].position
             players[player].history.removeLast()
             remaining -= 1
             players[player].position = players[player].history.last ?? graph.start
+            log("", sound: .move,
+                presentation: present(.retreat, player: player,
+                                      from: from,
+                                      to: players[player].position))
             let next: [Continuation] = remaining > 0
                 ? [.retreat(player: player, remainingSteps: remaining)] + continuation
                 : continuation
@@ -1919,8 +1984,14 @@ struct GameEngine {
 
     private mutating func returnToStart(player: Int,
                                         continuation: [Continuation]) {
+        let from = players[player].position
         players[player].position = graph.start
         players[player].history = [graph.start]
+        if from != graph.start {
+            log("", presentation: present(.returnToStart, player: player,
+                                          from: from, to: graph.start,
+                                          label: "시작 지점으로"))
+        }
         attemptJoin(player: player, continuation: continuation)
     }
 
@@ -1933,7 +2004,9 @@ struct GameEngine {
                 cardPool[rng.int(in: 0...(cardPool.count - 1))])
         }
         if drawn > 0 {
-            log("\(name(player)) 카드 \(drawn)장 획득 (소지 \(players[player].cards.count)장)", sound: .card)
+            log("\(name(player)) 카드 \(drawn)장 획득 (소지 \(players[player].cards.count)장)", sound: .card,
+                presentation: present(.card, player: player,
+                                      label: "카드 \(drawn)장 획득"))
         }
     }
 
@@ -1953,7 +2026,8 @@ struct GameEngine {
         players[player].cards.remove(at: index)
         players[player].cardUsedThisTurn = true
         declinedJoins = []
-        log("\(name(player)) 카드 사용: \(card.name)", sound: .card)
+        log("\(name(player)) 카드 사용: \(card.name)", sound: .card,
+            presentation: present(.card, player: player, label: card.name))
         switch card.effect {
         case .gaugePlus25:
             players[player].abilityGauge = min(
@@ -2040,7 +2114,9 @@ struct GameEngine {
             defenseDice: defense, position: players[player].position))
         nextKeeperID += 1
         log("\(name(player)) \(keeperName) 소환 (방어 주사위 \(defense))",
-            sound: .battle)
+            sound: .battle,
+            presentation: present(.ability, player: player,
+                                  label: "\(keeperName) 소환"))
     }
 
     private mutating func addEffect(player: Int, kind: TimedEffect.Kind,
@@ -2072,7 +2148,9 @@ struct GameEngine {
         players[player].abilityGauge = 0
         declinedJoins = []
         log("\(member.name) 어빌리티 발동: \(ability.displayName)",
-            sound: .ability)
+            sound: .ability,
+            presentation: present(.ability, player: player,
+                                  label: ability.displayName))
         switch ability {
         case .intellectA:
             addEffect(player: player, kind: .intellect, turns: 1,
@@ -2213,7 +2291,8 @@ struct GameEngine {
 
     private mutating func finish(winner: Int) {
         phase = .finished(winner: winner)
-        log("\(name(winner)) GOAL 도달, 승리", sound: .win)
+        log("\(name(winner)) GOAL 도달, 승리", sound: .win,
+            presentation: present(.win, player: winner, label: "승리!"))
     }
 
     private func name(_ player: Int) -> String {
@@ -2225,7 +2304,23 @@ struct GameEngine {
         return players[player].kind == .computer ? "컴퓨터(\(leader))" : leader
     }
 
-    private mutating func log(_ text: String, sound: SoundCue? = nil) {
-        events.append(GameEvent(id: events.count, text: text, sound: sound))
+    private mutating func log(_ text: String, sound: SoundCue? = nil,
+                              presentation: PresentationEvent? = nil) {
+        events.append(GameEvent(id: events.count, text: text,
+                                sound: sound, presentation: presentation))
+    }
+
+    // 현재 활성 말 위치를 기준으로 연출 이벤트를 만든다.
+    private func present(_ kind: PresentationKind, player: Int,
+                         from: NodeRef? = nil, to: NodeRef? = nil,
+                         rolls: [Int] = [], secondaryRolls: [Int] = [],
+                         sides: Int = 6, label: String? = nil)
+        -> PresentationEvent {
+        let unit = players[player].activeUnit
+        return PresentationEvent(
+            kind: kind, player: player, unitID: unit.id,
+            from: from, to: to ?? unit.position,
+            rolls: rolls, secondaryRolls: secondaryRolls,
+            sides: sides, label: label)
     }
 }
