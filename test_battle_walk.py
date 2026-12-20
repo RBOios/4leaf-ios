@@ -959,6 +959,19 @@ def test_stage_fits_device_resolution_and_keeper_image():
     design_w = 780 / (393 / 600)
     chat_w = design_w - 394
     assert chat_w * 152 / 406 > 152 + 2 * 32
+    # 상단 바 menu.bmp(608x30)는 가운데 원본 크기로 두는데
+    # 버튼 줄을 넓어진 화면 전체 폭에 붙이면 스피커/음표와
+    # EXIT가 그림과 어긋난다(빌드 #83 실기기 사진). 버튼
+    # 줄도 608 폭으로 묶어 가운데 둔다.
+    topbar = app.split("private var stageTopBar")[1].split(
+        "private func boardStack")[0]
+    assert 'entry: "IMG/menu.bmp"' in topbar
+    assert ".frame(width: 608, height: 30)" in topbar
+    assert ".padding(.leading, 14)" in topbar
+    assert ".padding(.trailing, 16)" in topbar
+    assert ".frame(width: 608)" in topbar
+    assert ".padding(.leading, 110)" not in topbar
+    assert ".padding(.trailing, 100)" not in topbar
 
 
 def test_diagnostic_log_file():

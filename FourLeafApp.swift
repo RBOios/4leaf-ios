@@ -3486,8 +3486,16 @@ struct BoardView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("나가기")
             }
-            .padding(.leading, 110)
-            .padding(.trailing, 100)
+            // 버튼 줄도 menu.bmp와 같은 608 폭으로 묶어
+            // 가운데 둔다. 넓어진 화면 전체 폭에 붙이면
+            // 설정/전체 보기와 스피커/음표/EXIT가 그림과
+            // 따로 논다(빌드 #83 실기기 사진). 왼쪽 14는
+            // 원본 800 기준 110-기둥 96, 오른쪽 16은
+            // menu.bmp EXIT 그림 중심(약 565)에 EXIT
+            // 버튼(54) 중심을 맞춘 값이다.
+            .padding(.leading, 14)
+            .padding(.trailing, 16)
+            .frame(width: 608)
         }
     }
 
