@@ -711,6 +711,12 @@ def test_party_members_drawn_side_by_side_on_board():
         return
     assert "pawn.unit.members.enumerated().reversed()" in app
     assert "memberCount - 1" in app
+    # 선발(members[0])이 오른쪽 앞자리, 후발 합류 멤버는
+    # 왼쪽 뒤에 선다. x 오프셋 부호가 반대면 후발이
+    # 선발 자리에 서는 버그가 된다(build56 사진).
+    assert "CGFloat(memberCount - 1) / 2" in app
+    assert "- CGFloat(memberIndex)) * 36" in app
+    assert "memberIndex == 0" in app
     assert 'Text("\\(pawn.unit.members.count)")' not in app
 
 

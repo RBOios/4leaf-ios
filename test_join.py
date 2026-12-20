@@ -51,7 +51,18 @@ class Player:
             self.prompts += 1
             join = self.choices.pop(0) if self.choices else True
             if join:
-                self.unit.members.extend(self.units[candidate].members)
+                # 엔진 순서: 1+1 콤비는 먼저 있던 후보가 앞
+                # (공격 위치), 이동해 온 쪽이 뒤(방어 위치).
+                # 한쪽이 이미 파티면 기존 파티 순서를 유지하고
+                # 단독 멤버를 맨 뒤에 붙인다.
+                active_members = self.unit.members
+                candidate_members = self.units[candidate].members
+                if len(active_members) == 1 and len(candidate_members) == 1:
+                    self.unit.members = candidate_members + active_members
+                elif len(candidate_members) > 1 and len(active_members) == 1:
+                    self.unit.members = candidate_members + active_members
+                else:
+                    self.unit.members = active_members + candidate_members
                 del self.units[candidate]
                 if candidate < active:
                     self.active = active - 1
@@ -84,14 +95,14 @@ def main():
     # 1) 아군 칸을 지나가면 합류하고 남은 이동을 이어간다.
     p = Player([Unit(["A"], 0), Unit(["B"], 2), Unit(["C"], 9)])
     p.move_steps(4)
-    check("통과 합류", p.unit.members == ["A", "B"])
+    check("통과 합류 선발이 앞", p.unit.members == ["B", "A"])
     check("합류 후 남은 이동 계속", p.unit.pos == 4)
-    check("합류 로그", p.log == ["합류 ['A', 'B']"])
+    check("합류 로그", p.log == ["합류 ['B', 'A']"])
 
     # 2) 착지 칸 합류도 그대로 동작한다.
     p = Player([Unit(["A"], 0), Unit(["B"], 3)])
     p.move_steps(3)
-    check("착지 합류", p.unit.members == ["A", "B"] and p.unit.pos == 3)
+    check("착지 합류 선발이 앞", p.unit.members == ["B", "A"] and p.unit.pos == 3)
 
     # 3) 합쳐서 3명을 넘으면 합류하지 않고 지나간다.
     p = Player([Unit(["A", "B"], 0), Unit(["C", "D"], 2)])
@@ -102,19 +113,19 @@ def main():
     p = Player([Unit(["A"], 0), Unit(["B"], 2), Unit(["C"], 2), Unit(["D"], 2)])
     p.move_steps(2)
     check("다중 합류 최대 3명",
-          p.unit.members == ["A", "B", "C"] and len(p.units) == 2)
+          p.unit.members == ["B", "A", "C"] and len(p.units) == 2)
 
     # 5) 후진 경로에서 지나가는 칸의 아군과도 합류한다.
     p = Player([Unit(["A"], 0), Unit(["B"], 3)])
     p.unit.pos = 5
     p.unit.history = [0, 1, 2, 3, 4, 5]
     p.retreat(4)
-    check("후진 통과 합류", p.unit.members == ["A", "B"] and p.unit.pos == 1)
+    check("후진 통과 합류", p.unit.members == ["B", "A"] and p.unit.pos == 1)
 
     # 6) 합류한 파티가 다시 아군을 만나면 3명까지 이어서 합류한다.
     p = Player([Unit(["A"], 0), Unit(["B"], 1), Unit(["C"], 3)])
     p.move_steps(5)
-    check("연쇄 합류", p.unit.members == ["A", "B", "C"] and p.unit.pos == 5)
+    check("연쇄 합류", p.unit.members == ["B", "A", "C"] and p.unit.pos == 5)
 
     # 7) 거절하면 따로 행동하고, 같은 이동에서 다시 만나도 묻지 않는다.
     #    B가 있는 칸(2)을 지나갔다가 후진으로 다시 지나가도 프롬프트는 1번.
@@ -129,14 +140,34 @@ def main():
                choices=[False, True])
     p.move_steps(2)
     check("거절 후 다른 아군 합류",
-          p.unit.members == ["A", "C"] and p.prompts == 2)
+          p.unit.members == ["C", "A"] and p.prompts == 2)
 
     # 9) 새 이동(declined 초기화)에서는 다시 묻는다.
     p = Player([Unit(["A"], 0), Unit(["B"], 2)], choices=[False, True])
     p.move_steps(2)
     p.declined = set()
     p.merge()
-    check("다음 이동에서 재질문", p.unit.members == ["A", "B"] and p.prompts == 2)
+    check("다음 이동에서 재질문", p.unit.members == ["B", "A"] and p.prompts == 2)
+
+    # 10) 선발이 먼저 나가 있고 후발이 이동해 합류하면
+    # 선발이 앞(members[0])에 남는다. 살라딘 선발,
+    # 데미안 후발 합류가 이 경우다.
+    p = Player([Unit(["데미안"], 0), Unit(["살라딘"], 2)])
+    p.move_steps(2)
+    check("선발 살라딘이 앞, 후발 데미안이 뒤",
+          p.unit.members == ["살라딘", "데미안"])
+
+    # 11) 이미 맺은 파티에 단독 멤버가 합류하면 기존
+    # 파티 순서를 유지하고 단독 멤버가 맨 뒤에 붙는다.
+    # 이동해 온 단독 멤버와 먼저 있던 단독 멤버 모두 같다.
+    p = Player([Unit(["C"], 0), Unit(["A", "B"], 2)])
+    p.move_steps(2)
+    check("단독이 파티에 합류하면 맨 뒤",
+          p.unit.members == ["A", "B", "C"])
+    p = Player([Unit(["A", "B"], 0), Unit(["C"], 2)])
+    p.move_steps(2)
+    check("파티가 단독에 합류해도 단독이 맨 뒤",
+          p.unit.members == ["A", "B", "C"])
 
     print("전부 통과")
 

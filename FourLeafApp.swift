@@ -7004,15 +7004,17 @@ struct BoardView: View {
                     with: .color(playerColor(pawn.playerID).opacity(0.85)))
                 // 파티 멤버 전원을 발밑 중심 기준 나란히
                 // 그린다. 이동 중에도 전원이 같은 방향으로
-                // 걷는다. 뒤 멤버부터 그려 앞 멤버가 가리지
-                // 않게 한다.
+                // 걷는다. 선발(members[0], 먼저 있던 쪽)이
+                // 오른쪽 앞자리에 서고, 후발로 합류한 멤버는
+                // 왼쪽 뒤에 선다. 뒤 멤버부터 그려 선발이
+                // 가려지지 않게 한다.
                 let memberCount = pawn.unit.members.count
                 for (memberIndex, member) in
                     pawn.unit.members.enumerated().reversed() {
                     let memberFoot = CGPoint(
-                        x: foot.x + (CGFloat(memberIndex)
-                            - CGFloat(memberCount - 1) / 2) * 36,
-                        y: foot.y + (memberIndex % 2 == 0
+                        x: foot.x + (CGFloat(memberCount - 1) / 2
+                            - CGFloat(memberIndex)) * 36,
+                        y: foot.y + (memberIndex == 0
                             ? 0 : -8))
                     let selection = pawnFrameSelection(
                         leader: member, key: pawn.key,
