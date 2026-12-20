@@ -1668,10 +1668,16 @@ struct ContentView: View {
                             DiceTheme.panelDark
                             DiceResourceImage(entry: "Map/mapback.gif")
                                 .scaledToFill()
+                                .frame(maxWidth: .infinity,
+                                       maxHeight: 104)
+                                .clipped()
                                 .opacity(0.9)
                             // 로딩 배너 원본 BNR/6001~6003, dice_banner.ini
                             DiceResourceImage(entry: "BNR/6001.bnr")
                                 .scaledToFill()
+                                .frame(maxWidth: .infinity,
+                                       maxHeight: 104)
+                                .clipped()
                                 .opacity(0.35)
                             DiceResourceImage(entry: "MainFrame/SnapLogo.gif")
                                 .scaledToFit()
@@ -2683,8 +2689,15 @@ struct BoardView: View {
                            width: CGFloat = 406) -> some View {
         ZStack(alignment: .topLeading) {
             DiceTheme.panelDark
+            // 원본 chatwnd.bmp는 406x152다. 넓어진 화면에서
+            // scaledToFill로 두면 폭에 맞춰 세로까지 커져
+            // ZStack 높이가 152를 넘고, topLeading 내용
+            // (시작/카드/어빌리티 버튼)이 위로 밀려 잘린다
+            // (빌드 #52 실기기 피드백). 배경은 패널 크기에
+            // 정확히 묶고 가로로만 늘린다.
             DiceResourceImage(entry: "IMG/chatwnd.bmp")
-                .scaledToFill()
+                .frame(width: width, height: height)
+                .clipped()
             panelContent(wide: true)
                 .padding(.leading, 14)
                 .padding(.trailing, 12)
@@ -2984,7 +2997,8 @@ struct BoardView: View {
             ZStack {
                 DiceResourceImage(entry: "IMG/avatar.spr",
                                   frame: 15 + player.id)
-                    .scaledToFill()
+                    .frame(width: 96, height: 15)
+                    .clipped()
                 if store.uiFrame(entry: "IMG/avatar.spr",
                                  frame: 15 + player.id) == nil {
                     Rectangle().fill(playerColor(player.id))
@@ -3085,7 +3099,8 @@ struct BoardView: View {
         ZStack {
             DiceTheme.panelDark
             DiceResourceImage(entry: "IMG/minimap.bmp")
-                .scaledToFill()
+                .frame(width: 172, height: height)
+                .clipped()
             if store.uiImage(entry: "IMG/minimap.bmp") == nil {
                 VStack(spacing: 0) {
                     HStack(spacing: 0) {
@@ -3237,7 +3252,8 @@ struct BoardView: View {
         ZStack(alignment: .topLeading) {
             DiceTheme.panelDark
             DiceResourceImage(entry: "IMG/selector.bmp")
-                .scaledToFill()
+                .frame(width: 222, height: height)
+                .clipped()
             if store.uiImage(entry: "IMG/selector.bmp") == nil {
                 Rectangle().stroke(DiceTheme.panelLight.opacity(0.7),
                                    lineWidth: 1)
@@ -7129,6 +7145,9 @@ struct SettingsView: View {
             ZStack {
                 DiceResourceImage(entry: "Setup/Dialog4.gif")
                     .scaledToFill()
+                    .frame(maxWidth: .infinity,
+                           maxHeight: .infinity)
+                    .clipped()
                     .opacity(0.35)
                     .ignoresSafeArea()
             Form {

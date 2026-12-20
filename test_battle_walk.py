@@ -811,6 +811,29 @@ def test_stage_fits_device_resolution_and_keeper_image():
     assert "candidate.name.hasPrefix(name)" in app
     # 전투 화면 몬스터 이름표 없음(원본)
     assert 'Text(battle.keeperName ?? "몬스터")' not in app
+    # 하단 배경 이미지가 레이아웃 크기를 키우면 버튼 내용이
+    # 위로 밀려 잘린다(빌드 #52). 원본 chatwnd 406x152를
+    # 넓어진 채팅 폭에 scaledToFill로 두지 않고 패널 크기에
+    # 정확히 묶는다. 미니맵/어빌리티 틀도 같은 방식으로 고정.
+    chat = app.split("private func chatPanel")[1].split(
+        "private func panelContent")[0]
+    assert 'entry: "IMG/chatwnd.bmp"' in chat
+    assert ".scaledToFill()" not in chat
+    assert ".frame(width: width, height: height)" in chat
+    minimap = app.split("private func minimapView")[1].split(
+        "private func selectorPanel")[0]
+    assert ".frame(width: 172, height: height)" in minimap
+    selector = app.split("private func selectorPanel")[1].split(
+        "private func abilitySelectorFrame")[0]
+    assert ".frame(width: 222, height: height)" in selector
+    # 넓어진 폭에서도 채팅 내용이 보이는 높이 안에 있다:
+    # 아이폰 safe area 약 780x393 -> 설계 폭 약 1191,
+    # 채팅 폭 797. scaledToFill였다면 배경 높이가
+    # 797*152/406=298이라 내용이 (298-152)/2=73만큼
+    # 위로 밀려 시작 버튼(위 여백 32)이 잘린다.
+    design_w = 780 / (393 / 600)
+    chat_w = design_w - 394
+    assert chat_w * 152 / 406 > 152 + 2 * 32
 
 
 if __name__ == "__main__":
