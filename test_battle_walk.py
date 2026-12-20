@@ -783,15 +783,36 @@ def test_ability_slot_upper_body_and_glow_sound_support():
         return
     # ABILITY 칸은 원본 selector.spr 92x72 틀 +
     # 상반신 크롭(56px에서 잘림)이다. 전신 42px
-    # 축소 표시는 없다.
+    # 축소 표시는 없다. 체스맨은 원본(video4
+    # 살라딘 43x80/셰라자드 39x67/버몬트 49x76)
+    # 처럼 OBS 프레임 원본 크기(1배)로 가운데에
+    # 두고 윗변을 12px 내려 칸 안에 넣는다.
+    # 92x96에 맞춰 키우면 머리가 윗변에 붙고
+    # 몸이 옆으로 퍼져 튀어나와 보인다. 넓은
+    # 프레임은 너비 76px(양옆 여백 8px)로만 줄인다.
     slot = app.split("private func abilitySlot")[1].split(
         "private func winOverlay")[0]
     assert 'entry: "IMG/selector.spr"' in slot
     assert "abilitySelectorFrame" in app
     assert "frame(width: 92, height: 72)" in slot
-    assert "frame(width: 92, height: 96)" in slot
+    assert "frame(width: 92, height: 96)" not in slot
+    assert "76 / CGFloat" in slot
+    assert "CGFloat(frame.width)" in slot
+    assert "CGFloat(frame.height)" in slot
+    assert ".padding(.top, 12)" in slot
     assert "height: 56" in slot and ".clipped()" in slot
     assert ".frame(height: 42)" not in slot
+    # 원본 크기 배치 기하: 살라딘/셰라자드/버몬트는
+    # 1배 그대로 양옆 여백이 21px 이상, 윗 여백
+    # 12px, 보이는 높이는 띠까지 44px이다. 가장
+    # 넓은 프레임(154px)도 76px로 줄어 여백 8px.
+    for width in (43, 39, 49):
+        scale = min(1, 76 / width)
+        assert scale == 1
+        assert (92 - width * scale) / 2 >= 21
+    assert min(1, 76 / 154) * 154 == 76
+    assert (92 - 76) / 2 == 8
+    assert 12 + 44 == 56
     # 빛 소리는 효과 OBS 소리 이벤트(1099 -> 2121)를
     # 메인/서포트 빛 단계에서 모두 튼다.
     assert "playBattleGlowSound(battle, side: side)" in app

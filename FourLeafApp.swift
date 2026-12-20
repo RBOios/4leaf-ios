@@ -3678,23 +3678,40 @@ struct BoardView: View {
                     VStack(spacing: 0) {
                         // 체스맨은 전신이 아니라 상반신만
                         // 보인다(ability-panel.png). 원본
-                        // OBS 앞모습 프레임을 크게 잡고
-                        // ABILITY 띠 위 56px에서 잘라
-                        // 다리는 띠 아래로 숨긴다.
+                        // (video4 살라딘 43x80/셰라자드
+                        // 39x67/버몬트 49x76 대조)은 OBS
+                        // 앞모습 프레임을 원본 크기(1배)로
+                        // 칸 가운데에 두고 윗변을 칸 위에서
+                        // 12px 내려, ABILITY 띠 위 56px에서
+                        // 잘라 다리를 띠 아래로 숨긴다.
+                        // 92x96에 맞춰 키우면(살라딘 1.2배,
+                        // 셰라자드 1.43배) 머리가 칸 윗변에
+                        // 붙고 몸이 옆으로 퍼져 칸 밖으로
+                        // 튀어나와 보인다. 넓은 프레임만
+                        // 너비 76px(양옆 여백 8px)로 줄여
+                        // 어느 체스맨도 칸 안에 들어간다.
                         Group {
                             if let frame = store.chessmanFrame(member) {
+                                let scale = min(
+                                    1, 76 / CGFloat(
+                                        max(1, frame.width)))
                                 Image(uiImage: frame.image)
                                     .resizable()
                                     .interpolation(.none)
-                                    .scaledToFit()
-                                    .frame(width: 92, height: 96)
+                                    .frame(
+                                        width: CGFloat(frame.width)
+                                            * scale,
+                                        height: CGFloat(frame.height)
+                                            * scale)
+                                    .padding(.top, 12)
                             } else if let portrait =
                                         store.chessmanPortrait(member) {
                                 Image(uiImage: portrait)
                                     .resizable()
                                     .interpolation(.none)
                                     .scaledToFit()
-                                    .frame(width: 92, height: 56)
+                                    .frame(width: 76, height: 44)
+                                    .padding(.top, 12)
                             } else {
                                 Color.clear
                             }
