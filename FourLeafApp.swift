@@ -2126,12 +2126,19 @@ enum SaveStore {
                            errorMessage: "저장 파일을 읽을 수 없어")
     }
 
-    static func delete(slot: Int) {
+    @discardableResult
+    static func delete(slot: Int) -> Bool {
+        // 본 파일·백업·백업 임시 파일을 전부 지우고,
+        // 실제로 사라졌는지 확인해 돌려준다.
         for backup in [false, true] {
             guard let url = fileURL(slot: slot, backup: backup)
             else { continue }
             try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(
+                at: url.appendingPathExtension("tmp"))
         }
+        return load(slot: slot).snapshot == nil
+            && load(slot: slot).errorMessage == nil
     }
 }
 
@@ -2567,7 +2574,6 @@ struct ContentView: View {
     @State private var mapCategory = -1
     @State private var showingSettings = false
     @State private var showingLoading = true
-    @State private var deletingSlot: Int?
     @State private var resumeSlot: Int?
 
     var body: some View {
@@ -2703,25 +2709,6 @@ struct ContentView: View {
                     BoardView(info: info, resumeSlot: slot)
                 }
             }
-            .confirmationDialog(
-                "저장을 삭제할까?",
-                isPresented: Binding(
-                    get: { deletingSlot != nil },
-                    set: { if !$0 { deletingSlot = nil } }),
-                titleVisibility: .visible) {
-                Button("삭제", role: .destructive) {
-                    if let deletingSlot {
-                        SaveStore.delete(slot: deletingSlot)
-                        GameLogStore.record(
-                            "이어하기 슬롯 \(deletingSlot) 삭제")
-                        saveRefresh += 1
-                    }
-                    deletingSlot = nil
-                }
-                Button("취소", role: .cancel) {
-                    deletingSlot = nil
-                }
-            }
             .overlay {
                 // 원본 로딩 화면 IMG/title.BMP(800x600).
                 // 잠깐 보여주고 탭하면 바로 넘어간다.
@@ -2777,7 +2764,9 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                // List 행에 버튼이 둘일 때는 둘 다
+                // borderless여야 탭이 섞이지 않는다.
+                .buttonStyle(.borderless)
                 deleteButton(slot: slot)
             }
         } else if let errorMessage = summary.errorMessage {
@@ -2796,12 +2785,25 @@ struct ContentView: View {
     }
 
     private func deleteButton(slot: Int) -> some View {
+        // 확인창을 거치지 않고 바로 지운다. 빌드 #81
+        // 실기기에서 휴지통을 눌러도 삭제 기록이 로그에
+        // 남지 않아, 확인창 단계에서 막힌 것으로 보고
+        // 탭 즉시 삭제+결과 로그로 바꿨다.
         Button(role: .destructive) {
-            deletingSlot = slot
+            GameLogStore.record(
+                "이어하기 슬롯 \(slot) 삭제 버튼 탭")
+            let deleted = SaveStore.delete(slot: slot)
+            GameLogStore.record(
+                "이어하기 슬롯 \(slot) 삭제 "
+                    + (deleted ? "성공" : "실패"))
+            saveRefresh += 1
         } label: {
             Image(systemName: "trash")
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
+        .foregroundStyle(.red)
         .accessibilityLabel("슬롯 \(slot) 저장 삭제")
     }
 }

@@ -155,10 +155,20 @@ def test_swift_sources():
         # 배포 대상 iOS 16에서는 isPresented 판을 쓴다.
         ".navigationDestination(\n                isPresented: Binding(",
         ".padding(.leading, 102)",
+        # 이어하기 삭제는 확인창 없이 탭 즉시 지우고
+        # 탭/결과를 로그에 남긴다(빌드 #81 실기기에서
+        # 확인창 단계에서 막혀 삭제 기록이 없었음).
+        "이어하기 슬롯 \\(slot) 삭제 버튼 탭",
+        "let deleted = SaveStore.delete(slot: slot)",
+        "static func delete(slot: Int) -> Bool",
     ]:
         assert needle in app, f"앱에 없음: {needle}"
     assert ".navigationDestination(item:" not in app, \
         "iOS 17 전용 navigationDestination(item:) 사용"
+    assert "confirmationDialog" not in app, \
+        "이어하기 삭제 확인창이 다시 들어감"
+    assert "deletingSlot" not in app, \
+        "삭제 확인창 상태가 남아 있음"
     print("Swift 소스 정적 확인: 직렬화/슬롯/인원 설정 선언 존재")
 
 
