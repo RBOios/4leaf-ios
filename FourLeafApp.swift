@@ -2394,11 +2394,26 @@ struct BoardView: View {
                                 + (center.x - bounds.midX) * scale,
                             y: boardSize.height / 2 + offset.height
                                 + (center.y - bounds.midY) * scale)
-                        let dx = node.x - current.x
-                        let dy = node.y - current.y
-                        // 육각 6방향 근사: 화면 벡터 각도를 60도 단위로 접는다.
-                        let angle = atan2(Double(dy), Double(dx))
-                        let direction = ((Int((angle / (.pi / 3)).rounded()) % 6) + 6) % 6
+                        // 방향은 격자 각도가 아니라 화면 벡터로 정한다.
+                        // OBS 1117 슬롯 0~5는 화면 기준 왼쪽위/위/
+                        // 오른쪽위/오른쪽아래/아래/왼쪽아래를 가리킨다
+                        // (프레임 앵커 중심 각도 약 -154/-90/-26/26/
+                        // 90/154도). 격자 dx/dy 각도를 그대로 쓰면
+                        // 아이소메트릭 변환((x-y)*108, (x+y)*48)을
+                        // 거치지 않아 화살표가 거꾸로 나온다
+                        // (빌드 #49 실기기 피드백).
+                        let currentCenter = MapData.center(
+                            x: current.x, y: current.y)
+                        let angle = atan2(
+                            Double(center.y - currentCenter.y),
+                            Double(center.x - currentCenter.x))
+                            * 180 / .pi
+                        let slotAngles = [-154.0, -90, -26, 25, 90, 154]
+                        let direction = slotAngles.indices.min {
+                            let a = abs(angle - slotAngles[$0])
+                            let b = abs(angle - slotAngles[$1])
+                            return min(a, 360 - a) < min(b, 360 - b)
+                        } ?? 3
                         let animations = store.effectAnimations(effectID: 1117)
                         let frame = animations.indices.contains(direction)
                             ? (animations[direction].frameIndex(atTick: tick, loop: true) ?? direction)
@@ -5119,34 +5134,6 @@ struct BoardView: View {
                 // 왼쪽 카드 손패
                 battleCardHand(battle, engine: engine)
                     .position(x: 30, y: 220)
-                // 전투 ROLL 위 주사위. 원본 영상(video4)과
-                // battle-roll-big-dice.png: ROLL을 누르기
-                // 전에는 옆 주사위와 같은 크기로 분홍 ROLL
-                // 위에 돌아가고, ROLL을 누르면 사라진다.
-                // 빛/공격/양쪽 주사위 연출 중에도 다시
-                // 나타나지 않는다. 다음 ROLL을 기다리는
-                // 단계(awaitingBattle)에서만 다시 보인다.
-                // 그림은 원본 OBS 1171 슬롯 12다.
-                if !battle.rollPressed,
-                   isAwaitingBattle(engine),
-                   battle.resultWinSide == nil,
-                   battle.attackingSide == nil,
-                   battle.glowSide == nil,
-                   battle.rollingSide == nil {
-                    let size = Self.battleDiceSize(
-                        count: max(battle.attackDice.count,
-                                   battle.defenseDice.count))
-                    let rollProgress = Double(Int(now
-                        .timeIntervalSinceReferenceDate
-                        * 30) % 32) / 32
-                    DieView(value: 1, size: size,
-                            rollProgress: rollProgress,
-                            battleRoll: true)
-                        .shadow(color: .black.opacity(0.4),
-                                radius: 6, y: 8)
-                        .position(x: boardSize.width / 2, y: 305)
-                        .allowsHitTesting(false)
-                }
                 // 지력 지원 속성 아이콘. 원본 영상(video4
                 // 0:44~0:47): 서포트 머리 위에 속성 그림
                 // (컵이면 컵, 칼이면 칼)이 크게 뜨고, 그 뒤
@@ -5182,6 +5169,36 @@ struct BoardView: View {
                 // 아래 ROLL
                 battleRollButton(battle, engine: engine)
                     .position(x: boardSize.width / 2, y: 348)
+                // 전투 ROLL 위 주사위. 원본 영상(video4)과
+                // battle-roll-big-dice.png: ROLL을 누르기
+                // 전에는 옆 주사위와 같은 크기로 분홍 ROLL
+                // 위에 돌아가고, ROLL을 누르면 사라진다.
+                // 빛/공격/양쪽 주사위 연출 중에도 다시
+                // 나타나지 않는다. 다음 ROLL을 기다리는
+                // 단계(awaitingBattle)에서만 다시 보인다.
+                // 그림은 원본 OBS 1171 슬롯 12다.
+                // ROLL 버튼보다 뒤에 그려 주사위가 앞으로
+                // 나온다(빌드 #49: 주사위가 ROLL 뒤에 가려짐).
+                if !battle.rollPressed,
+                   isAwaitingBattle(engine),
+                   battle.resultWinSide == nil,
+                   battle.attackingSide == nil,
+                   battle.glowSide == nil,
+                   battle.rollingSide == nil {
+                    let size = Self.battleDiceSize(
+                        count: max(battle.attackDice.count,
+                                   battle.defenseDice.count))
+                    let rollProgress = Double(Int(now
+                        .timeIntervalSinceReferenceDate
+                        * 30) % 32) / 32
+                    DieView(value: 1, size: size,
+                            rollProgress: rollProgress,
+                            battleRoll: true)
+                        .shadow(color: .black.opacity(0.4),
+                                radius: 6, y: 8)
+                        .position(x: boardSize.width / 2, y: 305)
+                        .allowsHitTesting(false)
+                }
             }
             .frame(width: boardSize.width, height: boardSize.height)
             .clipped()
@@ -6541,10 +6558,14 @@ struct BoardView: View {
                          with: .color(DiceTheme.deep.opacity(0.18)))
         }
 
-        // 깊이(x+y) 순으로 타일과 오브젝트를 섞어 그린다. 같은 깊이는 오브젝트가 뒤.
+        // 타일(발판)은 바닥 레이어라 항상 말 아래에 그린다.
+        // 오브젝트/몬스터만 말과 발밑 y 기준으로 깊이를 섞는다.
+        // 타일을 같은 깊이 정렬에 넣으면 앞줄 발판이 이동 중인
+        // 말 하반신을 가렸다 도착 순간 튀어나와 깜빡인다
+        // (빌드 #49 실기기 피드백, 원본 영상은 타일이 항상
+        // 말 아래다).
         struct Item {
             let depth: Int
-            let order: Int
             let x: Int
             let y: Int
             let frame: SpriteFrame
@@ -6561,7 +6582,8 @@ struct BoardView: View {
                 return "\(node.x),\(node.y)"
             })
         }
-        var items: [Item] = []
+        var tileItems: [Item] = []
+        var objectItems: [Item] = []
         for y in 0..<data.height {
             for x in 0..<data.width {
                 guard visibleRect.contains(
@@ -6571,7 +6593,7 @@ struct BoardView: View {
                       let file = data.tileFile(forName: name),
                       let frame = store.tileFrame(file: file)
                 else { continue }
-                items.append(Item(depth: x + y, order: 0, x: x, y: y, frame: frame))
+                tileItems.append(Item(depth: x + y, x: x, y: y, frame: frame))
             }
         }
         for object in data.objects {
@@ -6600,24 +6622,36 @@ struct BoardView: View {
                 frame = store.objectFrame(objectID: object.objectID)
             }
             guard let frame else { continue }
-            items.append(Item(depth: object.x + object.y, order: 1,
-                              x: object.x, y: object.y, frame: frame))
+            objectItems.append(Item(depth: object.x + object.y,
+                                    x: object.x, y: object.y,
+                                    frame: frame))
         }
-        items.sort { ($0.depth, $0.order) < ($1.depth, $1.order) }
-        var itemIndex = 0
-        func drawItems(upToDepth depth: Int,
-                       in context: inout GraphicsContext) {
-            while itemIndex < items.count,
-                  items[itemIndex].depth <= depth {
-                let item = items[itemIndex]
-                itemIndex += 1
-                let center = MapData.center(x: item.x, y: item.y)
-                let rect = CGRect(
-                    x: center.x + CGFloat(item.frame.anchorX),
-                    y: center.y + CGFloat(item.frame.anchorY),
-                    width: CGFloat(item.frame.width),
-                    height: CGFloat(item.frame.height))
-                context.draw(Image(uiImage: item.frame.image), in: rect)
+        func drawItem(_ item: Item,
+                      in context: inout GraphicsContext) {
+            let center = MapData.center(x: item.x, y: item.y)
+            let rect = CGRect(
+                x: center.x + CGFloat(item.frame.anchorX),
+                y: center.y + CGFloat(item.frame.anchorY),
+                width: CGFloat(item.frame.width),
+                height: CGFloat(item.frame.height))
+            context.draw(Image(uiImage: item.frame.image), in: rect)
+        }
+        // 바닥 타일은 깊이순으로 전부 먼저 그린다. 타일끼리의
+        // 육각 가장자리 겹침은 깊이순을 유지한다.
+        for item in tileItems.sorted(by: { $0.depth < $1.depth }) {
+            drawItem(item, in: &context)
+        }
+        // 오브젝트는 발밑 y가 말 발밑 y 이하인 것만 말보다
+        // 먼저 그린다. 같은 칸 오브젝트는 말 뒤다.
+        let sortedObjects = objectItems.sorted { $0.depth < $1.depth }
+        var objectIndex = 0
+        func drawObjects(upToFootY footY: CGFloat,
+                         in context: inout GraphicsContext) {
+            while objectIndex < sortedObjects.count,
+                  CGFloat(sortedObjects[objectIndex].depth) * 48
+                    <= footY {
+                drawItem(sortedObjects[objectIndex], in: &context)
+                objectIndex += 1
             }
         }
 
@@ -6692,7 +6726,9 @@ struct BoardView: View {
                 let scale: CGFloat
                 let isMoving: Bool
                 let walkTime: Double?
-                let depth: Int
+                // 발밑 y. 이동 중 보간된 center에서 계산해
+                // 깊이가 칸 경계에서 한 번에 바뀌지 않는다.
+                let footY: CGFloat
             }
             var pawns: [PawnDraw] = []
             for player in engine.players {
@@ -6733,7 +6769,7 @@ struct BoardView: View {
                         opacity: opacity, scale: pawnScale,
                         isMoving: isMoving,
                         walkTime: walkTime,
-                        depth: node.x + node.y))
+                        footY: center.y))
                 }
             }
             // 같은 칸 정지 말들의 중심 기준 오프셋. 이동 중인
@@ -6766,8 +6802,8 @@ struct BoardView: View {
             }
             // 밖의 말은 프레임 디코딩도 하지 않는다
             // (애니메이션 비용을 보이는 말로 제한).
-            for pawn in pawns.sorted(by: { $0.depth < $1.depth }) {
-                drawItems(upToDepth: pawn.depth, in: &context)
+            for pawn in pawns.sorted(by: { $0.footY < $1.footY }) {
+                drawObjects(upToFootY: pawn.footY, in: &context)
                 // 전투 중에는 전투 중인 말을 보드 타일 위에
                 // 중복으로 남기지 않는다.
                 if let battle = effectiveBattleScreen,
@@ -6846,7 +6882,8 @@ struct BoardView: View {
                     }
                 }
             }
-            drawItems(upToDepth: Int.max, in: &context)
+            drawObjects(upToFootY: .greatestFiniteMagnitude,
+                        in: &context)
             // 텔레포트 구체(원본 OBS 1162, DMO 게이트웨이
             // 197개): 31프레임 슬롯 0 애니메이션을 30틱/초로
             // 돌리고 반투명하게 말 위에 겹친다. 첫 프레임만
