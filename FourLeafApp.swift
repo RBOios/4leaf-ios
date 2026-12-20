@@ -3293,7 +3293,9 @@ struct BoardView: View {
                         let animations = store.effectAnimations(effectID: 1118)
                         let frame = animations.first?.frameIndex(atTick: min(65, tick), loop: false) ?? 0
                         OriginalOBSImage(objectID: 1118, frame: frame)
-                            .blendMode(.screen)
+                            // 1118은 전투 빛 1099와 같은 종류 3
+                            // 매개변수 9 빛 효과라 가산 합성한다.
+                            .blendMode(.plusLighter)
                             .offset(y: -30)
                     } else if label.contains("감옥") {
                         // 이벤트 창은 winJail 단독이다.
@@ -8526,13 +8528,15 @@ struct BoardView: View {
                         sprite: step.sprite,
                         frameIndex: step.frame) {
                         var effect = context
-                        // screen 합성은 검은 배경 빛 효과인
-                        // 1118만이다. 비둘기·상자·클로버·
-                        // 저주·3칸 글자 같은 실물 그림에
-                        // screen을 걸면 어두운 외곽선·그림자가
-                        // 사라져 이미지가 깨져 보인다.
+                        // 1118은 어두운 보라 후광이 불투명하게
+                        // 들어 있는 빛 효과다. 원본 이벤트도
+                        // 전투 빛 1099와 같은 종류 3 매개변수
+                        // 9라, screen이 아니라 가산 합성해야
+                        // 후광이 눌려 깨져 보이지 않는다.
+                        // 비둘기·상자·클로버·저주·3칸 글자
+                        // 같은 실물 그림은 일반 합성 그대로다.
                         if current.id == 1118 {
-                            effect.blendMode = .screen
+                            effect.blendMode = .plusLighter
                         }
                         effect.draw(
                             Image(uiImage: frame.image),

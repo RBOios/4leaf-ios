@@ -1034,9 +1034,13 @@ def test_board_card_effect_not_screen_blended_or_truncated():
         return
     assert "boardHighlightEffectID" in app
     assert 'label.contains("비둘기") { return 1155 }' in app
-    # screen은 빛 효과 1118에만 건다.
+    # 1118은 전투 빛 1099와 같은 종류 3 매개변수 9
+    # 빛 효과라 가산 합성한다. screen으로 그리면
+    # 어두운 보라 후광이 눌려 깨져 보인다(어빌리티 25
+    # 카드 로그 재현).
     assert "if current.id == 1118" in app
-    assert "effect.blendMode = .screen" in app
+    assert "effect.blendMode = .plusLighter" in app
+    assert "effect.blendMode = .screen" not in app
     # 자식 효과 스폰을 겹쳐 그린다.
     assert "animation.effects" in app
     assert "child.effectID" in app
