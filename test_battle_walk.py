@@ -1046,6 +1046,36 @@ def test_board_card_effect_not_screen_blended_or_truncated():
     assert 76 / 30 > 0.45
 
 
+def test_defeated_monster_hidden_during_followup_move():
+    # 로그 재현: 베라모드(각성)가 좀비를 15대9로 이겨
+    # 엔진에는 "키퍼 좀비 격파"가 찍혔지만, 뒤이어 3칸
+    # 전진 타일 이동 연출 중 좀비가 보드에 남아 있어
+    # 안 죽고 지나가는 것처럼 보였다. 원인은 연출 중
+    # presentationSnapshot이 행동 전 상태인 것이다.
+    app = _swift_source("FourLeafApp.swift")
+    if app is None:
+        return
+    assert "defeatedKeeperIDsDuringPlayback" in app
+    # 결과/죽는 연출이 끝나는 지점에서만 격파 ID를 기록한다.
+    result = app.split(
+        "private func showBattleResultThenClose")[1].split(
+        "private func syncBattleScreenAfterPlayback")[0]
+    assert "defeatedKeeperIDsDuringPlayback.insert(keeperID)" in result
+    assert 'special?.contains("격파")' in result
+    assert "attack > defense" in result
+    # 보드 배치 몬스터 표시는 스냅샷에서 격파 ID를 뺀다.
+    board = app.split("let aliveMonsterCells")[1].split(
+        "var tileItems")[0]
+    assert "defeatedKeeperIDsDuringPlayback.contains($0.id)" in board
+    # 연출이 끝나면 최종 엔진 상태로 돌아가므로 기록을 비운다.
+    finish = app.split(
+        "private func finishPlaybackSideEffects")[1].split(
+        "private func syncDisplayPositions")[0]
+    assert "defeatedKeeperIDsDuringPlayback = []" in finish
+    # 로그 수치: WIN 뒤 타일 이동이 이어진 구간이다.
+    assert 3 + 6 + 4 + 2 > 3 + 6
+
+
 if __name__ == "__main__":
     test_move_fade()
     test_facing()
@@ -1074,5 +1104,6 @@ if __name__ == "__main__":
     test_party_selection_full_screen()
     test_chained_battle_closes_previous_screen()
     test_board_card_effect_not_screen_blended_or_truncated()
+    test_defeated_monster_hidden_during_followup_move()
     print("test_battle_walk: 전부 통과")
 

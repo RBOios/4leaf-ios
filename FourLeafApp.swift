@@ -2768,6 +2768,10 @@ struct BoardView: View {
     // 연출 선반영 방지: 행동 적용 전 엔진 스냅샷을 연출 동안
     // 손패/게이지/키퍼/차례 표시에 쓴다.
     @State private var presentationSnapshot: GameEngine?
+    // 전투 결과 연출이 끝난 키퍼. 스냅샷은 행동 전 상태라
+    // 격파 뒤 타일 효과로 이동할 때 죽은 배치 몬스터가
+    // 다시 보이지 않게 이 ID만 보드 표시에서 뺀다.
+    @State private var defeatedKeeperIDsDuringPlayback: Set<Int> = []
     @State private var showingChessmanInfo = false
     @State private var showingSettings = false
     @State private var isAnimating = false
@@ -4802,6 +4806,7 @@ struct BoardView: View {
         selectedBattleCardID = nil
         pendingBattleTotals = nil
         pendingBattleResult = nil
+        defeatedKeeperIDsDuringPlayback = []
         visibleEventLimit = nil
         displayPositions = [:]
         let seed = UInt64.random(in: 1...UInt64.max)
@@ -5075,6 +5080,7 @@ struct BoardView: View {
 
     private func finishPlaybackSideEffects() {
         presentationSnapshot = nil
+        defeatedKeeperIDsDuringPlayback = []
         if let winner = engine?.winner, winner != localPlayerID {
             store.audio.playLoseBGM()
         }
@@ -5132,7 +5138,8 @@ struct BoardView: View {
         // 대응 카드 결정을 기다리며 끝난 앞 행동의
         // 전투 결과 구간은 다음 행동으로 이어진다.
         let carriedOutcome = battleScreen != nil
-            && pendingBattleTotals != nil
+            && (pendingBattleTotals != nil
+                || pendingBattleResult != nil)
         var playedBattleDice = carriedOutcome
         var battleOutcomeShown = !carriedOutcome
         if !carriedOutcome {
@@ -6314,6 +6321,17 @@ struct BoardView: View {
             }
         }
         if closeAfter {
+            // 결과/죽는 연출을 다 보여준 뒤부터 보드에서도
+            // 격파된 키퍼를 뺀다. 행동 전 스냅샷을 그대로
+            // 쓰면 뒤이은 타일 이동 때 죽은 몬스터가 다시
+            // 나타나 그 앞을 지나가는 것처럼 보인다.
+            if let keeperID = battle.keeperID,
+               special?.contains("격파") == true
+                || special?.contains("자폭") == true
+                || (attack > defense
+                    && special?.contains("무효화") != true) {
+                defeatedKeeperIDsDuringPlayback.insert(keeperID)
+            }
             battleScreen = nil
             store.audio.cancelQueuedCues()
             selectedBattleCardID = nil
@@ -8138,9 +8156,14 @@ struct BoardView: View {
             var scale: CGFloat = 1
         }
         // 격파된 배치 몬스터는 보드에서 사라진다. 엔진에
-        // owner -1 키퍼로 남아 있는 칸만 그린다.
+        // owner -1 키퍼로 남아 있는 칸만 그린다. 연출 중
+        // 스냅샷은 행동 전 상태라, 결과 연출이 끝난 키퍼는
+        // defeatedKeeperIDsDuringPlayback으로 따로 뺀다.
         let aliveMonsterCells: Set<String>? = (presentationEngine ?? engine).map {
-            Set($0.keepers.filter { $0.owner == -1 }.compactMap {
+            Set($0.keepers.filter {
+                $0.owner == -1
+                    && !defeatedKeeperIDsDuringPlayback.contains($0.id)
+            }.compactMap {
                 keeper -> String? in
                 guard let graph,
                       graph.contains(keeper.position)
@@ -8198,7 +8221,9 @@ struct BoardView: View {
         // 앞줄 말이 뒤줄 키퍼에 가려진다.
         if let engine, let graph {
             let tick = Int(now.timeIntervalSinceReferenceDate * 30)
-            for keeper in engine.keepers where keeper.owner >= 0 {
+            for keeper in engine.keepers
+            where keeper.owner >= 0
+                && !defeatedKeeperIDsDuringPlayback.contains(keeper.id) {
                 guard graph.contains(keeper.position) else { continue }
                 let node = graph.node(keeper.position)
                 guard visibleRect.contains(
