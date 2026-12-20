@@ -7286,6 +7286,18 @@ struct BoardView: View {
                 }
             }
         }
+        // WIN한 몬스터도 앞모습(대기 앞 슬롯 2)으로
+        // 돌아선다(video4 46.5~48.4초 WIN 구간).
+        if battle.resultWinSide == 1 {
+            for slot in [2, 5, 1, 4, 0, 3]
+            where animations.indices.contains(slot)
+                && animations[slot].isUsable {
+                if let frame = animations[slot].frameIndex(
+                    atTick: tick, loop: true) {
+                    return frame
+                }
+            }
+        }
         if battle.attackingSide == 1,
            animations.indices.contains(12),
            animations[12].isUsable,
@@ -7340,7 +7352,9 @@ struct BoardView: View {
             // 왼쪽 진영만 거울상으로 뒤집어 오른쪽을 보게 하고,
             // 오른쪽 진영은 원본 그대로 왼쪽을 본다. 양쪽이
             // 서로 마주 본다(빌드 #26 피드백: 뒤돌아 보고 있었다).
+            // WIN 앞모습(슬롯 2)은 거울상으로 뒤집지 않는다.
             let flip = side == 0
+                && battle.resultWinSide != side
             Image(uiImage: frame.image)
                 .resizable()
                 .interpolation(.none)
@@ -7386,6 +7400,24 @@ struct BoardView: View {
                         animations[slot].totalTicks - 1)))
                 if let frame = animations[slot].frameIndex(
                     atTick: tick, loop: false) {
+                    return frame
+                }
+            }
+        }
+        // WIN한 쪽 체스맨 전원은 앞모습(대기 앞
+        // 슬롯 2)으로 돌아선다. WIN/LOSE 글자와 같은
+        // 순간(resultWinSide 설정)부터 결과 표시가
+        // 끝날 때까지 유지된다(video4 46.5~48.4초,
+        // battle-death 결과 구간). 슬롯 2가 없으면
+        // 이동 앞 슬롯 5, 그다음 옆 대기로 떨어진다.
+        if battle.resultWinSide == side {
+            let tick = Int(now.timeIntervalSinceReferenceDate * 30)
+                + member.id * 3
+            for slot in [2, 5, 1, 4, 0, 3]
+            where animations.indices.contains(slot)
+                && animations[slot].isUsable {
+                if let frame = animations[slot].frameIndex(
+                    atTick: tick, loop: true) {
                     return frame
                 }
             }

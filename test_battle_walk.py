@@ -496,6 +496,13 @@ def test_battle_facing():
         assert "member.intellect" in swift
         assert "bonusShown" in swift
         assert "resultWinSide = 1 - loserSide" in swift
+        # WIN한 쪽 체스맨 전원은 앞모습(대기 앞 슬롯 2),
+        # 몬스터 승자도 슬롯 2로 돌아선다. 앞모습은
+        # 거울상으로 뒤집지 않는다.
+        assert "battle.resultWinSide == side" in swift
+        assert "battle.resultWinSide == 1" in swift
+        assert "for slot in [2, 5, 1, 4, 0, 3]" in swift
+        assert "battle.resultWinSide != side" in swift
         assert 'OriginalOBSImage(objectID: 1167, frame: win ? 23 : 24)' in swift
         # 죽는 연출은 회전/페이드가 아니라 슬롯 7 자세와
         # 효과 OBS 1112 흰 섬광이다.
