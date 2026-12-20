@@ -1204,3 +1204,24 @@ video4/original-gameplay.mp4를 가장 무겁게 봤다.
   원본 자원 그대로다.
 - dice.pak 재포장 없음: 846항목, 24,028,706바이트,
   MD5 a6fb1896256485eaa648582e22144e27 그대로다.
+
+## 전투 주사위 위치 수정 (2026-12-20, 빌드 #53 접수)
+
+이 단계는 원본 주사위의 잔영 BATTLE 화면 양쪽 주사위
+위치다. 원본 사진
+`references/battle-dice-position-original.png`와 참고
+영상 6개(reference zip 분할, battle-death, dice-roll,
+battle-light, battle-dice, video4/original-gameplay)를
+다시 대조했고, 진짜 원본인 video4를 가장 무겁게 봤다.
+
+- 기존 양쪽 주사위 그리드 중심 y 332는 발판과 떨어져
+  보였다. 대좌 `IMG/winBattle.spr` #1은 중심 y 232,
+  높이 113이라 아래변이 288.5다.
+- 주사위 첫 줄 윗변을 y 294로 고정해 발판 아래변에
+  근접하게 올렸다. 3개 이하(크기 48)는 중심 y 318,
+  4개 이상은 첫 줄을 고정한 채 둘째 줄부터 아래로
+  늘어난다(`battleDiceGridCenterY`).
+- 주사위 그림은 기존과 같은 원본 OBS 1171/1223만
+  쓰고 직접 그리지 않는다. dice.pak 재포장 없음:
+  846항목, 24,028,706바이트,
+  MD5 a6fb1896256485eaa648582e22144e27 그대로다.

@@ -519,6 +519,13 @@ def test_battle_facing():
         assert "DieView(value: 1, size: 84" not in swift
         assert "static func battleDiceSize(count: Int)" in swift
         assert "let size = Self.battleDiceSize(count: values.count)" in swift
+        # 전투 주사위 첫 줄은 발판 아래변(288.5)에 근접한
+        # 윗변 294에 고정한다. 4개 이상은 아래로 늘어난다.
+        assert "static func battleDiceGridCenterY(count: Int)" in swift
+        assert "return 294 + height / 2" in swift
+        assert "count: battle.attackDice.count" in swift
+        assert "count: battle.defenseDice.count" in swift
+        assert "y: 332" not in swift
         assert "count: max(battle.attackDice.count," in swift
         assert "if !battle.rollPressed," in swift
         assert "isAwaitingBattle(engine)," in swift
