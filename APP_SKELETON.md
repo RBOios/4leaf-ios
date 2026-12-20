@@ -1721,3 +1721,8 @@ MD5 `cb63aa54874674d8d7dfae5aa21a9348` 그대로다.
 - 규칙 엔진, UI/연출, 방 대전/저장/보안 항목을 로컬 적용했다. 결정 필요 항목은 추정으로 진행하지 않고 따로 보고했다.
 - dice.pak 재포장 없음: 850항목, 24,176,030바이트, MD5 cb63aa54874674d8d7dfae5aa21a9348.
 - 테스트 8종과 맵 25개 시뮬레이션 통과. Swift 컴파일·실기기 확인은 다음 빌드에서 한다.
+
+## 빌드 #75 컴파일 오류 수정 (2026-12-21)
+- `DiceResourceImage(chroma:)` 호출은 있는데 `chroma` 인자가 없어 깨졌다. `DiceChromaKey`(green/red/purple/brown) 열거형과 갈색 키잉(`keyingOutBrown`)을 추가해 호출부가 그대로 컴파일되게 했다. 기존 `greenChromaKey` 등 Bool 인자도 그대로 동작한다.
+- 보고된 `BattleEnemy.stage6/stage7` 참조와 `.brown` 호출은 로컬 파일에 없었다. 없는 참조가 다시 들어오지 않게 `test_battle_walk.py`에 정적 확인을 추가했다.
+- dice.pak 재포장 없음. 업로드·빌드는 하지 않았다.

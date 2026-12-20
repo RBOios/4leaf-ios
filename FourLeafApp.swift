@@ -1259,12 +1259,14 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
     func uiImage(entry: String, crop: CGRect? = nil,
                  greenChromaKey: Bool = false,
                  redChromaKey: Bool = false,
-                 purpleChromaKey: Bool = false) -> UIImage? {
+                 purpleChromaKey: Bool = false,
+                 brownChromaKey: Bool = false) -> UIImage? {
         var key = crop.map { "\(entry)@\(Int($0.origin.x)),\(Int($0.origin.y)),\(Int($0.width))x\(Int($0.height))" }
             ?? entry
         if greenChromaKey { key += "#green" }
         if redChromaKey { key += "#red" }
         if purpleChromaKey { key += "#purple" }
+        if brownChromaKey { key += "#brown" }
         if let cached = uiImageCache[key] { return cached }
         if failedUIImageEntries.contains(key) { return nil }
         guard let archive, archive.contains(entry),
@@ -1300,6 +1302,13 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
         }
         if purpleChromaKey {
             guard let keyed = Self.keyingOutPurple(image) else {
+                failedUIImageEntries.insert(key)
+                return nil
+            }
+            image = keyed
+        }
+        if brownChromaKey {
+            guard let keyed = Self.keyingOutBrown(image) else {
                 failedUIImageEntries.insert(key)
                 return nil
             }
@@ -1408,6 +1417,42 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
             let b = Int(pixels[i + 2])
             if b > 110 && b > r + 35 && b > g + 35
                 && r > 35 && r < 115 && g > 35 && g < 115 {
+                pixels[i] = 0
+                pixels[i + 1] = 0
+                pixels[i + 2] = 0
+                pixels[i + 3] = 0
+            }
+        }
+        guard let result = context.makeImage() else { return nil }
+        return UIImage(cgImage: result)
+    }
+
+    // 갈색 배경 크로마 자원용. 붉은 기가 가장 강하고
+    // 파란 기가 가장 약한 중간 밝기 갈색만 지운다.
+    private static func keyingOutBrown(
+        _ image: UIImage
+    ) -> UIImage? {
+        guard let cg = image.cgImage else { return nil }
+        let width = cg.width
+        let height = cg.height
+        guard width > 0, height > 0 else { return nil }
+        var pixels = [UInt8](repeating: 0,
+                             count: width * height * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let context = CGContext(
+            data: &pixels, width: width, height: height,
+            bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        context.draw(cg, in: CGRect(x: 0, y: 0, width: width,
+                                    height: height))
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            let r = Int(pixels[i])
+            let g = Int(pixels[i + 1])
+            let b = Int(pixels[i + 2])
+            if r > 80 && r < 200 && r > g + 25
+                && g > b + 10 && b < 120 {
                 pixels[i] = 0
                 pixels[i + 1] = 0
                 pixels[i + 2] = 0
@@ -1592,14 +1637,25 @@ struct DieView: View {
 }
 
 // dice.pak UI 자원 한 장. 없으면 아무것도 그리지 않는다(폴백은 호출 쪽).
+// 원본 UI 자원의 크로마 배경 색. 호출 쪽은
+// chroma: .green/.red/.purple/.brown으로 지정한다.
+enum DiceChromaKey {
+    case green
+    case red
+    case purple
+    case brown
+}
+
 struct DiceResourceImage: View {
     @EnvironmentObject private var store: ArchiveStore
     let entry: String
     var frame: Int = 0
+    var chroma: DiceChromaKey? = nil
     var crop: CGRect? = nil
     var greenChromaKey: Bool = false
     var redChromaKey: Bool = false
     var purpleChromaKey: Bool = false
+    var brownChromaKey: Bool = false
 
     private var isBitmapEntry: Bool {
         let lower = entry.lowercased()
@@ -1615,9 +1671,14 @@ struct DiceResourceImage: View {
                     .interpolation(.none)
             } else if let image = store.uiImage(
                 entry: entry, crop: crop,
-                greenChromaKey: greenChromaKey,
-                redChromaKey: redChromaKey,
-                purpleChromaKey: purpleChromaKey) {
+                greenChromaKey: greenChromaKey
+                    || chroma == .green,
+                redChromaKey: redChromaKey
+                    || chroma == .red,
+                purpleChromaKey: purpleChromaKey
+                    || chroma == .purple,
+                brownChromaKey: brownChromaKey
+                    || chroma == .brown) {
                 Image(uiImage: image)
                     .resizable()
                     .interpolation(.none)

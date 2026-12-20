@@ -1080,6 +1080,26 @@ def test_defeated_monster_hidden_during_followup_move():
     assert 3 + 6 + 4 + 2 > 3 + 6
 
 
+def test_chroma_argument_compiles():
+    # 빌드 #75: DiceResourceImage(chroma: .purple/.green)
+    # 호출은 있는데 chroma 인자가 없어 컴파일이 깨졌다.
+    # chroma 열거형과 갈색 키잉까지 정식으로 지원한다.
+    app = open(os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "FourLeafApp.swift"), encoding="utf-8").read()
+    assert "enum DiceChromaKey" in app
+    for case in ("case green", "case red",
+                 "case purple", "case brown"):
+        assert case in app
+    assert "var chroma: DiceChromaKey? = nil" in app
+    assert "brownChromaKey: Bool = false" in app
+    assert "keyingOutBrown" in app
+    # 없는 타입/멤버 참조가 남아 있으면 안 된다.
+    assert "BattleEnemy" not in app
+    assert ".stage6" not in app
+    assert ".stage7" not in app
+
+
 if __name__ == "__main__":
     test_move_fade()
     test_facing()
@@ -1109,5 +1129,6 @@ if __name__ == "__main__":
     test_chained_battle_closes_previous_screen()
     test_board_card_effect_not_screen_blended_or_truncated()
     test_defeated_monster_hidden_during_followup_move()
+    test_chroma_argument_compiles()
     print("test_battle_walk: 전부 통과")
 
