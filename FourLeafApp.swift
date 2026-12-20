@@ -1180,12 +1180,20 @@ struct DiceResourceImage: View {
     }
 }
 
-// 분홍색 ROLL 버튼. 원본 Dice/IMG.pak의 eventRoll1.spr
-// (16프레임, 69~91x51)이다. 보라색 원형 roll.spr는 주사위
-// ROLL 버튼이 아니라 쓰지 않는다. 굴릴 수 있을 때 프레임
-// 애니메이션을 재생하고, 아니면 가장 큰 프레임(#7)으로 멈춘다.
+// ROLL 버튼은 맵과 전투가 다르다(2026-12-20 사용자 지적 +
+// 원본 전수 대조).
+// - 맵: 파란 다면체 주사위 + 노란 ROLL. 원본 Dice/OBS.pak의
+//   1177.obs(8프레임, 62~90x65)이며 참고 사진
+//   references/map-roll-button.png와 일치한다.
+// - 전투: 분홍 원판 + 하늘색 구 + 파란 ROLL. 원본
+//   Dice/IMG.pak의 eventRoll1.spr(16프레임, 69~91x51)이다.
+// 보라색 원형 roll.spr(158x100x4)는 어느 쪽도 아니라 쓰지 않는다.
+// 굴릴 수 있을 때 프레임 애니메이션을 재생하고, 아니면 가장
+// 큰 프레임(#7)으로 멈춘다. 두 자원 모두 기존 dice.pak에 있다.
 struct RollButtonImage: View {
+    enum Kind { case map, battle }
     @EnvironmentObject private var store: ArchiveStore
+    var kind: Kind = .battle
     var animated: Bool = true
 
     var body: some View {
@@ -1195,28 +1203,44 @@ struct RollButtonImage: View {
                     context in
                     let tick = Int(context.date
                         .timeIntervalSinceReferenceDate * 12)
-                    frameImage(index: ((tick % 16) + 16) % 16)
+                    frameImage(index: frameIndex(tick: tick))
                 }
             } else {
                 frameImage(index: 7)
             }
         }
-        .frame(width: 118, height: 75)
+        .frame(width: 122, height: kind == .map ? 92 : 75)
+    }
+
+    private func frameIndex(tick: Int) -> Int {
+        switch kind {
+        case .battle:
+            return ((tick % 16) + 16) % 16
+        case .map:
+            // 1177.obs는 커지는 8프레임뿐이라 되돌아오는
+            // 순서로 이어 붙여 eventRoll1처럼 오가게 한다.
+            let sequence = [0, 1, 2, 3, 4, 5, 6, 7, 6, 5, 4, 3, 2, 1]
+            return sequence[((tick % sequence.count)
+                             + sequence.count) % sequence.count]
+        }
     }
 
     @ViewBuilder
     private func frameImage(index: Int) -> some View {
-        if let sprite = store.uiFrame(entry: "IMG/eventRoll1.spr",
-                                      frame: index) {
+        let sprite = kind == .map
+            ? store.objectFrame(objectID: 1177, frameIndex: index)
+            : store.uiFrame(entry: "IMG/eventRoll1.spr", frame: index)
+        if let sprite {
+            let scale: CGFloat = kind == .map ? 1.35 : 1.3
             Image(uiImage: sprite.image)
                 .resizable()
                 .interpolation(.none)
-                .frame(width: CGFloat(sprite.width) * 1.3,
-                       height: CGFloat(sprite.height) * 1.3)
+                .frame(width: CGFloat(sprite.width) * scale,
+                       height: CGFloat(sprite.height) * scale)
         } else {
             Text("ROLL")
                 .font(.title.bold())
-                .foregroundStyle(.white)
+                .foregroundStyle(kind == .map ? .yellow : .white)
         }
     }
 }
@@ -2402,7 +2426,7 @@ struct BoardView: View {
         }
     }
 
-    // ROLL 버튼 (eventRoll1.spr 분홍 버튼). 사진처럼 오른쪽
+    // 맵 ROLL 버튼 (OBS 1177 파란 주사위). 사진처럼 오른쪽
     // 플레이어 열 왼쪽,
     // 보드 아래쪽에 둔다. 내 차례에 굴릴 때만 눌린다.
     @ViewBuilder
@@ -2423,7 +2447,7 @@ struct BoardView: View {
                         engine.players[localPlayerID].units.count - 1)
                     apply(.roll(unit: unit))
                 } label: {
-                    RollButtonImage(animated: canRoll)
+                    RollButtonImage(kind: .map, animated: canRoll)
                         .opacity(canRoll ? 1 : 0.35)
                 }
                 .buttonStyle(.plain)
@@ -2816,7 +2840,7 @@ struct BoardView: View {
     // 누르면 큰 주사위가 보드 위쪽에서 튀며 굴러 내려와
     // 우측 하단 ROLL 근처에서 최종 눈으로 멈춘다.
     // 전투 주사위는 이 연출을
-    // 쓰지 않는다(battleDiceSpinTransform 참고).
+    // 쓰지 않는다(battleDiceRollTransform 참고).
     // 원본 전 PAK에서 주사위 눈 스프라이트는 찾지 못해
     // (WorldMap/Dice.gif는 월드맵 아이콘) 눈은 그려서 쓰고,
     // 떨어짐/튐/회전만 재현한다. 진행도 0에서 위쪽
@@ -2861,20 +2885,21 @@ struct BoardView: View {
                 CGFloat(scale), CGFloat(squash))
     }
 
-    // 전투 주사위 연출(참고 영상 battle-death.mp4 프레임
-    // 대조 + 빌드 #31 피드백): 맵 이동 주사위처럼 떨어져
-    // 튀지도, 옆으로 굴러 들어오지도 않는다. 자기 칸
-    // 제자리에서 돌면서 눈이 바뀌다 최종 눈으로 멈춘다.
-    // 가로/세로 이동과 찌그러짐은 없고 회전만 있다.
-    // 개별로 하나씩 재생된다.
-    static func battleDiceSpinTransform(progress: Double)
+    // 전투 주사위 연출(참고 영상 video3/battle-dice.mp4
+    // 프레임 대조): 공격 모션 뒤 주사위가 하나씩 왼쪽에서
+    // 굴러 들어와 자기 칸에 멈추고, 그때 최종 눈이 나온다.
+    // 맵 이동 주사위처럼 위에서 떨어져 튀지는 않는다.
+    // 아직 차례가 아닌 칸은 영상처럼 빨간 점 하나짜리
+    // 자리표시 주사위로 둔다(최종 눈을 미리 보여주지 않는다).
+    static func battleDiceRollTransform(progress: Double,
+                                        size: CGFloat)
         -> (rotation: Double, offsetX: CGFloat, offsetY: CGFloat,
             scale: CGFloat, scaleY: CGFloat) {
         let p = min(1, max(0, progress))
-        // 감속하며 제자리에서 한 바퀴 돈다(ease-out cubic).
         let eased = 1 - pow(1 - p, 3)
-        let rotation = -360 * (1 - eased)
-        return (rotation, 0, 0, 1, 1)
+        return (-360 * (1 - eased),
+                -(size + 8) * CGFloat(1 - eased),
+                0, 1 + 0.12 * CGFloat(1 - eased), 1)
     }
 
     @ViewBuilder
@@ -2890,11 +2915,11 @@ struct BoardView: View {
         LazyVGrid(columns: columns, spacing: 6) {
             ForEach(Array(values.enumerated()), id: \.offset) { index, value in
                 if let rollingProgress, rollingIndex == index {
-                    // 지금 차례인 주사위만 자기 칸 제자리에서
-                    // 돈다. 옆으로 굴러 들어오거나 떨어져
-                    // 튀지 않는다.
-                    let t = Self.battleDiceSpinTransform(
-                        progress: rollingProgress)
+                    // 지금 차례인 주사위만 왼쪽에서 굴러
+                    // 들어와 자기 칸에 멈춘다. 위에서
+                    // 떨어져 튀지 않는다.
+                    let t = Self.battleDiceRollTransform(
+                        progress: rollingProgress, size: size)
                     DieView(value: value, size: size,
                             rollRotation: t.rotation,
                             rollOffsetX: t.offsetX,
@@ -2903,11 +2928,13 @@ struct BoardView: View {
                             rollScaleY: t.scaleY)
                 } else {
                     // 먼저 굴러간 주사위는 최종 눈으로 멈춰 있고,
-                    // 아직 차례가 아닌 주사위는 옅게 대기한다.
-                    DieView(value: value, size: size)
-                        .opacity(rollingIndex.map {
-                            index > $0 ? 0.25 : 1
-                        } ?? 1)
+                    // 아직 차례가 아닌 칸은 빨간 점 하나짜리
+                    // 자리표시로 대기한다(영상 대조).
+                    let waiting = rollingIndex.map {
+                        index > $0
+                    } ?? false
+                    DieView(value: waiting ? 1 : value, size: size)
+                        .opacity(waiting ? 0.9 : 1)
                 }
             }
         }
@@ -3459,15 +3486,15 @@ struct BoardView: View {
         let firstSide = battleFirstSide(battle)
         for side in [firstSide, 1 - firstSide] {
             if skipRequested { return }
-            // 캐릭터 앞에 빛(공격 슬롯 12의 효과 OBS)이 먼저
-            // 다 나온 뒤에만 공격 연출을 시작한다(빌드 #31
-            // 피드백: "빛이 다 나오고 공격해"). 상대
-            // 적/몬스터 차례도 같은 순서다.
+            // 캐릭터 앞에 작은 빛이 나타났다 사라진 뒤에만
+            // 공격 모션을 취한다(video3/battle-light.mp4:
+            // 0.93초 영상에서 작은 반짝임이 먼저 나오고
+            // 사라진다). 상대 적/몬스터 차례도 같은 순서다.
             battleScreen?.attackingSide = nil
             battleScreen?.glowSide = side
             battleScreen?.glowStartedAt = Date()
-            battleScreen?.glowDuration = 0.9 * playbackSpeed
-            await wait(0.9)
+            battleScreen?.glowDuration = 0.45 * playbackSpeed
+            await wait(0.45)
             if skipRequested { return }
             battleScreen?.glowSide = nil
             battleScreen?.glowStartedAt = nil
@@ -3479,10 +3506,10 @@ struct BoardView: View {
             await wait(0.75)
             if skipRequested { return }
             // 주사위 굴러가기: 한 번에 다 굴러가지 않고 개별로
-            // 하나씩 자기 칸 제자리에서 돈다(참고 영상).
-            // 옆으로 굴러 들어오거나 떨어져 튀지 않는다. 먼저
-            // 굴러간 주사위는 최종 눈으로 멈춰 있고, 아직 차례가
-            // 아닌 주사위는 옅게 대기한다.
+            // 하나씩 왼쪽에서 굴러 들어와 자기 칸에 멈춘다
+            // (video3/battle-dice.mp4). 위에서 떨어져 튀지
+            // 않는다. 먼저 굴러간 주사위는 최종 눈으로 멈춰
+            // 있고, 아직 차례가 아닌 칸은 자리표시다.
             battleScreen?.attackingSide = nil
             battleScreen?.rollingSide = side
             let finalRolls = side == 0
@@ -4176,8 +4203,19 @@ struct BoardView: View {
                     battleGlowView(battle, side: glowSide, now: now)
                         .position(
                             x: boardSize.width / 2
-                                + (glowSide == 0 ? -88 : 88),
-                            y: 178)
+                                + (glowSide == 0 ? -78 : 78),
+                            y: 170)
+                }
+                // 공격 이펙트 펑: 공격 모션 중에 효과 OBS가
+                // 캐릭터 앞에서 터진다(video3/battle-dice.mp4
+                // 무기 끝 불꽃). 빛 단계와 분리한다.
+                if let attackingSide = battle.attackingSide {
+                    battleAttackEffectView(
+                        battle, side: attackingSide, now: now)
+                        .position(
+                            x: boardSize.width / 2
+                                + (attackingSide == 0 ? -72 : 72),
+                            y: 172)
                 }
                 // 양쪽 주사위
                 diceGrid(battle.attackDice,
@@ -4392,62 +4430,107 @@ struct BoardView: View {
                                 side: Int, now: Date) -> some View {
         if let progress = battleGlowProgress(battle, side: side,
                                              now: now) {
-            // 위치는 호출 쪽(battleScreenView 최상위)에서
-            // 캐릭터 앞(상대 쪽)에 둔다.
+            // 작은 빛이 캐릭터 앞에 나타났다 사라진다
+            // (video3/battle-light.mp4). 큰 광선/번짐으로
+            // 키우지 않는다. 나타났다 사라지는 곡선이라
+            // 시작과 끝에서는 보이지 않는다.
+            let alpha = sin(progress * .pi)
+            ZStack {
+                Circle()
+                    .fill(RadialGradient(
+                        colors: [.white,
+                                 Color(red: 0.75, green: 0.9,
+                                       blue: 1).opacity(0.85),
+                                 .clear],
+                        center: .center, startRadius: 1,
+                        endRadius: 34))
+                    .frame(width: 72, height: 72)
+                Capsule()
+                    .fill(Color.white.opacity(0.9))
+                    .frame(width: 46, height: 5)
+                Capsule()
+                    .fill(Color.white.opacity(0.7))
+                    .frame(width: 5, height: 34)
+            }
+            .scaleEffect(0.55 + 0.55 * alpha)
+            .opacity(alpha)
+            .frame(width: 80, height: 80)
+            .allowsHitTesting(false)
+        }
+    }
+
+    // 공격 모션 중 이펙트 펑. 공격 슬롯 12의 종류 2 효과
+    // OBS를 공격 진행도에 맞춰 캐릭터 앞에서 재생한다.
+    // 원본에서는 효과 시작 틱이 공격 중간(총 27틱 중 12틱
+    // 부근, SPRITE_DATA.md)이라 앞부분에서는 작게, 중간에
+    // 가장 크게 터지게 한다. 배치 몬스터는 자기 OBS의
+    // 공격 슬롯 효과를 쓴다.
+    @ViewBuilder
+    private func battleAttackEffectView(
+        _ battle: BattleScreenState, side: Int, now: Date
+    ) -> some View {
+        if let started = battle.attackStartedAt {
+            let progress = min(1, max(0,
+                now.timeIntervalSince(started)
+                / max(0.1, battle.attackDuration)))
             let participant = battleParticipant(battle, side: side)
             let effect = participant.flatMap {
                 battleGlowEffect(member: $0, progress: progress)
-            }
-            // 빛이 처음부터 끝까지 확실히 보이게 한다.
-            // 시작/끝에서 투명도가 0으로 떨어지는 sin 곡선만
-            // 쓰면 짧은 단계가 통째로 안 보일 수 있어
-            // (빌드 #31 "빛이 안나") 불투명한 코어와 광선을
-            // 항상 그리고, 밝기만 진행도로 조절한다.
-            let pulse = 0.75 + 0.25 * sin(progress * .pi)
+            } ?? battleKeeperAttackEffect(
+                battle, side: side, progress: progress)
+            let burst = sin(min(1, max(0,
+                (progress - 0.25) / 0.75)) * .pi)
             ZStack {
-                // 광선: 캐릭터 앞에서 빛이 터지는 느낌.
-                ForEach(0..<8, id: \.self) { ray in
-                    Capsule()
-                        .fill(Color.yellow.opacity(0.85))
-                        .frame(width: 10, height: 86)
-                        .offset(y: -62)
-                        .rotationEffect(.degrees(
-                            Double(ray) * 45 + progress * 35))
-                }
-                .scaleEffect(0.7 + 0.45 * progress)
-                .opacity(pulse)
-                // 빛 번짐 바탕. 효과 OBS가 있어도 앞에 빛이
-                // 나는 느낌을 보강하고, 없으면 이것만으로 대체한다.
                 Circle()
                     .fill(RadialGradient(
-                        colors: [.white, .yellow.opacity(0.95),
-                                 .orange.opacity(0.55), .clear],
+                        colors: [.white,
+                                 Color.orange.opacity(0.85),
+                                 Color.red.opacity(0.35),
+                                 .clear],
                         center: .center, startRadius: 2,
-                        endRadius: 95))
-                    .frame(width: 200, height: 200)
-                    .scaleEffect(0.75 + 0.45 * progress)
-                    .opacity(pulse)
-                // 불투명한 중심 코어.
-                Circle()
-                    .fill(Color.white)
-                    .frame(width: 44, height: 44)
-                    .shadow(color: .yellow, radius: 18)
-                    .shadow(color: .orange, radius: 28)
-                    .scaleEffect(0.8 + 0.5 * progress)
-                    .opacity(pulse)
+                        endRadius: 62))
+                    .frame(width: 132, height: 132)
                 if let effect {
                     Image(uiImage: effect.image)
                         .resizable()
                         .interpolation(.none)
                         .scaledToFit()
-                        .frame(width: 210, height: 210)
+                        .frame(width: 150, height: 150)
                         .scaleEffect(x: side == 0 ? -1 : 1, y: 1)
-                        .opacity(pulse)
                 }
             }
-            .frame(width: 220, height: 220)
+            .scaleEffect(0.6 + 0.55 * burst)
+            .opacity(burst)
+            .frame(width: 160, height: 160)
             .allowsHitTesting(false)
         }
+    }
+
+    private func battleKeeperAttackEffect(
+        _ battle: BattleScreenState, side: Int, progress: Double
+    ) -> SpriteFrame? {
+        guard side == 1, let objectID = battle.keeperObjectID
+        else { return nil }
+        let animations = store.effectAnimations(effectID: objectID)
+        guard animations.indices.contains(12),
+              let step = animations[12].effects.first
+        else { return nil }
+        let effectAnimations = store.effectAnimations(
+            effectID: step.effectID)
+        let slot = effectAnimations.indices.contains(step.variant)
+            && effectAnimations[step.variant].isUsable
+            ? step.variant : 0
+        if effectAnimations.indices.contains(slot),
+           effectAnimations[slot].isUsable {
+            let total = effectAnimations[slot].totalTicks
+            let tick = Int(progress * Double(max(1, total - 1)))
+            if let frame = effectAnimations[slot].frameIndex(
+                atTick: tick, loop: false) {
+                return store.objectFrame(objectID: step.effectID,
+                                         frameIndex: frame)
+            }
+        }
+        return nil
     }
 
     // 참가자 공격 슬롯 12의 종류 2 효과 OBS 프레임. 진행도에
@@ -4724,7 +4807,7 @@ struct BoardView: View {
         Button {
             battleRollPressed()
         } label: {
-            RollButtonImage(animated: canRoll)
+            RollButtonImage(kind: .battle, animated: canRoll)
             .opacity(canRoll || battle.rollPressed
                      || battle.attackingSide != nil
                      || battle.rollingSide != nil ? 1 : 0.45)

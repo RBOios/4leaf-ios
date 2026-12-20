@@ -261,8 +261,11 @@ def test_attack_sound_entries_exist():
     assert len(avatars) == 14, avatars
     # 전신 일러스트 BAva는 패널 아바타가 아니라 들어 있지 않다.
     assert not [n for n in items if n.startswith("Registry/BAva")]
-    # 분홍 ROLL 버튼 자원(eventRoll1.spr)도 들어 있어야 한다.
+    # 전투 분홍 ROLL(eventRoll1.spr)과 맵 파란 ROLL
+    # (OBS 1177) 자원이 모두 들어 있어야 한다.
     assert "IMG/eventRoll1.spr" in items
+    assert "OBS/1177.obs" in items
+    assert "SND/3001.snd" in items
 
 
 def presentation_order(events):

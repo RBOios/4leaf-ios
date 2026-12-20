@@ -140,7 +140,15 @@ final class SoundManager: NSObject, ObservableObject {
 
     private static func effectEntry(for cue: SoundCue) -> String {
         switch cue {
-        case .dice: return "SND/0000.snd"
+        // 주사위 굴러가는 소리는 3001이다. 참고 영상
+        // dice-roll.mp4의 맵 롤 시작(0.44초, 7.01초)과
+        // 파형 상관 0.34/0.25로 맞고, reference.mp4의
+        // 롤 구간에서도 반복해 맞는다. 기존 0000은 고역
+        // 버스트라 전기 소리로 들려 쓰지 않는다
+        // (2026-12-20 사용자 지적). 3001은 카드 소리와도
+        // 같은 파일을 쓰지만, 주사위에서는 굴러가는
+        // 소리만 나야 한다.
+        case .dice: return "SND/3001.snd"
         case .move: return "SND/3000.snd"
         case .branch: return "SND/2171.snd"
         case .joinPrompt: return "SND/2160.snd"
@@ -163,6 +171,7 @@ final class SoundManager: NSObject, ObservableObject {
         switch cue {
         case .blessing, .win, .ability, .lose: return 0.55
         case .battle, .join, .warp: return 0.8
+        case .dice: return 1.0
         default: return 0.9
         }
     }
