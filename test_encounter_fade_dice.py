@@ -5,8 +5,12 @@
   경로/인덱스가 달라도 좌표가 같은 노드가 전 맵에 있어,
   NodeRef 동등성만으로는 상대 말을 뚫고 지나갔다.
 - 이동 시작 칸 조우, 비둘기 예외, 무효화 예외를 미러링한다.
-- 일반 이동은 칸마다 사라지지 않고 연속으로 걷는다
-  (투명도 1 유지, 위치 연속). 워프/귀환만 큰 페이드다.
+- 일반 이동은 말판 끝자락까지 걸어가 사라지고 다음
+  말판 끝자락에 나타나 중심까지 걸어온다. 걷는 구간은
+  투명도 1이고 경계에서 투명도가 튀지 않아 깜빡임이
+  없다. 워프/귀환만 중심 큰 페이드다.
+- 이동 주사위 2개는 한 번에 던지지 않고 하나씩 튀어
+  나와 값이 나온다.
 - 맵 이동 주사위 낙하 곡선은 위에서 떨어져 튀며 우측
   하단으로 내려와 정지로 수렴한다. 전투 주사위는
   떨어져 튀거나 옆으로 굴러 들어오지 않고 자기 칸
@@ -31,17 +35,23 @@ def smooth(t):
 def move_state(p):
     """Swift MoveSegment.moveState 미러. (위치 비율, 불투명도).
 
-    일반 이동은 연속 걷기라 위치는 smooth 보간, 불투명도는
-    항상 1이다. 칸마다 사라지면 깜빡여 보인다.
+    중심에서 끝자락(0.42)까지 걷고, 끝자락에서 사라져
+    다음 말판 끝자락(0.58)에 나타나 중심까지 걸어온다.
     """
     p = min(1, max(0, p))
-    return smooth(p), 1.0
+    edge = 0.42
+    if p < 0.38:
+        return edge * smooth(p / 0.38), 1.0
+    if p < 0.5:
+        return edge, 1 - smooth((p - 0.38) / 0.12)
+    if p < 0.62:
+        return 1 - edge, smooth((p - 0.5) / 0.12)
+    return 1 - edge + edge * smooth((p - 0.62) / 0.38), 1.0
 
 def dice_transform(progress, index):
     """Swift diceRollTransform 미러."""
     p = min(1, max(0, progress))
-    stagger = (index % 3) * 0.04
-    t = min(1, max(0, (p - stagger) / (1 - stagger)))
+    t = p  # 주사위마다 따로 재생되므로 시차 없음
     if t < 0.42:
         u = t / 0.42
         offset_y = -150 * (1 - u * u)
@@ -140,16 +150,22 @@ def test_start_encounter():
 
 
 def test_fade_continuity():
-    # 일반 이동은 칸마다 사라지지 않는다. 불투명도는 전
-    # 구간 1이고 위치는 중심에서 중심까지 연속으로 간다.
+    # 끝자락에서 사라졌다 다음 말판 끝자락에 나타난다.
+    # 걷는 구간은 불투명도 1이고, 사라짐/나타남 경계에서
+    # 투명도가 튀지 않아 깜빡임이 없다.
     assert move_state(0) == (0.0, 1.0)
     assert move_state(1) == (1.0, 1.0)
-    assert move_state(0.5) == (0.5, 1.0)
+    assert move_state(0.38) == (0.42, 1.0)
+    assert abs(move_state(0.5)[0] - 0.58) < 1e-9 and move_state(0.5)[1] == 0.0
+    assert abs(move_state(0.62)[0] - 0.58) < 1e-9 and move_state(0.62)[1] == 1.0
     prev_pos, prev_op = move_state(0)
     for i in range(1, 601):
         pos, op = move_state(i / 600)
-        assert op == 1.0, (i, op)
-        assert 0 <= pos - prev_pos < 0.01, (i, pos, prev_pos)
+        assert 0 <= op <= 1, (i, op)
+        assert abs(op - prev_op) < 0.05, (i, op, prev_op)
+        # 위치 점프는 완전히 사라진 순간(0.5)에만 허용한다.
+        if abs(i / 600 - 0.5) > 1 / 600:
+            assert 0 <= pos - prev_pos < 0.01, (i, pos, prev_pos)
         prev_pos, prev_op = pos, op
 
 def test_dice_drop_bounce():
@@ -161,11 +177,8 @@ def test_dice_drop_bounce():
         # 총 회전은 360의 배수라 끝에서 방향이 튀지 않는다.
         assert abs(abs(dice_transform(1, index)[0]) - 720) < 0.01
         # 착지 지점들에서 바닥에 닿는다.
-        stagger = (index % 3) * 0.04
         for p in (0.42, 0.68, 0.86):
-            # 내부 진행도 p가 되는 겉 진행도를 역산한다.
-            progress = stagger + p * (1 - stagger)
-            assert abs(dice_transform(progress, index)[2]) < 1.0
+            assert abs(dice_transform(p, index)[2]) < 1.0
         # 튐 높이는 줄어든다.
         heights = []
         for a, b in ((0.42, 0.68), (0.68, 0.86), (0.86, 1.0)):
@@ -201,10 +214,14 @@ def test_swift_source():
     # 상대 말 위치 비교는 전부 좌표 판정을 쓴다.
     assert "$0.position == players[player].position" not in engine
     assert "unit.position == position" not in engine
-    # 시작 칸은 전원이 겹쳐 출발하므로 상대 말 조우를 판정하지
-    # 않는다. 걸리면 체스맨이 출발하지 못한다(빌드 #28).
-    assert engine.count("sameCell(position, graph.start)") >= 1
-    assert "sameCell(players[player].position, graph.start)" in engine
+    # 시작 칸 예외는 아직 출발하지 않은 말끼리만이다.
+    # 시작 칸에 배치된 적/돌아온 적은 무시하지 않는다.
+    assert "isStartDeparture" in engine
+    assert "hasLeftStart" in engine
+    assert "sameCell(players[player].position, graph.start) {\n            execute(rest)" not in engine
+    # 착지/후퇴 도착 조우도 막는다.
+    assert "타일 효과" in engine and "먼저 조우 판정" in engine
+    assert "후퇴 도착 칸에 배치된 적" in engine
     # 보드/전투 배경 탭 건너뛰기는 없다. ROLL 탭이 함께 인식돼
     # 이동/빛/주사위 연출이 시작하자마자 건너뛰어지는 것을 막는다.
     assert swift.count("skipRequested = true") == 1
@@ -232,8 +249,14 @@ def test_swift_source():
     assert "let baseX = 350 + 240 * travel" in swift
     assert "let baseY = 205 + 125 * travel" in swift
     assert "620 - 300 * travel" not in swift
-    # 일반 이동은 투명도를 내리지 않는다(깜빡임 방지).
-    assert "return (point(Self.smooth(p)), 1)" in swift
+    # 일반 이동은 끝자락에서 사라졌다 다음 말판 끝자락에
+    # 나타난다. 중심-중심 연속 걷기가 아니다.
+    assert "let edge: CGFloat = 0.42" in swift
+    assert "return (point(Self.smooth(p)), 1)" not in swift
+    # 이동 주사위는 개별로 하나씩 튀어 나온다.
+    assert "rollingIndex" in swift
+    assert "for index in presentation.rolls.indices" in swift
+    assert "isWaiting ? 0 : 1" in swift
 
 
 def main():

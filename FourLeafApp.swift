@@ -1493,9 +1493,9 @@ struct MoveSegment {
     let to: CGPoint
     let start: Date
     let duration: Double
-    // 원작 이동(참고 영상 프레임 대조): 말판 위를 연속으로
-    // 걸어 다음 말판 중심까지 간다. 칸마다 사라졌다
-    // 나타나지 않는다(깜빡임 방지).
+    // 원작 이동(참고 영상 프레임 대조 + 빌드 #32 피드백):
+    // 말판 중심에서 끝자락까지 걸어가 끝에서 사라지고,
+    // 다음 말판 끝자락에 나타나 중심까지 걸어온다.
     // fade가 false인 구간은 카메라 이동 전용이다.
     var fade: Bool = false
     // 워프/시작 귀환은 중심에서 더 길고 크게 사라졌다
@@ -1510,12 +1510,14 @@ struct MoveSegment {
     }
 
     // 진행도 -> (발밑 위치, 불투명도).
-    // 일반 이동/후퇴(참고 영상 dice-roll.mp4 2.2~3.0초
-    // 프레임 대조): 체스맨이 말판 사이를 연속으로 걸어
-    // 다음 말판 중심까지 간다. 칸마다 투명도를 0까지
-    // 내리면 한 칸마다 사라졌다 나타나 깜빡여 보이므로
-    // (빌드 #31 피드백) 일반 이동은 불투명도를 1로 유지하고
-    // 위치도 끊기지 않게 중심에서 중심까지 보간한다.
+    // 일반 이동/후퇴(빌드 #32 피드백): 중심에서 말판
+    // 끝자락까지 걸어가고(0~0.38, 불투명도 1), 끝자락에서
+    // 사라진 뒤(0.38~0.5), 다음 말판 끝자락에 나타나
+    // (0.5~0.62) 중심까지 걸어온다(0.62~1, 불투명도 1).
+    // 사라짐/나타남은 끝자락에서만 일어나고 구간 경계에서
+    // 투명도가 튀지 않으므로 깜빡임이 없다. 끝자락은 중심
+    // 간격의 42% 지점이라 두 말판 사이 간격을 건너뛰는
+    // 모습이 보이지 않는다.
     // 큰 페이드(워프/귀환)만 중심에서 사라져 다음 중심에
     // 나타난다.
     func moveState(progress: CGFloat)
@@ -1532,7 +1534,20 @@ struct MoveSegment {
             }
             return (to, Self.smooth((p - 0.5) * 2))
         }
-        return (point(Self.smooth(p)), 1)
+        let edge: CGFloat = 0.42
+        if p < 0.38 {
+            return (point(edge * Self.smooth(p / 0.38)), 1)
+        }
+        if p < 0.5 {
+            return (point(edge),
+                    1 - Self.smooth((p - 0.38) / 0.12))
+        }
+        if p < 0.62 {
+            return (point(1 - edge),
+                    Self.smooth((p - 0.5) / 0.12))
+        }
+        return (point(1 - edge
+                      + edge * Self.smooth((p - 0.62) / 0.38)), 1)
     }
 
     func progress(at now: Date) -> CGFloat {
@@ -1560,6 +1575,11 @@ struct DiceOverlayState {
     var label: String
     var settled: Bool
     var startedAt: Date = Date()
+    // 지금 튀어 나오는 주사위 번호. 주사위 2개는 한 번에
+    // 던지지 않고 하나 튀어 나와 값이 나오고, 다음 하나가
+    // 튀어 나와 값이 나온다(빌드 #32 피드백). 아직 차례가
+    // 아닌 주사위는 화면에 나오지 않는다.
+    var rollingIndex: Int? = nil
 }
 
 // BATTLE 화면 상태. 엔진 판정과 무관한 표시 전용이다.
@@ -2723,12 +2743,22 @@ struct BoardView: View {
         if overlay.finalSecondary.isEmpty {
             TimelineView(.animation(
                 minimumInterval: 1.0 / 60.0)) { timeline in
-                let progress = overlay.settled ? 1
-                    : min(1, timeline.date.timeIntervalSince(
-                        overlay.startedAt) / 0.95)
+                // 주사위는 개별로 하나씩 튀어 나온다. 먼저
+                // 나온 주사위는 최종 눈으로 우측 하단에 멈춰
+                // 있고, 지금 차례인 주사위만 궤적을 따라
+                // 튀며 굴러온다. 아직 차례가 아닌 주사위는
+                // 나오지 않는다.
+                let rollingProgress = min(1, timeline.date
+                    .timeIntervalSince(overlay.startedAt) / 0.95)
                 ZStack {
                     ForEach(Array(overlay.displayed.enumerated()),
                             id: \.offset) { index, value in
+                        let isRolling = !overlay.settled
+                            && overlay.rollingIndex == index
+                        let isWaiting = !overlay.settled
+                            && (overlay.rollingIndex ?? 0) < index
+                        let progress = isRolling
+                            ? rollingProgress : 1
                         let t = Self.diceRollTransform(
                             progress: progress, index: index)
                         // 참고 영상(dice-roll.mp4 0.5~2.0초,
@@ -2749,9 +2779,13 @@ struct BoardView: View {
                                 rollScaleY: t.scaleY)
                             .shadow(color: .black.opacity(0.4),
                                     radius: 6, y: 8)
+                            .opacity(isWaiting ? 0 : 1)
                             .position(x: baseX, y: baseY)
                     }
-                    Text(overlay.label)
+                    // 합계 라벨은 주사위가 전부 나온 뒤에만
+                    // 보여준다. 먼저 보여주면 다음 주사위
+                    // 값이 미리 드러난다.
+                    Text(overlay.settled ? overlay.label : "주사위")
                         .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(.white)
                         .shadow(color: .black, radius: 3)
@@ -2786,8 +2820,8 @@ struct BoardView: View {
         -> (rotation: Double, offsetX: CGFloat, offsetY: CGFloat,
             scale: CGFloat, scaleY: CGFloat) {
         let p = min(1, max(0, progress))
-        let stagger = Double(index % 3) * 0.04
-        let t = min(1, max(0, (p - stagger) / (1 - stagger)))
+        // 주사위마다 따로 재생되므로 시차는 두지 않는다.
+        let t = p
         let dropHeight = 150.0
         let offsetY: Double
         var squash = 1.0
@@ -3229,10 +3263,10 @@ struct BoardView: View {
                 if skipRequested || Task.isCancelled { break }
             }
             visibleEventLimit = event.id + 1
-            // 전투 주사위 소리는 양쪽 굴리기 시작에 맞춰 따로 낸다.
-            let isBattleDice = presentation.kind == .dice
-                && !presentation.secondaryRolls.isEmpty
-            if let sound = event.sound, !isBattleDice {
+            // 주사위 소리는 굴리기 시작에 맞춰 따로 낸다.
+            // 전투는 양쪽 순서대로, 이동은 주사위마다 한 번씩이다.
+            let isDice = presentation.kind == .dice
+            if let sound = event.sound, !isDice {
                 store.audio.play(sound)
             }
             await playStep(presentation)
@@ -3316,16 +3350,29 @@ struct BoardView: View {
             finalSecondary: [],
             label: presentation.label ?? "주사위",
             settled: false,
-            startedAt: Date())
-        // 눈이 바뀌며 굴러가다 최종 눈으로 멈춘다. 무작위 표시는
-        // UI 전용이라 엔진 RNG/행동 로그 재현성에 영향이 없다.
-        for _ in 0..<8 {
+            startedAt: Date(),
+            rollingIndex: 0)
+        // 주사위 2개는 한 번에 던지지 않는다. 하나 튀어
+        // 나와 값이 나오고, 다음 하나가 튀어 나와 값이
+        // 나온다(빌드 #32 피드백). 먼저 나온 주사위는
+        // 최종 눈으로 멈춰 있고 다음 주사위는 그 뒤에
+        // 나온다. 무작위 표시는 UI 전용이라 엔진 RNG/행동
+        // 로그 재현성에 영향이 없다.
+        for index in presentation.rolls.indices {
             if skipRequested { return }
-            diceOverlay?.displayed = presentation.rolls.map { _ in
-                Int.random(in: 1...max(2, presentation.sides))
+            diceOverlay?.rollingIndex = index
+            diceOverlay?.startedAt = Date()
+            store.audio.play(.dice)
+            for _ in 0..<11 {
+                if skipRequested { return }
+                diceOverlay?.displayed[index] = Int.random(
+                    in: 1...max(2, presentation.sides))
+                await wait(0.07)
             }
-            await wait(0.07)
+            diceOverlay?.displayed[index] = presentation.rolls[index]
+            await wait(0.3)
         }
+        diceOverlay?.rollingIndex = nil
         diceOverlay?.displayed = presentation.rolls
         diceOverlay?.settled = true
         await wait(0.38)
@@ -3530,8 +3577,8 @@ struct BoardView: View {
                 dy: toCenter.y - fromCenter.y)
         }
         displayPositions[key] = from
-        // 원작 이동: 말판 위를 연속으로 걸어 다음 말판
-        // 중심까지 간다. 칸마다 사라졌다 나타나지 않는다.
+        // 원작 이동: 말판 끝자락까지 걸어가 사라지고 다음
+        // 말판 끝자락에 나타나 중심까지 걸어온다.
         // 주사위 칸수만큼 칸마다 반복한다.
         let duration: Double
         let bigFade: Bool
@@ -5104,8 +5151,8 @@ struct BoardView: View {
             // 말 배치: 발밑 원점(프레임 앵커의 반대 지점)이
             // 타일 중심과 정확히 겹친다. 혼자 있는 말은 오프셋이
             // 없고, 같은 칸에 여럿이 있을 때만 중심을 기준으로
-            // 대칭으로 편다. 이동 중인 말은 다음 말판 중심까지
-            // 연속으로 걷는다.
+            // 대칭으로 편다. 이동 중인 말은 끝자락에서
+            // 사라졌다 다음 말판 끝자락에 나타난다.
             struct PawnDraw {
                 let key: PawnKey
                 let playerID: Int
@@ -5132,8 +5179,8 @@ struct BoardView: View {
                        segment.fade {
                         isMoving = true
                         let raw = segment.progress(at: now)
-                        // 말판 위를 연속으로 걸어 다음 말판
-                        // 중심까지 간다. 칸마다 사라지지 않는다.
+                        // 끝자락까지 걸어가 사라지고 다음
+                        // 말판 끝자락에 나타나 걸어온다.
                         let state = segment.moveState(
                             progress: raw)
                         center = state.center

@@ -2,8 +2,8 @@
 """이동 페이드/방향과 BATTLE 화면 순서 검증.
 
 FourLeafApp.swift의 표시 규칙을 수치 모델로 미러링한다:
-- 이동은 말판 위를 연속으로 걸어 다음 말판 중심까지
-  간다. 칸마다 사라지지 않는다(깜빡임 방지).
+- 이동은 말판 끝자락까지 걸어가 사라지고 다음 말판
+  끝자락에 나타나 중심까지 걸어온다.
   워프/시작 귀환만 중심에서 사라졌다 나타난다.
 - 방향은 이동 방향 쪽 옆을 보고 걷는다(아래만 앞).
 - 전투 순서는 내 캐릭터 앞 빛 -> 공격 -> 내 주사위 -> 내 합계
@@ -48,16 +48,23 @@ def move_state(progress, big=False):
         if p < 0.5:
             return 0.0, 1 - _smooth(p * 2)
         return 1.0, _smooth((p - 0.5) * 2)
-    return _smooth(p), 1
+    edge = 0.42
+    if p < 0.38:
+        return edge * _smooth(p / 0.38), 1
+    if p < 0.5:
+        return edge, 1 - _smooth((p - 0.38) / 0.12)
+    if p < 0.62:
+        return 1 - edge, _smooth((p - 0.5) / 0.12)
+    return 1 - edge + edge * _smooth((p - 0.62) / 0.38), 1
 
 def test_move_fade():
-    # 일반 이동: 양끝 중심, 전 구간 완전히 보이고 위치는
-    # 단조 증가한다. 칸마다 사라지면 깜빡여 보인다.
+    # 일반 이동: 중심에서 끝자락까지 걷고 사라져 다음
+    # 말판 끝자락에 나타나 중심까지 걸어온다.
     assert move_state(0) == (0.0, 1)
     assert move_state(1) == (1.0, 1)
-    assert move_state(0.5) == (0.5, 1)
-    for i in range(101):
-        assert move_state(i / 100)[1] == 1
+    assert move_state(0.38) == (0.42, 1)
+    assert abs(move_state(0.5)[0] - 0.58) < 1e-9 and move_state(0.5)[1] == 0
+    assert abs(move_state(0.62)[0] - 0.58) < 1e-9 and move_state(0.62)[1] == 1
     fracs = [move_state(p / 100)[0] for p in range(101)]
     assert all(a <= b for a, b in zip(fracs, fracs[1:]))
     # 큰 페이드(워프/귀환)는 중심에서 사라져 중심에 나타난다.

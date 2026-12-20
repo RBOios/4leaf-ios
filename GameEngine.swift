@@ -454,13 +454,17 @@ enum SoundCue: String, Codable, Equatable {
 
 // 말 하나. 체스맨 1~3명이 합류한 파티가 한 말로 움직인다.
 // members[0]=공격 위치, [1]=방어 위치, [2]=지력 위치.
-struct UnitState: Identifiable, Codable {
+struct UnitState: Identifiable {
     let id: Int
     var members: [Chessman]
     var position: NodeRef
     var history: [NodeRef] // 지나온 칸, 후진에 쓴다
     var jailedTurns: Int
     var nextRollBias: Int // 1=높은 눈, -1=낮은 눈, 0=없음
+    // 시작 칸을 떠난 적이 있는지. 시작 칸 조우 예외는
+    // 아직 출발하지 않은 말끼리만 적용하고, 시작 칸으로
+    // 돌아온 적이나 시작 칸에 배치된 적은 무시하지 않는다.
+    var hasLeftStart: Bool = false
     var effects: [TimedEffect] = []
     // 순간이동 뒤 공/방 주사위 영구 감소. 체스맨 ID별 감소량이다.
     var permanentDicePenalty: [Int: Int] = [:]
@@ -1331,6 +1335,10 @@ struct GameEngine {
                                    continuation: [Continuation]) {
         let from = players[player].position
         players[player].position = ref
+        if !graph.sameCell(ref, graph.start) {
+            players[player].units[players[player].activeUnitIndex]
+                .hasLeftStart = true
+        }
         log("", sound: .move,
             presentation: present(.move, player: player,
                                   from: from, to: ref))
@@ -1395,6 +1403,9 @@ struct GameEngine {
                + players[player].units[candidateIndex].members.count
                <= PartyRules.maxPartySize {
             players[player].activeUnitIndex = activeIndex
+            players[player].units[activeIndex].hasLeftStart =
+                players[player].units[activeIndex].hasLeftStart
+                || players[player].units[candidateIndex].hasLeftStart
             let joined = players[player].units[candidateIndex].members
             players[player].units[activeIndex].members.append(contentsOf: joined)
             players[player].units[activeIndex].effects.append(
@@ -1458,6 +1469,21 @@ struct GameEngine {
 
     private mutating func land(player: Int) {
         if winner != nil { return }
+        // 착지 칸에 배치된 적/키퍼/폭탄이 있으면 타일 효과
+        // (워프/전진 등)보다 먼저 조우 판정을 한다. 이동
+        // 마지막 칸은 encounterCheck를 거치지만, 착지 경로가
+        // 달라도 적을 무시하고 지나가지 않게 여기서도 막는다.
+        // 오리발 무효화 직후 한 번은 지나간다.
+        let skipEncounter = skipStartEncounterOnce
+        if skipEncounter {
+            skipStartEncounterOnce = false
+        } else if tile(at: players[player].position) != .goal,
+                  hasCellEncounter(player: player) {
+            encounterCheck(
+                player: player,
+                rest: [.movement(player: player, remainingSteps: 0)])
+            return
+        }
         var tile = tile(at: players[player].position)
 
         // 랜덤 타일은 먼저 변환한다.
@@ -1485,6 +1511,11 @@ struct GameEngine {
             if graph.contains(target) {
                 let from = players[player].position
                 players[player].position = target
+                if !graph.sameCell(target, graph.start) {
+                    players[player].units[
+                        players[player].activeUnitIndex]
+                        .hasLeftStart = true
+                }
                 log("\(name(player)) 워프", sound: .warp,
                     presentation: present(.warp, player: player,
                                           from: from, to: target,
@@ -1498,12 +1529,14 @@ struct GameEngine {
             log("\(name(player)) 3칸 전진", sound: .tile,
                 presentation: present(.tile, player: player,
                                       label: "3칸 전진"))
+            if skipEncounter { skipStartEncounterOnce = true }
             continueMovement(player: player, remainingSteps: 3)
             return
         case .forward4:
             log("\(name(player)) 4칸 전진", sound: .tile,
                 presentation: present(.tile, player: player,
                                       label: "4칸 전진"))
+            if skipEncounter { skipStartEncounterOnce = true }
             continueMovement(player: player, remainingSteps: 4)
             return
         case .jail:
@@ -1628,6 +1661,8 @@ struct GameEngine {
         for other in players.indices where other != player {
             if let unit = players[other].units.firstIndex(where: {
                 graph.sameCell($0.position, players[player].position)
+                    && !isStartDeparture(
+                        attacker: player, defenderUnit: $0)
             }) {
                 opponent = (other, unit)
                 break
@@ -1654,6 +1689,21 @@ struct GameEngine {
         }
     }
 
+    // 시작 칸 조우 예외인지. 전원이 겹쳐 출발하는 칸이라
+    // 아직 출발하지 않은 말끼리는 전투를 걸지 않는다.
+    // 걸리면 이겨도 같은 칸의 다음 상대와 또 전투해
+    // 체스맨이 출발하지 못한다(빌드 #28 피드백). 단,
+    // 시작 칸으로 돌아온 적(hasLeftStart)이나 이미 출발한
+    // 말이 시작 칸에 배치된 적과 만나는 경우는 예외가
+    // 아니다. 배치된 적을 무시하고 지나가지 않는다
+    // (빌드 #32 피드백).
+    private func isStartDeparture(attacker: Int,
+                                  defenderUnit: UnitState) -> Bool {
+        graph.sameCell(players[attacker].position, graph.start)
+            && !players[attacker].activeUnit.hasLeftStart
+            && !defenderUnit.hasLeftStart
+    }
+
     // 현재 칸에 조우 판정이 필요한 상대가 있는지. 비둘기
     // 효과로 피할 수 있는 상대만 있으면 false다.
     private func hasCellEncounter(player: Int) -> Bool {
@@ -1664,15 +1714,12 @@ struct GameEngine {
         if keepers.contains(where: {
             graph.sameCell($0.position, position) && $0.owner != player
         }) { return true }
-        // 시작 칸은 전원이 겹쳐 출발하는 칸이라 상대 말 조우를
-        // 판정하지 않는다. 여기서 전투가 걸리면 이겨도 같은 칸의
-        // 다음 상대와 또 전투해 체스맨이 출발하지 못한다
-        // (빌드 #28 피드백: 체스맨이 이동을 안 해).
-        if graph.sameCell(position, graph.start) { return false }
         let raider = players[player].activeUnit.hasEffect(.raiderAura)
         for other in players.indices where other != player {
             for unit in players[other].units
-            where graph.sameCell(unit.position, position) {
+            where graph.sameCell(unit.position, position)
+                && !isStartDeparture(attacker: player,
+                                     defenderUnit: unit) {
                 let forced = raider || unit.keeperAuraActive
                     || tile(at: position) == .arena
                 if forced || (players[player].peaceTurns == 0
@@ -1708,16 +1755,12 @@ struct GameEngine {
                         continuation: rest, resumeMovement: remaining)
             return
         }
-        // 시작 칸으로 돌아온 경우도 상대 말 전투는 걸지 않는다
-        // (전원 겹쳐 출발하는 칸, hasCellEncounter와 같은 기준).
-        if graph.sameCell(players[player].position, graph.start) {
-            execute(rest)
-            return
-        }
         let raider = players[player].activeUnit.hasEffect(.raiderAura)
         for other in players.indices where other != player {
             guard let unitIndex = players[other].units.firstIndex(where: {
                 graph.sameCell($0.position, players[player].position)
+                    && !isStartDeparture(attacker: player,
+                                         defenderUnit: $0)
             }) else { continue }
             let defenderUnit = players[other].units[unitIndex]
             // 원작 규칙(사용자 확인): 주사위 숫자가 높아 몬스터를
@@ -2133,6 +2176,9 @@ struct GameEngine {
                 continueMovement(player: attacker,
                                  remainingSteps: resumeMovement)
             } else {
+                // 착지 전투 무효화면 그 적은 한 번 지나가고
+                // 타일 효과만 처리한다(land 재조우 방지).
+                skipStartEncounterOnce = true
                 land(player: attacker)
             }
         } else {
@@ -2243,16 +2289,42 @@ struct GameEngine {
                 presentation: present(.retreat, player: player,
                                       from: from,
                                       to: players[player].position))
+            // 후퇴 도착 칸에 배치된 적이 있으면 무시하지 않고
+            // 조우 판정을 먼저 한다. 단, 공격 측 재조우가
+            // 이미 예약된 경우(방어 측 후퇴)는 그 판정을
+            // 우선해 턴 종료가 엉키지 않게 한다.
+            var arrival = continuation
+            if case .encounter = continuation.first {
+                arrival = continuation
+            } else if graph.sameCell(players[player].position,
+                                     graph.start) {
+                // 시작 칸까지 후퇴한 경우는 재전투 루프를 막기
+                // 위해 도착 조우를 걸지 않는다.
+                arrival = continuation
+            } else {
+                arrival = [.encounter(player: player,
+                                      rest: continuation)]
+            }
             let next: [Continuation] = remaining > 0
                 ? [.retreat(player: player, remainingSteps: remaining)] + continuation
-                : continuation
+                : arrival
             // 후보가 있으면 선택을 기다리고, 없으면 attemptJoin이
             // next(남은 후진 또는 후속 처리)를 이미 실행했다.
             attemptJoin(player: player, continuation: next)
             return
         }
         players[player].position = players[player].history.last ?? graph.start
-        attemptJoin(player: player, continuation: continuation)
+        if case .encounter = continuation.first {
+            attemptJoin(player: player, continuation: continuation)
+        } else if graph.sameCell(players[player].position,
+                                  graph.start) {
+            attemptJoin(player: player, continuation: continuation)
+        } else {
+            attemptJoin(
+                player: player,
+                continuation: [.encounter(player: player,
+                                          rest: continuation)])
+        }
     }
 
     private mutating func returnToStart(player: Int,
@@ -2610,6 +2682,51 @@ struct GameEngine {
 // 엔진 전체 상태(말 위치/합류, 턴, 손패, 게이지, 지속 효과,
 // 왕폭탄/키퍼, RNG 상태, 행동 로그, 중단 지점의 후속 처리까지)를
 // 그대로 저장한다. goalDistances만 그래프에서 다시 계산한다.
+
+// hasLeftStart가 없는 구버전 저장도 읽을 수 있게 직접
+// 디코딩한다. 없으면 지나온 칸 수로 추정한다.
+extension UnitState: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case id, members, position, history, jailedTurns
+        case nextRollBias, hasLeftStart, effects
+        case permanentDicePenalty
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(Int.self, forKey: .id)
+        members = try container.decode([Chessman].self,
+                                       forKey: .members)
+        position = try container.decode(NodeRef.self,
+                                        forKey: .position)
+        history = try container.decode([NodeRef].self,
+                                       forKey: .history)
+        jailedTurns = try container.decode(Int.self,
+                                           forKey: .jailedTurns)
+        nextRollBias = try container.decode(Int.self,
+                                            forKey: .nextRollBias)
+        hasLeftStart = try container.decodeIfPresent(
+            Bool.self, forKey: .hasLeftStart) ?? (history.count > 1)
+        effects = try container.decodeIfPresent(
+            [TimedEffect].self, forKey: .effects) ?? []
+        permanentDicePenalty = try container.decodeIfPresent(
+            [Int: Int].self, forKey: .permanentDicePenalty) ?? [:]
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(members, forKey: .members)
+        try container.encode(position, forKey: .position)
+        try container.encode(history, forKey: .history)
+        try container.encode(jailedTurns, forKey: .jailedTurns)
+        try container.encode(nextRollBias, forKey: .nextRollBias)
+        try container.encode(hasLeftStart, forKey: .hasLeftStart)
+        try container.encode(effects, forKey: .effects)
+        try container.encode(permanentDicePenalty,
+                             forKey: .permanentDicePenalty)
+    }
+}
 
 extension GameEngine.Continuation: Codable {
     private enum CodingKeys: String, CodingKey {
