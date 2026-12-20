@@ -190,6 +190,18 @@ class Animation:
         """(시작틱, 길이, 프레임) 목록. 종류 0 레코드만."""
         return [(r[0], r[1], r[4]) for r in self.records if r[2] == 0]
 
+    @property
+    def sprite_steps(self):
+        """(시작틱, 길이, 스프라이트, 프레임) 목록.
+
+        종류 0 레코드의 매개변수는 OBS 안 스프라이트
+        번호다. 주사위 1171/1223처럼 스프라이트가 여러
+        개인 파일은 이 값을 버리면 굴러가는 프레임을
+        못 읽는다.
+        """
+        return [(r[0], r[1], r[3], r[4])
+                for r in self.records if r[2] == 0]
+
     def frame_at(self, tick, loop=True):
         steps = self.frame_steps
         if self.total_ticks <= 0 or not steps:

@@ -66,16 +66,19 @@ def dice_transform(progress, index):
         offset_y = -8 * 4 * u * (1 - u)
         squash = 1 - 0.06 * math.exp(-u * 9)
     direction = 1 if index % 2 == 0 else -1
-    rotation = direction * 720 * (1 - (1 - t) ** 2)
+    # 회전/찌그러짐은 원본 OBS 프레임이 담당하고 뷰는
+    # 돌리지 않는다.
+    rotation = 0
     offset_x = direction * 26 * (1 - t) ** 2
-    return rotation, offset_x, offset_y, squash
+    return rotation, offset_x, offset_y, 1.0
 
 
 def battle_dice_roll(progress, size=48):
     """Swift battleDiceRollTransform 미러."""
     p = min(1, max(0, progress))
     eased = 1 - (1 - p) ** 3
-    return -360 * (1 - eased), -(size + 8) * (1 - eased), 0.0
+    # 굴러가는 그림은 원본 1171 슬롯 12 프레임이다.
+    return 0, -(size + 8) * (1 - eased), 0.0
 
 
 def test_battle_dice_roll():
@@ -85,14 +88,14 @@ def test_battle_dice_roll():
     for i in range(101):
         rotation, offset_x, offset_y = battle_dice_roll(i / 100)
         assert offset_y == 0
-        assert -360 <= rotation <= 0
+        assert rotation == 0
         assert -56 <= offset_x <= 0
         if prev_x is not None:
             assert offset_x >= prev_x
         prev_x = offset_x
-    assert battle_dice_roll(0) == (-360, -56.0, 0.0)
+    assert battle_dice_roll(0) == (0, -56.0, 0.0)
     assert battle_dice_roll(1) == (0, 0.0, 0.0)
-    assert abs(battle_dice_roll(0.5)[0]) > 10
+    assert battle_dice_roll(0.5)[0] == 0
 
 
 def encounter_at_start(opponents, peace, forced=False,
@@ -223,8 +226,9 @@ def test_dice_drop_bounce():
         assert dice_transform(0, index)[2] <= -140
         assert abs(dice_transform(1, index)[2]) < 0.01
         assert abs(dice_transform(1, index)[1]) < 0.01
-        # 총 회전은 360의 배수라 끝에서 방향이 튀지 않는다.
-        assert abs(abs(dice_transform(1, index)[0]) - 720) < 0.01
+        # 뷰 회전은 없다. 원본 슬롯 20 프레임이 돈다.
+        assert dice_transform(1, index)[0] == 0
+        assert dice_transform(0.5, index)[3] == 1.0
         # 착지 지점들에서 바닥에 닿는다.
         for p in (0.42, 0.68, 0.86):
             assert abs(dice_transform(p, index)[2]) < 1.0
@@ -304,13 +308,23 @@ def test_swift_source():
     assert "await wait(0.45)" in swift
     assert "battleAttackEffectView" in swift
     assert "battleEffectSteps" in swift
-    # 주사위 소리는 굴러가는 소리(3001)만, 전기 소리
-    # (0000)는 쓰지 않는다.
+    # 주사위 소리는 원본 주사위 OBS 1171/1223 슬롯 12
+    # 소리 이벤트 2125만 쓴다. 카드 소리 3001과 전기
+    # 소리 0000은 주사위에 쓰지 않는다.
     sound_path = os.path.join(os.path.dirname(swift_path),
                               "SoundManager.swift")
     sound = open(sound_path, encoding="utf-8").read()
-    assert 'case .dice: return "SND/3001.snd"' in sound
+    assert 'case .dice: return "SND/2125.snd"' in sound
+    assert 'case .dice: return "SND/3001.snd"' not in sound
     assert 'case .dice: return "SND/0000.snd"' not in sound
+    assert 'case .card: return "SND/3001.snd"' in sound
+    # 주사위 그림은 직접 그리지 않고 원본 OBS를 쓴다.
+    assert "triangular ? 1223 : 1171" in swift
+    assert "battleRoll ? 12 : 20" in swift
+    assert "struct TriangleShape" not in swift
+    assert "pipOffsets" not in swift
+    assert "rollProgress: rollingProgress" in swift
+    assert "battleRoll: true" in swift
     # 이동 주사위는 우측 하단으로 내려와 멈춘다.
     assert "let baseX = 350 + 240 * travel" in swift
     assert "let baseY = 205 + 125 * travel" in swift

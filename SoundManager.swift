@@ -140,15 +140,17 @@ final class SoundManager: NSObject, ObservableObject {
 
     private static func effectEntry(for cue: SoundCue) -> String {
         switch cue {
-        // 주사위 굴러가는 소리는 3001이다. 참고 영상
-        // dice-roll.mp4의 맵 롤 시작(0.44초, 7.01초)과
-        // 파형 상관 0.34/0.25로 맞고, reference.mp4의
-        // 롤 구간에서도 반복해 맞는다. 기존 0000은 고역
-        // 버스트라 전기 소리로 들려 쓰지 않는다
-        // (2026-12-20 사용자 지적). 3001은 카드 소리와도
-        // 같은 파일을 쓰지만, 주사위에서는 굴러가는
-        // 소리만 나야 한다.
-        case .dice: return "SND/3001.snd"
+        // 주사위 굴러가는 소리는 2125다. 원본 주사위 OBS
+        // 1171(6면체)/1223(삼각 4면체) 슬롯 12 굴리기
+        // 애니메이션에 종류 1 소리 이벤트 2125(시작 틱 1,
+        // 길이 60)가 붙어 있다. 맵 롤을 누를 때 다른
+        // 소리가 난다는 지적(2026-12-20)은 카드 소리와
+        // 같은 3001을 주사위에 쓰던 것이 원인이라,
+        // 주사위는 원본 이벤트 파일로 바꾸고 3001은
+        // 카드에만 남긴다. 주사위 이벤트 자체 소리는
+        // playSteps에서 억제하고 굴리기 시작에 맞춰
+        // 주사위마다 한 번씩만 낸다.
+        case .dice: return "SND/2125.snd"
         case .move: return "SND/3000.snd"
         case .branch: return "SND/2171.snd"
         case .joinPrompt: return "SND/2160.snd"

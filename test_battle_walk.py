@@ -268,6 +268,10 @@ def test_attack_sound_entries_exist():
     assert "IMG/eventRoll1.spr" in items
     assert "OBS/1177.obs" in items
     assert "SND/3001.snd" in items
+    # 원본 주사위 OBS와 굴리기 소리 이벤트 파일.
+    assert "OBS/1171.obs" in items
+    assert "OBS/1223.obs" in items
+    assert "SND/2125.snd" in items
 
 
 def presentation_order(events):
@@ -370,8 +374,13 @@ def test_battle_facing():
         assert "Capsule()" not in effect_src
         assert "RadialGradient" not in effect_src
         assert "step.dx" in effect_src and "step.dy" in effect_src
-        # 캐릭 발밑이 대좌 윗면에 맞는다.
-        assert "CGPoint(x: 110, y: 107)" in swift
+        # 캐릭 발밑이 대좌 윗면에 맞는다. winBattle 상판
+        # 중심 기준 컨테이너 y 76이다(기존 107은 앞면).
+        assert "CGPoint(x: 110, y: 76)" in swift
+        assert "CGPoint(x: 110, y: 107)" not in swift
+        # 지원 멤버가 참가자와 겹치지 않고 나란히 선다.
+        assert "battleMemberOffset" in swift
+        assert "glowMemberID" in swift
         assert "let foot = CGPoint(x: 110, y: 150)" not in swift
         # ABILITY 칸은 파티 전원을 보여준다.
         assert "let members = player.roster" in swift
@@ -409,6 +418,12 @@ def test_battle_facing():
         # 결과 확정 때 +숫자가 올라오며 더해진다(영상 15+3=18).
         assert "to: finalRolls.reduce(0, +)" in swift
         assert "bonusStartedAt = Date()" in swift
+        # 양쪽 주사위 합 뒤 지원 파티원 빛 -> 지력 +@ 순서.
+        assert swift.index("await playBattleSupport(") > \
+            swift.index("to: finalRolls.reduce(0, +)")
+        assert "battleSupportBonuses" in swift
+        assert "member.intellect" in swift
+        assert "bonusShown" in swift
         assert "resultWinSide = 1 - loserSide" in swift
         assert 'Text(win ? "WIN" : "LOSE")' in swift
         # 죽는 연출은 회전/페이드가 아니라 슬롯 7 자세와
@@ -416,10 +431,11 @@ def test_battle_facing():
         assert "for slot in [7, 6, 8]" in swift
         assert "effectID: 1112" in swift
         assert "78 * p * p" not in swift
-        # 이동 주사위: 삼각(4면체)/사각(6면체) 모양 구분과
-        # 큰 주사위가 보드 위를 튀는 궤적.
+        # 이동 주사위: 삼각(4면체 1223)/사각(6면체 1171)
+        # 원본 OBS 구분과 큰 주사위가 보드 위를 튀는 궤적.
         assert "triangular: overlay.sides == 4" in swift
-        assert "struct TriangleShape" in swift
+        assert "triangular ? 1223 : 1171" in swift
+        assert "struct TriangleShape" not in swift
         assert "size: 92" in swift
         # Your Turn START와 콤비 확인 창.
         assert '"Your Turn!!"' in swift and '"START!"' in swift

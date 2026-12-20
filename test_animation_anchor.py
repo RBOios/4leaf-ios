@@ -12,7 +12,9 @@ import sys
 import os
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from sprite_decode import Animation, _parse_animation_table
+from sprite_decode import (Animation, _parse_animation_table,
+                           parse_animations, parse_sprites,
+                           read_pak_entry)
 
 
 def record(start, duration, kind, param, frame):
@@ -152,10 +154,46 @@ def test_facing():
     assert facing(0, -96) == 0      # 위: 뒤
 
 
+def test_dice_obs_original():
+    """원본 주사위 OBS 1171/1223 구조 검증.
+
+    6면체 1171은 스프라이트 4개, 삼각 4면체 1223은
+    3개다. 평면 눈은 스프라이트0 앞 프레임, 슬롯 12
+    굴리기는 다른 스프라이트 프레임 + 소리 이벤트
+    2125, 슬롯 20은 스프라이트0 회전 프레임이다.
+    """
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = [
+        os.path.join(here, "..", "extracted/4LEAF/Dice"),
+        os.path.join(here, "..", "..", "extracted/4LEAF/Dice"),
+    ]
+    base = next((c for c in candidates if os.path.isdir(c)), None)
+    if base is None:
+        return
+    for object_id, sprite_count, faces in (
+            (1171, 4, 6), (1223, 3, 4)):
+        data = read_pak_entry(
+            os.path.join(base, "OBS.pak"), f"{object_id}.obs")
+        sprites, _ = parse_sprites(data)
+        assert len(sprites) == sprite_count, object_id
+        assert len(sprites[0].frames) >= faces
+        anims = parse_animations(data)
+        assert len(anims) > 20, object_id
+        roll = anims[12]
+        assert roll.sprite_steps, object_id
+        assert all(step[2] != 0 for step in roll.sprite_steps)
+        sounds = [r for r in roll.records if r[2] == 1]
+        assert sounds and sounds[0][3] == 2125, sounds
+        spin = anims[20]
+        assert spin.sprite_steps
+        assert all(step[2] == 0 for step in spin.sprite_steps)
+
+
 if __name__ == "__main__":
     test_parse()
     test_frame_at()
     test_anchor_origin()
     test_cell_offsets()
     test_facing()
+    test_dice_obs_original()
     print("test_animation_anchor: 전부 통과")
