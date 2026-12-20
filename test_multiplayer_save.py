@@ -146,7 +146,7 @@ def test_swift_sources():
     for needle in [
         "enum SaveStore", "static let slotCount = 3",
         "func persistSave()", "resumeGame(slot:",
-        "playerColor", "playerListStrip",
+        "playerColor",
         "value: $playerCount, in: 2...8",
         "SaveStore.delete(slot: saveSlot)",
         "options: [.atomic]",

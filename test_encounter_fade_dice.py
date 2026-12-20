@@ -457,8 +457,7 @@ def test_swift_source():
     assert "battleDiceSpinTransform" not in swift
     grid = swift.split("private func diceGrid")[1].split(
         "private func boardCanvas")[0]
-    assert "battleDiceRollTransform" in grid
-    assert "waiting ? 1 : value" in grid
+    assert "battleDiceRollTransform" not in grid  # 양쪽 동시 굴림
     assert "diceRollTransform" not in grid
     overlay = swift.split("private func diceOverlayView")[1].split(
         "private func battleTotal")[0]
@@ -477,7 +476,6 @@ def test_swift_source():
     assert ".blendMode(.plusLighter)" in swift
     assert "battleAttackTotalTicks" in swift
     assert ") / 30.0" in swift
-    assert "(32.0 / 30.0) / 16.0" in swift
     assert "(32.0 / 30.0) * playbackSpeed" in swift
     assert "battleAttackEffectView" in swift
     assert "battleEffectSteps" in swift
@@ -497,13 +495,13 @@ def test_swift_source():
     assert "battleRoll ? 12 : 20" in swift
     assert "struct TriangleShape" not in swift
     assert "pipOffsets" not in swift
-    assert "rollProgress: rollingProgress" in swift
+    assert "rollingProgress: battleRollingProgress(" in swift
     assert "battleRoll: true" in swift
     # 이동 주사위는 맵 ROLL 버튼(중심 x 637) 위에 놓인다.
     # 삼각 2개가 오른쪽 아바타 열(x 704~) 밖으로 나가지
     # 않게 ROLL 중심 대칭 + 작은 크기로 모은다(video4).
-    assert "Double(stageWidth) - 163" in swift  # 800 기준 ROLL 중심 637, 넓은 화면은 오른쪽 기둥 기준
-    assert "let baseY = 205 + 101 * travel" in swift
+    assert "Double(stageWidth) - 231" in swift  # 오른쪽 기둥 왼쪽 135
+    assert "let baseY = 190 + 128 * travel" in swift
     assert "Double(index) * 104" not in swift
     # 텔레포트 구체(OBS 1162)는 31프레임 애니메이션을
     # 반투명으로 말 위에 겹친다. 검은 정지 구체가 아니다.
@@ -549,7 +547,7 @@ def test_swift_source():
     assert "keeperObjectID" in swift
     assert "mapKeepers: [KeeperState] = []" in engine
     assert "self.keepers = mapKeepers" in engine
-    assert "1.05 * pawn.scale" in swift
+    assert "let spriteScale: CGFloat = pawn.scale" in swift
     # 방어 쪽 앞자리는 members[1](데미안), 공격 쪽은 members[0](살라딘)
     assert "battleParticipantIndex" in swift
     assert "side == 1 && memberCount > 1 ? 1 : 0" in swift

@@ -485,18 +485,18 @@ def test_battle_facing():
             assert "audioPlayerDidFinishPlaying" in sound
             assert "player.currentTime = loopStart" in sound
             # 반복 시작점은 04번 MP3에만 적용한다.
-            assert 'entry == "MIDI/04.mid"' in sound
+            assert '"MIDI/04.mid": Self.battleBGMLoopStart' in sound
             assert "bgmMP3Entries.contains(entry)" in sound
             # 전투 종료/곡 교체 뒤에는 되감지 않는다.
             assert "ObjectIdentifier(player) == playerID" in sound
         # 보정 숫자 -> 최종 합계 -> WIN/LOSE -> 무릎 꿇은 자세.
         # 합계는 주사위 눈 합까지만 카운트업하고, 보정은
         # 결과 확정 때 +숫자가 올라오며 더해진다(영상 15+3=18).
-        assert "to: finalRolls.reduce(0, +)" in swift
+        assert "to: initialTotal" in swift
         assert "bonusStartedAt = Date()" in swift
         # 양쪽 주사위 합 뒤 지원 파티원 빛 -> 지력 +@ 순서.
         assert swift.index("await playBattleSupport(") > \
-            swift.index("to: finalRolls.reduce(0, +)")
+            swift.index("to: initialTotal")
         assert "battleSupportBonuses" in swift
         assert "member.intellect" in swift
         assert "bonusShown" in swift
@@ -763,7 +763,7 @@ def test_party_members_drawn_side_by_side_on_board():
     # 왼쪽 뒤에 선다. x 오프셋 부호가 반대면 후발이
     # 선발 자리에 서는 버그가 된다(build56 사진).
     assert "CGFloat(memberCount - 1) / 2" in app
-    assert "- CGFloat(memberIndex)) * 36" in app
+    assert "- CGFloat(memberCount - 1) / 2) * 36" in app
     assert "memberIndex == 0" in app
     assert 'Text("\\(pawn.unit.members.count)")' not in app
 
@@ -778,9 +778,9 @@ def test_avatar_back_pillar_and_original_rules():
     assert "frame(width: 96, height: boardHeight)" in app
     # 게이지는 일반 전진만, 카드 이동은 차지 않는다.
     assert "chargesGauge: false" in engine
-    assert "if chargesGauge" in engine
+    assert "pendingStepGaugeCharge = chargesGauge" in engine
     # 신의축복 정확히 5장, 감옥/DOA 문구 구분.
-    assert "drawCards(player: player, count: Self.maxCards)" in engine
+    assert "count: Self.maxCards" in engine
     assert "감옥: 같은 눈이면 탈출" in engine
     assert "DOA: 오른쪽이 높으면 실패" in engine
     # 흑태자/철가면/데미안 동점 특수 대사, 자동 롤 없음.
@@ -899,7 +899,7 @@ def test_stage_fits_device_resolution_and_keeper_image():
     assert "onDesignWidth" in multi
     assert "max(608, boardSize.width - 192)" in app
     assert "max(406, stageWidth - 394)" in app
-    assert "Double(stageWidth) - 163" in app
+    assert "Double(stageWidth) - 231" in app
     # 마장기 이미지: CHR 이름 "마장기 test"/OBS 1092.
     # 소환 시 objectID를 넣고 구버전 저장은 이름표로 복원한다.
     assert '"마장기": 1092' in engine

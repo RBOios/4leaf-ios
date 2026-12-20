@@ -1,6 +1,8 @@
 import SwiftUI
 import MultipeerConnectivity
 import UIKit
+import Compression
+import CryptoKit
 
 // 같은 와이파이 로컬 방 대전 (MultipeerConnectivity, 서버 없음).
 //
@@ -49,6 +51,12 @@ enum RoomLimits {
     static let chatLogLines = 50
     static let maxTeams = 4
     static let maxEnvelopeBytes = 2_000_000
+    // 압축을 풀어도 이보다 큰 봉투는 받지 않는다(스냅샷 폭탄 방지).
+    static let maxDecodedEnvelopeBytes = 20_000_000
+    static let maxPendingAcks = 128
+    static let maxInboundQueue = 128
+    static let maxSeenMessageIDs = 4096
+    static let maxSeq = 10_000_000
     // 원본 치비 아바타 SAva 14종(SAva00~06, SAva80~86).
     static let avatarCount = 14
     static let roomNumberLength = 6
@@ -72,13 +80,46 @@ enum RoomLimits {
         })
     }
 
+    // 제어문자뿐 아니라 방향 전환/제로폭 등 표시 속임 문자도
+    // 지우고, 줄바꿈은 공백으로 접어 로그 위조를 막는다.
     static func cleaned(_ text: String, maxLength: Int) -> String {
-        let noControls = text.unicodeScalars.filter {
-            !CharacterSet.controlCharacters.contains($0)
+        var scalars: [UnicodeScalar] = []
+        for scalar in text.unicodeScalars {
+            let value = scalar.value
+            if value == 0x0A || value == 0x0D || value == 0x09
+                || value == 0x2028 || value == 0x2029 {
+                scalars.append(" ")
+                continue
+            }
+            if CharacterSet.controlCharacters.contains(scalar)
+                || (0x200B...0x200F).contains(value)
+                || (0x202A...0x202E).contains(value)
+                || (0x2060...0x2064).contains(value)
+                || (0x2066...0x2069).contains(value)
+                || value == 0xFEFF || value == 0x00AD
+                || value == 0x061C || value == 0x180E {
+                continue
+            }
+            scalars.append(scalar)
         }
-        let trimmed = String(String.UnicodeScalarView(noControls))
+        let trimmed = String(String.UnicodeScalarView(scalars))
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return String(trimmed.prefix(maxLength))
+    }
+
+    // 초대 컨텍스트(암호화 세션 전)에는 토큰 원문 대신 해시만
+    // 싣는다. 호스트는 암호화된 hello의 토큰 해시와 대조한다.
+    static func tokenHash(_ token: String) -> String {
+        let digest = SHA256.hash(data: Data(token.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func isValidToken(_ token: String) -> Bool {
+        (8...64).contains(token.count)
+            && token == cleaned(token, maxLength: 64)
+            && token.allSatisfy {
+                $0.isLetter || $0.isNumber || $0 == "-"
+            }
     }
 
     static func cleanedName(_ text: String) -> String {
@@ -260,24 +301,47 @@ struct RoomSettings: Codable, Equatable {
         }
         if copy.style == .normal {
             teams = Array(repeating: -1, count: copy.playerCount)
+        } else {
+            // 팀플레이로 바꾸면 나홀로(-1)를 번갈아 두 팀으로
+            // 나눠 시작 가능한 상태로 만든다. 세부 조정은 로비에서.
+            teams = teams.enumerated().map { index, team in
+                team >= 0 ? team : index % 2
+            }
         }
         copy.teamAssignments = teams
         return copy
     }
 
-    func validationError(validMapIDs: Set<Int>) -> String? {
+    // 수신 설정은 접어서 받지 않고 원본 그대로 검사한다.
+    // mapCategories를 넘기면 맵 분류 일치까지 본다(연동 지점:
+    // RoomSession.prepare의 mapCategories 인자).
+    func validationError(validMapIDs: Set<Int>,
+                         mapCategories: [Int: Int] = [:]) -> String? {
         let clean = sanitized
         guard clean == self else { return "방 설정 값이 범위를 벗어났어" }
-        if !validMapIDs.isEmpty, mapID != 0,
+        if mapID != 0, !validMapIDs.isEmpty,
            !validMapIDs.contains(mapID) {
             return "지금 dice.pak에 없는 맵이야"
         }
+        if let category = mapCategories[mapID],
+           category != mapCategory {
+            return "맵 분류가 방 설정과 달라"
+        }
+        // 비공개인데 패스워드가 없으면 아무도 못 들어온다.
+        if visibility == .private, !hasPassword {
+            return "비공개 방은 패스워드가 필요해"
+        }
         if style == .team {
-            // 팀플레이는 최소 두 팀이 실제로 갈려야 한다.
-            let used = Set(teamAssignments.filter { $0 >= 0 })
+            // 팀플레이는 전원이 팀에 속하고 최소 두 팀으로 갈려야 한다.
+            guard teamAssignments.allSatisfy({ $0 >= 0 }) else {
+                return "팀플레이는 전원 팀이 정해져야 해"
+            }
+            let used = Set(teamAssignments)
             guard used.count >= 2 else {
                 return "팀플레이는 팀을 둘 이상 나눠야 해"
             }
+        } else if teamAssignments.contains(where: { $0 >= 0 }) {
+            return "노멀 방에 팀 배정이 들어 있어"
         }
         return nil
     }
@@ -374,6 +438,9 @@ struct RoomGameSetup: Codable, Equatable {
         guard names.count == parties.count else {
             return "이름 수가 인원과 맞지 않아"
         }
+        guard (2...parties.count).contains(humanCount) else {
+            return "사람 인원이 범위를 벗어났어"
+        }
         guard PartyRules.budgets.contains(budget) else {
             return "최대 소환수치가 범위를 벗어났어"
         }
@@ -383,7 +450,25 @@ struct RoomGameSetup: Codable, Equatable {
         }
         guard names.allSatisfy({
             !$0.isEmpty && $0.count <= RoomLimits.playerName + 8
+                && $0 == RoomLimits.cleaned(
+                    $0, maxLength: RoomLimits.playerName + 8)
         }) else { return "이름이 비었거나 너무 길어" }
+        guard Set(names).count == names.count else {
+            return "이름이 중복돼 있어"
+        }
+        // 사람 이름이 컴퓨터 슬롯 이름과 겹치면 표시에서 못 가른다.
+        for index in 0..<humanCount {
+            for computer in humanCount..<names.count
+            where names[index] == names[computer] {
+                return "사람 이름이 컴퓨터 이름과 겹쳐"
+            }
+        }
+        guard title.count <= RoomLimits.roomTitle,
+              title == RoomLimits.cleaned(
+                title, maxLength: RoomLimits.roomTitle),
+              roomID.count <= 64,
+              roomID == RoomLimits.cleaned(roomID, maxLength: 64)
+        else { return "방제나 방 ID가 깨졌어" }
         var seen: Set<Int> = []
         for party in parties {
             guard (1...PartyRules.maxRoster).contains(party.count)
@@ -426,10 +511,15 @@ struct RoomGameSetup: Codable, Equatable {
                   })
             else { return "팀 배정이 깨졌어" }
             if style == .team {
-                let used = Set(teamAssignments.filter { $0 >= 0 })
+                guard teamAssignments.allSatisfy({ $0 >= 0 }) else {
+                    return "팀플레이는 전원 팀이 정해져야 해"
+                }
+                let used = Set(teamAssignments)
                 guard used.count >= 2 else {
                     return "팀플레이는 팀을 둘 이상 나눠야 해"
                 }
+            } else if teamAssignments.contains(where: { $0 >= 0 }) {
+                return "노멀 방에 팀 배정이 들어 있어"
             }
         } else if style == .team {
             return "팀 배정이 없어"
@@ -442,7 +532,11 @@ struct RoomGameSetup: Codable, Equatable {
 // playerToken으로 같은 기기인지 가리고, 비공개 방 패스워드는
 // 연결을 받기 전에 호스트가 여기서 검사한다.
 struct RoomJoinContext: Codable {
-    var playerToken: String
+    // 신버전은 초대 컨텍스트에 토큰 원문/패스워드를 싣지 않는다.
+    // tokenHash로 슬롯을 예약하고, 토큰과 패스워드는 암호화된
+    // hello로 확인한다. playerToken/password는 구버전 호환용이다.
+    var playerToken: String = ""
+    var tokenHash: String = ""
     var password: String = ""
     var roomID: String = ""
     var roomNumber: String = ""
@@ -450,14 +544,16 @@ struct RoomJoinContext: Codable {
     var deviceName: String = ""
 
     private enum CodingKeys: String, CodingKey {
-        case playerToken, password, roomID, roomNumber
+        case playerToken, tokenHash, password, roomID, roomNumber
         case avatarIndex, deviceName
     }
 
-    init(playerToken: String, password: String = "",
+    init(playerToken: String = "", tokenHash: String = "",
+         password: String = "",
          roomID: String = "", roomNumber: String = "",
          avatarIndex: Int = 0, deviceName: String = "") {
         self.playerToken = playerToken
+        self.tokenHash = tokenHash
         self.password = password
         self.roomID = roomID
         self.roomNumber = roomNumber
@@ -467,7 +563,10 @@ struct RoomJoinContext: Codable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        playerToken = try c.decode(String.self, forKey: .playerToken)
+        playerToken = try c.decodeIfPresent(
+            String.self, forKey: .playerToken) ?? ""
+        tokenHash = try c.decodeIfPresent(
+            String.self, forKey: .tokenHash) ?? ""
         password = try c.decodeIfPresent(
             String.self, forKey: .password) ?? ""
         roomID = try c.decodeIfPresent(
@@ -483,6 +582,7 @@ struct RoomJoinContext: Codable {
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(playerToken, forKey: .playerToken)
+        try c.encode(tokenHash, forKey: .tokenHash)
         try c.encode(password, forKey: .password)
         try c.encode(roomID, forKey: .roomID)
         try c.encode(roomNumber, forKey: .roomNumber)
@@ -500,7 +600,10 @@ struct RoomJoinContext: Codable {
 enum RoomMessage: Codable {
     case hello(deviceName: String, fingerprint: String, inGame: Bool,
                playerToken: String, roomID: String,
-               avatarIndex: Int, slot: Int)
+               avatarIndex: Int, slot: Int, password: String = "")
+    // 패스워드/토큰 확인에 실패한 게스트에게 이유를 알린다.
+    // 신버전 게스트(tokenHash 초대)에게만 보낸다.
+    case joinRejected(reason: String)
     case settings(RoomSettings)
     case party(rosterIDs: [Int], ready: Bool, avatarIndex: Int)
     case start(RoomGameSetup)
@@ -530,7 +633,8 @@ enum RoomMessage: Codable {
     var needsAck: Bool {
         switch self {
         case .start, .actionRequest, .actionRequestFrom,
-             .actionApplied, .snapshot, .slotAssigned:
+             .actionApplied, .snapshot, .slotAssigned,
+             .snapshotRequest:
             return true
         default:
             return false
@@ -540,6 +644,7 @@ enum RoomMessage: Codable {
     var debugName: String {
         switch self {
         case .hello: return "hello"
+        case .joinRejected: return "joinRejected"
         case .settings: return "settings"
         case .party: return "party"
         case .start: return "start"
@@ -560,7 +665,7 @@ enum RoomMessage: Codable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case hello, settings, party, start, actionRequest
+        case hello, joinRejected, settings, party, start, actionRequest
         case actionRequestFrom, actionApplied, snapshotRequest
         case snapshot, chat, leave, slotAssigned, participant
         case teamRequest, ack, ping, pong
@@ -571,7 +676,7 @@ enum RoomMessage: Codable {
         case avatarIndex, slot, rosterIDs, ready, baseSeq, action
         case seq, checksum, engine, text, channel, senderSlot
         case senderName, team, humanCount, roomNumber, messageID
-        case nonce
+        case nonce, password, reason
         case unlabeled = "_0"
     }
 
@@ -598,7 +703,13 @@ enum RoomMessage: Codable {
                     String.self, forKey: .roomID) ?? "",
                 avatarIndex: try c.decodeIfPresent(
                     Int.self, forKey: .avatarIndex) ?? -1,
-                slot: try c.decodeIfPresent(Int.self, forKey: .slot) ?? -1)
+                slot: try c.decodeIfPresent(Int.self, forKey: .slot) ?? -1,
+                password: try c.decodeIfPresent(
+                    String.self, forKey: .password) ?? "")
+        case .joinRejected:
+            let c = try payload()
+            self = .joinRejected(reason: try c.decodeIfPresent(
+                String.self, forKey: .reason) ?? "")
         case .settings:
             let c = try payload()
             self = .settings(try c.decode(
@@ -691,7 +802,7 @@ enum RoomMessage: Codable {
         switch self {
         case .hello(let deviceName, let fingerprint, let inGame,
                     let playerToken, let roomID, let avatarIndex,
-                    let slot):
+                    let slot, let password):
             var c = payload(.hello)
             try c.encode(deviceName, forKey: .deviceName)
             try c.encode(fingerprint, forKey: .fingerprint)
@@ -700,6 +811,10 @@ enum RoomMessage: Codable {
             try c.encode(roomID, forKey: .roomID)
             try c.encode(avatarIndex, forKey: .avatarIndex)
             try c.encode(slot, forKey: .slot)
+            try c.encode(password, forKey: .password)
+        case .joinRejected(let reason):
+            var c = payload(.joinRejected)
+            try c.encode(reason, forKey: .reason)
         case .settings(let settings):
             var c = payload(.settings)
             try c.encode(settings, forKey: .unlabeled)
@@ -808,12 +923,88 @@ struct RoomEnvelope: Codable {
     }
 }
 
+// 큰 봉투(긴 게임 스냅샷)는 zlib로 압축해 보낸다. 상한을
+// 넘는 스냅샷이 조용히 버려져 복구가 막히지 않게 하기 위함이다.
+// 작은 메시지는 기존 JSON 그대로라 구버전과 모양이 같다.
+enum RoomTransport {
+    private struct Wrapper: Codable {
+        var compressed: String
+        var originalBytes: Int
+    }
+
+    static func wrap(_ data: Data) -> Data? {
+        guard data.count > 900_000,
+              data.count <= RoomLimits.maxDecodedEnvelopeBytes,
+              let squeezed = compressed(data) else { return nil }
+        let wrapper = Wrapper(
+            compressed: squeezed.base64EncodedString(),
+            originalBytes: data.count)
+        guard let wrapped = try? JSONEncoder().encode(wrapper),
+              wrapped.count < data.count else { return nil }
+        return wrapped
+    }
+
+    // 압축 봉투면 풀어서, 아니면 원본을 그대로 돌려준다.
+    // 풀 수 없으면 nil이다.
+    static func unwrap(_ data: Data) -> Data? {
+        // 압축 봉투가 아니면 전체를 다시 파싱하지 않는다.
+        let head = String(decoding: data.prefix(64), as: UTF8.self)
+        guard head.contains("\"compressed\"") else { return data }
+        guard let wrapper = try? JSONDecoder().decode(
+                Wrapper.self, from: data),
+              !wrapper.compressed.isEmpty else {
+            return nil
+        }
+        guard (1...RoomLimits.maxDecodedEnvelopeBytes)
+                .contains(wrapper.originalBytes),
+              let squeezed = Data(
+                base64Encoded: wrapper.compressed) else { return nil }
+        return decompressed(squeezed,
+                            originalBytes: wrapper.originalBytes)
+    }
+
+    private static func compressed(_ data: Data) -> Data? {
+        var destination = [UInt8](repeating: 0, count: data.count)
+        let source = [UInt8](data)
+        let written = destination.withUnsafeMutableBufferPointer {
+            dest in
+            source.withUnsafeBufferPointer { src in
+                compression_encode_buffer(
+                    dest.baseAddress!, dest.count,
+                    src.baseAddress!, src.count,
+                    nil, COMPRESSION_ZLIB)
+            }
+        }
+        guard written > 0 else { return nil }
+        return Data(destination.prefix(written))
+    }
+
+    private static func decompressed(_ data: Data,
+                                     originalBytes: Int) -> Data? {
+        var destination = [UInt8](repeating: 0, count: originalBytes)
+        let source = [UInt8](data)
+        let written = destination.withUnsafeMutableBufferPointer {
+            dest in
+            source.withUnsafeBufferPointer { src in
+                compression_decode_buffer(
+                    dest.baseAddress!, dest.count,
+                    src.baseAddress!, src.count,
+                    nil, COMPRESSION_ZLIB)
+            }
+        }
+        guard written == originalBytes else { return nil }
+        return Data(destination)
+    }
+}
+
 // 동기화 체크섬 보강. 엔진 syncChecksum은 이름/종류, 체스맨
 // 능력치, 키퍼 이름/방어/OBS, 폭탄 설치자, 이벤트/행동 내용,
 // 그래프/카드풀, 다음 ID 등을 빼고 계산한다. 그래서 엔진 전체
 // Codable 인코딩을 정규화(딕셔너리/집합 순서 정렬)해 해시한
-// 값을 붙인 v2 체크섬을 쓴다. 구버전 체크섬(syncChecksum 단독)도
-// 구조 검증을 통과한 뒤에만 비교해 그대로 받는다.
+// 값을 붙인 v2 체크섬을 쓴다. syncChecksum 단독(구버전)은
+// 누락 필드가 많아 받지 않는다. 행동/이벤트 로그 내용은
+// 체크섬에서 빼서, 큰 스냅샷에서 로그를 줄여 보내도 이후
+// 행동 체크섬이 어긋나지 않게 한다.
 //
 // 주의: syncChecksum은 tileOverrides 키로 graph.node를 바로
 // 인덱싱하므로, 맵 범위 밖 키가 든 스냅샷은 체크섬 계산 자체가
@@ -823,7 +1014,7 @@ enum RoomSyncChecksum {
     static func compute(engine: GameEngine) -> String? {
         guard let root = encodedRoot(engine),
               tileOverridesError(root: root, graph: engine.graph) == nil,
-              let hash = canonicalHash(root: root) else { return nil }
+              let hash = canonicalHash(root: root, graph: engine.graph) else { return nil }
         return "v2:\(engine.syncChecksum):\(hash)"
     }
 
@@ -840,9 +1031,9 @@ enum RoomSyncChecksum {
     static func matches(_ checksum: String, engine: GameEngine,
                         root: [String: Any]) -> Bool {
         // 호출 전에 tileOverrides 범위 검사를 마쳐야 한다.
-        if checksum == engine.syncChecksum { return true }
         guard checksum.hasPrefix("v2:"),
-              let hash = canonicalHash(root: root) else { return false }
+              let hash = canonicalHash(root: root, graph: engine.graph)
+        else { return false }
         return checksum == "v2:\(engine.syncChecksum):\(hash)"
     }
 
@@ -867,6 +1058,7 @@ enum RoomSyncChecksum {
               pairs.count / 2 <= graph.routes.reduce(0, { $0 + $1.count })
         else { return "타일 정보가 깨졌어" }
         var seen: Set<String> = []
+        var seenCells: Set<String> = []
         for index in stride(from: 0, to: pairs.count, by: 2) {
             guard let key = pairs[index] as? [String: Any],
                   let route = (key["route"] as? NSNumber)?.intValue,
@@ -874,12 +1066,21 @@ enum RoomSyncChecksum {
                   graph.contains(NodeRef(route: route, index: node)),
                   seen.insert("\(route)-\(node)").inserted
             else { return "타일 위치가 맵 범위를 벗어났어" }
+            // 같은 좌표의 다른 NodeRef 키가 겹치면 진입 경로별로
+            // 타일이 갈리므로 좌표 중복도 막는다.
+            let cell = graph.node(NodeRef(route: route, index: node))
+            guard seenCells.insert("\(cell.x),\(cell.y)").inserted
+            else { return "같은 칸 타일이 중복돼 있어" }
+            let value = pairs[index + 1] as? String ?? ""
+            guard TileKind(rawValue: value) != nil
+            else { return "타일 종류가 깨졌어" }
         }
         return nil
     }
 
-    private static func canonicalHash(root: [String: Any]) -> String? {
-        let canonical = canonicalizedRoot(root)
+    private static func canonicalHash(root: [String: Any],
+                                      graph: RouteGraph) -> String? {
+        let canonical = canonicalizedRoot(root, graph: graph)
         guard JSONSerialization.isValidJSONObject(canonical),
               let data = try? JSONSerialization.data(
                 withJSONObject: canonical, options: [.sortedKeys])
@@ -895,9 +1096,32 @@ enum RoomSyncChecksum {
     // 순서가 정해지지 않은 컬렉션만 정렬한다. 나머지 배열
     // (행동/이벤트/후속 처리 순서 등)은 의미가 있어 그대로 둔다.
     private static func canonicalizedRoot(
-        _ root: [String: Any]) -> [String: Any] {
+        _ root: [String: Any], graph: RouteGraph) -> [String: Any] {
         var root = root
-        root["tileOverrides"] = sortedPairs(root["tileOverrides"])
+        // 로그 내용은 상태 판정에 쓰이지 않는다. 큰 스냅샷에서
+        // 줄여 보내도 체크섬이 유지되게 해시에서 뺀다.
+        root.removeValue(forKey: "actionLog")
+        root.removeValue(forKey: "events")
+        // 타일 오버라이드는 NodeRef가 아니라 좌표로 정규화한다.
+        // 같은 좌표 66쌍 중 어느 키로 들어왔든 같은 해시가 된다.
+        if let pairs = root["tileOverrides"] as? [Any],
+           pairs.count % 2 == 0 {
+            var cells: [String] = []
+            for index in stride(from: 0, to: pairs.count, by: 2) {
+                if let key = pairs[index] as? [String: Any],
+                   let route = (key["route"] as? NSNumber)?.intValue,
+                   let node = (key["index"] as? NSNumber)?.intValue,
+                   graph.contains(NodeRef(route: route, index: node)) {
+                    let cell = graph.node(
+                        NodeRef(route: route, index: node))
+                    cells.append(
+                        "\(cell.x),\(cell.y)=\(pairs[index + 1])")
+                }
+            }
+            root["tileOverrides"] = cells.sorted()
+        } else {
+            root["tileOverrides"] = sortedPairs(root["tileOverrides"])
+        }
         root["declinedJoins"] = sortedStrings(root["declinedJoins"])
         if (root["armageddonTurnsLeft"] as? NSNumber)?.intValue == 0 {
             root.removeValue(forKey: "armageddonTurnsLeft")
@@ -989,14 +1213,22 @@ enum RoomSyncChecksum {
 // 순서가 중요하다: 체크섬(syncChecksum) 계산 전에 그래프/타일/
 // 위치 범위를 전부 검사한다.
 enum RoomSnapshotValidator {
+    // setup을 넘기면 셋업(맵 파티/예산/팀/이름) 일치까지 본다.
+    // expectedGraph를 넘기면 맵 그래프 자체가 같은지도 본다.
+    // 연동 지점: RoomSession이 들고 있는 setup과, prepare로 받은
+    // 그래프를 넘긴다.
     static func validationError(
         seq: Int, engine: GameEngine, checksum: String,
         expectedPlayerCount: Int?,
         validChessmanIDs: Set<Int>,
         validCardIDs: Set<Int>,
         expectedHumanCount: Int? = nil,
-        chessmenByID: [Int: Chessman] = [:]) -> String? {
-        guard seq >= 0 else { return "순서 번호가 깨졌어" }
+        chessmenByID: [Int: Chessman] = [:],
+        setup: RoomGameSetup? = nil,
+        expectedGraph: RouteGraph? = nil) -> String? {
+        guard (0...RoomLimits.maxSeq).contains(seq) else {
+            return "순서 번호가 깨졌어"
+        }
         let players = engine.players
         guard (2...8).contains(players.count) else {
             return "인원수가 범위를 벗어났어"
@@ -1004,6 +1236,9 @@ enum RoomSnapshotValidator {
         if let expectedPlayerCount, expectedPlayerCount > 0,
            players.count != expectedPlayerCount {
             return "인원수가 방 설정과 달라"
+        }
+        if let setup, players.count != setup.parties.count {
+            return "인원수가 시작 셋업과 달라"
         }
         if let expectedHumanCount,
            !(2...players.count).contains(expectedHumanCount) {
@@ -1015,15 +1250,116 @@ enum RoomSnapshotValidator {
         guard engine.actionLog.count
                 <= GameEngine.maxRetainedActions,
               engine.events.count <= GameEngine.maxRetainedEvents,
-              (0...10_000_000).contains(engine.totalActionCount),
-              (0...10_000_000).contains(engine.nextEventID),
-              engine.events.allSatisfy({ $0.id < engine.nextEventID })
+              (0...RoomLimits.maxSeq).contains(engine.totalActionCount),
+              (0...RoomLimits.maxSeq).contains(engine.nextEventID)
         else { return "스냅샷이 너무 커" }
+        // 이벤트 ID는 음수/중복/역행이 없어야 하고, 연출 필드가
+        // 맵/플레이어 범위를 벗어나면 재생에서 크래시한다.
+        var lastEventID = -1
+        for event in engine.events {
+            guard event.id > lastEventID,
+                  event.id < engine.nextEventID,
+                  event.text.count <= 500 else {
+                return "이벤트 정보가 깨졌어"
+            }
+            lastEventID = event.id
+            if let show = event.presentation {
+                guard players.indices.contains(show.player),
+                      show.rolls.count <= 24,
+                      show.secondaryRolls.count <= 24,
+                      show.rolls.allSatisfy({ (1...6).contains($0) }),
+                      show.secondaryRolls.allSatisfy({
+                          (1...6).contains($0)
+                      }),
+                      show.sides == 4 || show.sides == 6,
+                      (show.label?.count ?? 0) <= 100,
+                      (show.primaryTotal.map {
+                          (-50...200).contains($0)
+                      } ?? true),
+                      (show.secondaryTotal.map {
+                          (-50...200).contains($0)
+                      } ?? true),
+                      (show.battleDefenderPlayer.map {
+                          players.indices.contains($0)
+                      } ?? true),
+                      (show.battleKeeperDefenseDice.map {
+                          (0...12).contains($0)
+                      } ?? true)
+                else { return "이벤트 연출 정보가 깨졌어" }
+            }
+        }
+        for action in engine.actionLog {
+            switch action {
+            case .roll(let unit):
+                guard (0...7).contains(unit) else {
+                    return "행동 기록이 깨졌어"
+                }
+            case .chooseBranch(let index):
+                guard (0...7).contains(index) else {
+                    return "행동 기록이 깨졌어"
+                }
+            case .chooseJoin:
+                break
+            case .useCard(let cardID, let unit, let parameter):
+                guard cardID > 0, cardID <= 1000,
+                      (0...7).contains(unit),
+                      (-12...12).contains(parameter) else {
+                    return "행동 기록이 깨졌어"
+                }
+            case .useAbility(let memberID, let unit, let parameter):
+                guard memberID > 0, memberID <= 1000,
+                      (0...7).contains(unit),
+                      (-12...12).contains(parameter) else {
+                    return "행동 기록이 깨졌어"
+                }
+            case .battleCard(let cardID):
+                guard cardID > 0, cardID <= 1000 else {
+                    return "행동 기록이 깨졌어"
+                }
+            case .passBattle:
+                break
+            }
+        }
         let graph = engine.graph
         let nodeCount = graph.routes.reduce(0) { $0 + $1.count }
-        guard !graph.routes.isEmpty, nodeCount <= 100_000,
-              graph.routes.allSatisfy({ !$0.isEmpty }) else {
-            return "맵 정보가 깨졌어"
+        // 원본 맵 25개는 노드 합계 2,945개다. 맵당 상한을 넉넉히
+        // 잡아도 거대 그래프는 여기서 막힌다.
+        guard !graph.routes.isEmpty, graph.routes.count <= 64,
+              nodeCount <= 2_000,
+              graph.routes.allSatisfy({ !$0.isEmpty && $0.count <= 500 })
+        else { return "맵 정보가 깨졌어" }
+        if let expectedGraph, graph != expectedGraph {
+            return "맵 정보가 방 설정과 달라"
+        }
+        for route in graph.routes {
+            for node in route {
+                guard (-10_000...10_000).contains(node.x),
+                      (-10_000...10_000).contains(node.y),
+                      (-1...100).contains(node.linkType),
+                      (-1...1_000).contains(node.linkRoute),
+                      (-1...1_000).contains(node.linkNode) else {
+                    return "맵 노드 정보가 깨졌어"
+                }
+            }
+        }
+        // 카드풀: 비어 있거나 가중치가 크면 뽑기에서 크래시한다.
+        guard !engine.cardPool.isEmpty,
+              engine.cardPool.count <= 64 else {
+            return "카드 정보가 깨졌어"
+        }
+        var seenPoolIDs: Set<Int> = []
+        for card in engine.cardPool {
+            guard card.id > 0, card.id <= 1000,
+                  card.name.count <= 64,
+                  seenPoolIDs.insert(card.id).inserted,
+                  (card.weight.map { (0...16).contains($0) } ?? true),
+                  (card.category.map { (0...32).contains($0) } ?? true),
+                  (card.effectID.map { (0...64).contains($0) } ?? true)
+            else { return "카드 정보가 깨졌어" }
+            if !validCardIDs.isEmpty,
+               !validCardIDs.contains(card.id) {
+                return "지금 dice.pak에 없는 카드가 들어 있어"
+            }
         }
         // 체크섬 계산 전에 private 필드(tileOverrides 등)를
         // 인코딩으로 읽어 범위부터 검사한다.
@@ -1038,8 +1374,30 @@ enum RoomSnapshotValidator {
             root: root, playerCount: players.count, engine: engine) {
             return error
         }
+        // 팀 필드: 전원 없음(노멀)이거나 전원 팀 번호여야 한다.
+        let teams = players.map { $0.team }
+        if teams.contains(where: { $0 != nil }) {
+            guard teams.allSatisfy({
+                $0.map { (0..<RoomLimits.maxTeams).contains($0) }
+                    ?? false
+            }), Set(teams.compactMap { $0 }).count >= 2 else {
+                return "팀 정보가 깨졌어"
+            }
+        }
+        if let setup {
+            let setupTeams = setup.teamAssignments
+            if setup.style == .team {
+                guard setupTeams.count == players.count,
+                      teams.map({ $0 ?? -1 }) == setupTeams else {
+                    return "팀 정보가 시작 셋업과 달라"
+                }
+            } else {
+                guard teams.allSatisfy({ $0 == nil }) else {
+                    return "팀 정보가 시작 셋업과 달라"
+                }
+            }
+        }
         var seenChessmen: Set<Int> = []
-        var seenUnitIDs: Set<Int> = []
         for (index, player) in players.enumerated() {
             guard player.id == index else {
                 return "플레이어 순서가 깨졌어"
@@ -1055,39 +1413,81 @@ enum RoomSnapshotValidator {
                   player.units.count <= PartyRules.maxRoster,
                   player.units.indices.contains(player.activeUnitIndex)
             else { return "말 정보가 깨졌어" }
+            // 손패 상한은 엔진 maxCards와 같아야 한다. 넘으면
+            // 축복/상자 뽑기에서 음수 범위가 된다.
             guard player.roster.count <= PartyRules.maxRoster,
-                  player.cards.count <= 20 else {
+                  player.cards.count <= GameEngine.maxCards else {
                 return "파티 인원이 범위를 벗어났어"
             }
             guard player.displayName.count
-                    <= RoomLimits.playerName + 8 else {
+                    <= RoomLimits.playerName + 8,
+                  player.displayName == RoomLimits.cleaned(
+                    player.displayName,
+                    maxLength: RoomLimits.playerName + 8) else {
                 return "이름이 너무 길어"
             }
+            if let setup, setup.names.indices.contains(index) {
+                let expected = setup.names[index]
+                guard player.displayName == expected
+                        || player.displayName
+                            == "\(expected) (\(index + 1)P)"
+                else { return "이름이 시작 셋업과 달라" }
+            }
             let rosterIDs = Set(player.roster.map(\.id))
+            if let setup, setup.parties.indices.contains(index) {
+                guard rosterIDs == Set(setup.parties[index]) else {
+                    return "파티가 시작 셋업과 달라"
+                }
+                if !chessmenByID.isEmpty {
+                    let total = player.roster.reduce(0) {
+                        $0 + $1.summonPoint
+                    }
+                    guard total <= setup.budget else {
+                        return "파티가 소환수치 제한을 넘었어"
+                    }
+                }
+            }
             for (memberID, gauge) in player.memberGauges ?? [:] {
+                // 게이지 상한은 어빌리티별 cap(30~74)이다.
+                let cap = player.roster.first {
+                    $0.id == memberID
+                }?.ability?.gaugeCap ?? 74
                 guard rosterIDs.contains(memberID),
-                      (0...500).contains(gauge) else {
+                      (0...max(cap, 74)).contains(gauge) else {
                     return "게이지 정보가 깨졌어"
                 }
             }
+            var seenUnitIDs: Set<Int> = []
             for unit in player.units {
                 guard (1...PartyRules.maxPartySize)
                         .contains(unit.members.count) else {
                     return "합류 상태가 깨졌어"
                 }
-                guard seenUnitIDs.insert(
-                        index * 1000 + unit.id).inserted else {
+                // 말 번호는 플레이어 안에서만 유일하면 된다.
+                guard (0...1000).contains(unit.id),
+                      seenUnitIDs.insert(unit.id).inserted else {
                     return "말 번호가 중복돼 있어"
                 }
                 guard graph.contains(unit.position),
+                      !unit.history.isEmpty,
                       unit.history.count <= 10_000,
                       unit.history.allSatisfy({ graph.contains($0) }),
-                      (-100...100).contains(unit.jailedTurns),
-                      (-10...10).contains(unit.nextRollBias)
+                      unit.history.first.map {
+                          graph.sameCell($0, graph.start)
+                      } ?? false,
+                      unit.history.last.map {
+                          graph.sameCell($0, unit.position)
+                      } ?? false,
+                      (0...10).contains(unit.jailedTurns),
+                      (-1...1).contains(unit.nextRollBias)
                 else { return "말 위치가 맵 범위를 벗어났어" }
+                guard unit.effects.count <= 256 else {
+                    return "지속 효과 정보가 깨졌어"
+                }
                 for effect in unit.effects {
-                    guard (-100...1000).contains(effect.remainingTurns),
-                          (-1000...1000).contains(effect.magnitude),
+                    guard (-10...999).contains(effect.remainingTurns),
+                          (0...4).contains(effect.magnitude),
+                          rosterIDs.contains(effect.sourceMemberID),
                           (effect.position.map { graph.contains($0) }
                               ?? true)
                     else { return "지속 효과 정보가 깨졌어" }
@@ -1095,16 +1495,21 @@ enum RoomSnapshotValidator {
                 for (memberID, penalty)
                     in unit.permanentDicePenalty {
                     guard rosterIDs.contains(memberID),
-                          (0...12).contains(penalty) else {
+                          (0...10).contains(penalty) else {
                         return "주사위 감소 정보가 깨졌어"
                     }
                 }
                 for member in unit.members {
-                    guard member.id > 0, member.name.count <= 64,
+                    guard member.id > 0, member.id <= 1000,
+                          member.name.count <= 64,
+                          member.obsID.count <= 64,
                           (0...12).contains(member.attackDice),
                           (0...12).contains(member.defenseDice),
-                          (0...12).contains(member.moveDice),
-                          (-10...30).contains(member.intellect)
+                          (0...4).contains(member.moveDice),
+                          (-10...30).contains(member.intellect),
+                          (0...1000).contains(member.summonPoint),
+                          (0...1000).contains(member.abilityID),
+                          (0...10).contains(member.category)
                     else { return "체스맨 정보가 깨졌어" }
                     if !validChessmanIDs.isEmpty,
                        !validChessmanIDs.contains(member.id) {
@@ -1121,26 +1526,56 @@ enum RoomSnapshotValidator {
                     }
                 }
             }
-            for card in player.cards where !validCardIDs.isEmpty {
-                guard validCardIDs.contains(card.id) else {
-                    return "지금 dice.pak에 없는 카드가 들어 있어"
+            for card in player.cards {
+                guard seenPoolIDs.contains(card.id) else {
+                    return "카드풀에 없는 카드를 들고 있어"
+                }
+                if !validCardIDs.isEmpty {
+                    guard validCardIDs.contains(card.id) else {
+                        return "지금 dice.pak에 없는 카드가 들어 있어"
+                    }
                 }
             }
         }
+        // 연출 이벤트의 말/칸 참조도 범위 안이어야 한다.
+        for event in engine.events {
+            guard let show = event.presentation else { continue }
+            if let unitID = show.unitID {
+                // 합류로 사라진 말의 옛 이벤트도 있을 수 있어
+                // 존재가 아니라 범위만 본다.
+                guard (0...1000).contains(unitID) else {
+                    return "이벤트 연출 정보가 깨졌어"
+                }
+            }
+            if let from = show.from, !graph.contains(from) {
+                return "이벤트 연출 정보가 깨졌어"
+            }
+            if let to = show.to, !graph.contains(to) {
+                return "이벤트 연출 정보가 깨졌어"
+            }
+        }
+        guard engine.keepers.count <= 700,
+              engine.bombs.count <= 128 else {
+            return "키퍼 정보가 깨졌어"
+        }
         var keeperIDs: Set<Int> = []
         for keeper in engine.keepers {
-            guard keeper.owner == -1
+            guard keeper.id >= 0, keeper.id <= 1_000_000,
+                  keeper.owner == -1
                     || players.indices.contains(keeper.owner),
                   graph.contains(keeper.position),
                   keeperIDs.insert(keeper.id).inserted,
                   (0...12).contains(keeper.defenseDice),
-                  keeper.name.count <= 64 else {
+                  keeper.name.count <= 64,
+                  (keeper.objectID.map { (0...10000).contains($0) }
+                      ?? true) else {
                 return "키퍼 정보가 깨졌어"
             }
         }
         var bombIDs: Set<Int> = []
         for bomb in engine.bombs {
-            guard players.indices.contains(bomb.owner),
+            guard bomb.id >= 0, bomb.id <= 1_000_000,
+                  players.indices.contains(bomb.owner),
                   graph.contains(bomb.position),
                   bombIDs.insert(bomb.id).inserted,
                   (bomb.justInstalledBy.map {
@@ -1158,64 +1593,135 @@ enum RoomSnapshotValidator {
                              let remaining):
             guard players.indices.contains(player),
                   players[player].units.indices.contains(unit),
-                  !options.isEmpty, options.count <= 8,
-                  options.allSatisfy({ graph.contains($0) }),
-                  (-1000...10_000).contains(remaining) else {
+                  unit == players[player].activeUnitIndex,
+                  options.count == 2,
+                  Set(options) == Set(graph.successors(
+                    of: players[player].units[unit].position)),
+                  (1...100).contains(remaining) else {
                 return "분기 정보가 깨졌어"
             }
         case .awaitingJoin(let player, let prompt):
             guard players.indices.contains(player),
-                  players.indices.contains(prompt.player),
-                  players[prompt.player].units.contains(
-                      where: { $0.id == prompt.activeUnitID }),
-                  players[prompt.player].units.contains(
-                      where: { $0.id == prompt.candidateUnitID }),
-                  prompt.activeNames.count <= PartyRules.maxPartySize,
-                  prompt.candidateNames.count
-                      <= PartyRules.maxPartySize else {
+                  prompt.player == player,
+                  prompt.activeUnitID != prompt.candidateUnitID,
+                  let active = players[player].units.first(
+                    where: { $0.id == prompt.activeUnitID }),
+                  let candidate = players[player].units.first(
+                    where: { $0.id == prompt.candidateUnitID }),
+                  active.id == players[player].activeUnit.id,
+                  graph.sameCell(active.position, candidate.position),
+                  active.members.count + candidate.members.count
+                      <= PartyRules.maxPartySize,
+                  prompt.activeNames == active.members.map(\.name),
+                  prompt.candidateNames
+                      == candidate.members.map(\.name),
+                  (prompt.resultingNames.map {
+                      Set($0) == Set(prompt.activeNames
+                                     + prompt.candidateNames)
+                          && $0.count == prompt.activeNames.count
+                              + prompt.candidateNames.count
+                  } ?? true) else {
                 return "합류 정보가 깨졌어"
             }
         case .awaitingBattle(let player, let context):
+            var sides: Set<Int> = [context.attacker]
+            if let defender = context.defenderPlayer {
+                sides.insert(defender)
+            }
             guard players.indices.contains(player),
                   players.indices.contains(context.attacker),
-                  players.indices.contains(context.decisionPlayer),
-                  context.attackRolls.count <= 24,
-                  context.defenseRolls.count <= 24,
+                  player == context.decisionPlayer,
+                  sides.contains(context.decisionPlayer),
+                  context.attacker != context.defenderPlayer,
+                  context.attackRolls.count <= 12,
+                  context.defenseRolls.count <= 12,
                   context.attackRolls.allSatisfy({ (1...6).contains($0) }),
                   context.defenseRolls.allSatisfy({ (1...6).contains($0) }),
-                  (-100...1000).contains(context.attackTotal),
-                  (-100...1000).contains(context.defenseTotal),
-                  (0...12).contains(context.keeperDefenseDice)
+                  (-50...200).contains(context.attackTotal),
+                  (-50...200).contains(context.defenseTotal),
+                  (0...12).contains(context.keeperDefenseDice),
+                  (context.effectiveKeeperDefenseDice.map {
+                      (0...12).contains($0)
+                  } ?? true),
+                  (context.attackerFixedDiceCount.map {
+                      (0...12).contains($0)
+                  } ?? true),
+                  (context.defenderFixedDiceCount.map {
+                      (0...12).contains($0)
+                  } ?? true)
             else { return "전투 정보가 깨졌어" }
+            // 방어 측이 플레이어면 키퍼 필드가 비어야 하고,
+            // 키퍼전이면 실제 키퍼와 일치해야 한다.
             if let defender = context.defenderPlayer {
-                guard players.indices.contains(defender) else {
-                    return "전투 정보가 깨졌어"
-                }
+                guard players.indices.contains(defender),
+                      context.keeperID == nil,
+                      let defenderUnitID = context.defenderUnitID,
+                      let defenderUnit = players[defender].units
+                        .first(where: { $0.id == defenderUnitID })
+                else { return "전투 정보가 깨졌어" }
+                let attackerUnit = players[context.attacker].units
+                    .first(where: { $0.id == context.attackerUnitID })
+                guard let attackerUnit,
+                      graph.sameCell(attackerUnit.position,
+                                     defenderUnit.position)
+                else { return "전투 말 정보가 깨졌어" }
+            } else {
+                guard context.defenderUnitID == nil,
+                      let keeperID = context.keeperID,
+                      let keeper = engine.keepers.first(
+                        where: { $0.id == keeperID }),
+                      keeper.defenseDice == context.keeperDefenseDice,
+                      keeper.name == context.keeperName,
+                      (context.keeperOwner.map {
+                          $0 == keeper.owner
+                      } ?? true)
+                else { return "전투 키퍼 정보가 깨졌어" }
             }
             let attackerUnits = players[context.attacker].units
             guard attackerUnits.contains(
-                    where: { $0.id == context.attackerUnitID })
+                    where: { $0.id == context.attackerUnitID }),
+                  context.attackerUnitID
+                      == players[context.attacker].activeUnit.id
             else { return "전투 말 정보가 깨졌어" }
-            if let defender = context.defenderPlayer,
-               let defenderUnitID = context.defenderUnitID {
-                guard players[defender].units.contains(
-                        where: { $0.id == defenderUnitID }) else {
-                    return "전투 말 정보가 깨졌어"
-                }
-            }
-            guard context.usedCardPlayers.allSatisfy({
-                      players.indices.contains($0)
-                  }) else { return "전투 카드 정보가 깨졌어" }
-            if let submitted = context.submittedEffects {
-                guard submitted.keys.allSatisfy({
-                          players.indices.contains($0)
-                      }) else { return "전투 제출 카드 정보가 깨졌어" }
-            }
-            if let submittedIDs = context.submittedCardIDs {
-                guard submittedIDs.keys.allSatisfy({
-                          players.indices.contains($0)
-                      }) else { return "전투 제출 카드 정보가 깨졌어" }
-            }
+            guard context.usedCardPlayers.isSubset(of: sides),
+                  (context.submittedEffects?.keys.allSatisfy {
+                      sides.contains($0)
+                  } ?? true),
+                  (context.submittedEffects?.values.allSatisfy {
+                      $0.count <= 32
+                  } ?? true),
+                  (context.submittedCardIDs?.keys.allSatisfy {
+                      sides.contains($0)
+                  } ?? true),
+                  (context.submittedCardIDs?.values.allSatisfy {
+                      seenPoolIDs.contains($0)
+                  } ?? true),
+                  (context.appliedBattleCardIDs?.keys.allSatisfy {
+                      sides.contains($0)
+                  } ?? true),
+                  (context.appliedBattleCardIDs?.values.allSatisfy {
+                      seenPoolIDs.contains($0)
+                  } ?? true),
+                  (context.pendingGaugeCharges?.keys.allSatisfy {
+                      sides.contains($0)
+                  } ?? true),
+                  (context.pendingGaugeCharges?.values.allSatisfy {
+                      (0...500).contains($0)
+                  } ?? true),
+                  (context.selfDestructBy.map {
+                      $0 == -2 || sides.contains($0)
+                  } ?? true),
+                  context.triggeredEffects.count <= 64,
+                  context.triggeredEffects.allSatisfy({ marker in
+                      // "kind-player" 형식이고 플레이어가 양쪽 중 하나다.
+                      guard let dash = marker.lastIndex(of: "-"),
+                            let owner = Int(
+                                marker[marker.index(after: dash)...])
+                      else { return false }
+                      return sides.contains(owner)
+                          && marker.count <= 48
+                  })
+            else { return "전투 카드 정보가 깨졌어" }
         case .finished(let winner):
             guard players.indices.contains(winner) else {
                 return "승자 정보가 깨졌어"
@@ -1249,32 +1755,113 @@ enum RoomSnapshotValidator {
             else { return "왕폭탄 번호가 깨졌어" }
         }
         if let resume = intValue("battleResumeMovement") {
-            guard (-1000...10_000).contains(resume) else {
+            guard (-100...100).contains(resume) else {
                 return "전투 재개 정보가 깨졌어"
             }
         }
+        if let warp = intValue("consecutiveWarpCount") {
+            guard (0...16).contains(warp) else {
+                return "워프 정보가 깨졌어"
+            }
+        }
+        if let turns = intValue("armageddonTurnsLeft") {
+            guard (0...3).contains(turns) else {
+                return "아마게돈 정보가 깨졌어"
+            }
+            if turns > 0 {
+                guard let user = intValue("armageddonUser"),
+                      (0..<playerCount).contains(user) else {
+                    return "아마게돈 정보가 깨졌어"
+                }
+            }
+        }
+        if let skips = root["skipEncounterKeys"] as? [Any] {
+            guard skips.count <= 64 else {
+                return "조우 정보가 깨졌어"
+            }
+            for item in skips {
+                guard let skip = item as? String else {
+                    return "조우 정보가 깨졌어"
+                }
+                let parts = skip.split(separator: ":").map(String.init)
+                let valid: Bool
+                if parts.count == 3, parts[0] == "keeper",
+                   let id = Int(parts[1]),
+                   let attacker = Int(parts[2]),
+                   engine.players.indices.contains(attacker) {
+                    valid = engine.keepers.contains { $0.id == id }
+                } else if parts.count == 4, parts[0] == "unit",
+                          let player = Int(parts[1]),
+                          let unitID = Int(parts[2]),
+                          let attacker = Int(parts[3]),
+                          engine.players.indices.contains(player),
+                          engine.players.indices.contains(attacker) {
+                    valid = engine.players[player].units.contains {
+                        $0.id == unitID
+                    }
+                } else {
+                    valid = false
+                }
+                guard valid else { return "조우 정보가 깨졌어" }
+            }
+        }
+        if let skip = root["skipEncounterKey"] as? String {
+            let parts = skip.split(separator: ":").map(String.init)
+            let valid: Bool
+            if parts.count == 2, parts[0] == "keeper",
+               let id = Int(parts[1]) {
+                valid = engine.keepers.contains { $0.id == id }
+            } else if parts.count == 3, parts[0] == "unit",
+                      let player = Int(parts[1]),
+                      let unitID = Int(parts[2]),
+                      engine.players.indices.contains(player) {
+                valid = engine.players[player].units.contains {
+                    $0.id == unitID
+                }
+            } else {
+                valid = false
+            }
+            guard valid else { return "조우 정보가 깨졌어" }
+        }
         if let declined = root["declinedJoins"] as? [Any] {
-            guard declined.count <= 10_000,
-                  declined.allSatisfy({
-                      ($0 as? String).map { $0.count <= 128 } ?? false
-                  }) else { return "합류 거절 정보가 깨졌어" }
+            guard declined.count <= 10_000 else {
+                return "합류 거절 정보가 깨졌어"
+            }
+            for item in declined {
+                guard let text = item as? String, text.count <= 32
+                else { return "합류 거절 정보가 깨졌어" }
+                let parts = text.split(separator: ":")
+                    .compactMap { Int($0) }
+                guard parts.count == 3,
+                      (0..<playerCount).contains(parts[0]),
+                      (0...1000).contains(parts[1]),
+                      (0...1000).contains(parts[2]),
+                      parts[1] != parts[2] else {
+                    return "합류 거절 정보가 깨졌어"
+                }
+            }
         }
         var budget = 10_000
         func checkContinuations(_ value: Any?, depth: Int) -> Bool {
-            guard depth <= 100 else { return false }
+            guard depth <= 64 else { return false }
             guard let items = value as? [[String: Any]] else {
                 return value == nil
             }
+            guard items.count <= 1000 else { return false }
             for item in items {
                 budget -= 1
                 guard budget >= 0,
+                      let kind = item["kind"] as? String,
+                      ["movement", "teleportMovement", "encounter",
+                       "afterWarp", "afterLandMerge", "battleAndEnd",
+                       "retreat", "endTurn"].contains(kind),
                       let player = (item["player"] as? NSNumber)?
                         .intValue,
                       (0..<playerCount).contains(player)
                 else { return false }
                 if let steps = (item["remainingSteps"] as? NSNumber)?
                     .intValue,
-                   !(-1000...10_000).contains(steps) {
+                   !(-100...100).contains(steps) {
                     return false
                 }
                 if let rest = item["rest"],
@@ -1285,7 +1872,9 @@ enum RoomSnapshotValidator {
             return true
         }
         guard checkContinuations(root["pendingContinuation"], depth: 0),
-              checkContinuations(root["battleContinuation"], depth: 0)
+              checkContinuations(root["battleContinuation"], depth: 0),
+              checkContinuations(
+                root["battleLoserContinuation"], depth: 0)
         else { return "후속 처리 정보가 깨졌어" }
         return nil
     }
@@ -1328,12 +1917,14 @@ final class RoomSession: NSObject, ObservableObject {
         var humanCount: Int = 2
         var joinedHumanCount: Int = 1
         var inGame: Bool = false
+        var protocolVersion: Int = 1
         var name: String { peer.displayName }
         var displayTitle: String {
             title.isEmpty ? "\(name)의 방" : title
         }
         var isJoinable: Bool {
-            !inGame && joinedHumanCount < humanCount
+            protocolVersion == RoomEnvelope.currentVersion
+                && !inGame && joinedHumanCount < humanCount
         }
         // 방제/방장 이름/방번호로 찾는다. 방번호는 대소문자와
         // 하이픈/공백을 무시하고 부분 일치도 받는다.
@@ -1436,6 +2027,17 @@ final class RoomSession: NSObject, ObservableObject {
     // 슬롯마다 하나씩 보내게 한다.
     private var pendingSnapshotSlots: [Int] = []
     private var validMapIDs: Set<Int> = []
+    private var mapCategories: [Int: Int] = [:]
+    private var expectedGraph: RouteGraph?
+    // 초대 때 예약한 토큰 해시(슬롯별). hello 토큰과 대조한다.
+    private var reservedTokenHashes: [Int: String] = [:]
+    // 패스워드를 hello로 확인해야 하는 슬롯(신버전 초대).
+    private var unverifiedSlots: Set<Int> = []
+    private var lastSenderSeqBySlot: [Int: Int] = [:]
+    private var lastHeardBySlot: [Int: Date] = [:]
+    private var inboundWindow: [MCPeerID: (start: Date, count: Int)] = [:]
+    private var lastSnapshotRequestAt: Date?
+    private var sceneActive = true
     private var validChessmanIDs: Set<Int> = []
     private var chessmenByID: [Int: Chessman] = [:]
     private var validCardIDs: Set<Int> = []
@@ -1508,17 +2110,30 @@ final class RoomSession: NSObject, ObservableObject {
     // valid* 집합을 넘기면 맵/체스맨/카드 존재 검사까지 한다.
     // 연동 지점: 로비 prepare에서 store.maps/chessmen/cardPool
     // ID를 넘겨주면 된다. 안 넘기면 구조 검사만 한다.
+    // mapCategories/expectedGraph를 넘기면 설정 맵 분류와
+    // 스냅샷 맵 그래프 일치까지 검사한다(연동 지점).
     func prepare(deviceName: String, fingerprint: String,
                  validMapIDs: Set<Int> = [],
                  validChessmanIDs: Set<Int> = [],
                  chessmenByID: [Int: Chessman] = [:],
                  validCardIDs: Set<Int> = [],
-                 avatarIndex: Int? = nil) {
+                 avatarIndex: Int? = nil,
+                 mapCategories: [Int: Int] = [:],
+                 expectedGraph: RouteGraph? = nil) {
         let name = RoomLimits.cleanedName(deviceName)
+        // 기기 모델명(iPhone/iPad)은 양쪽이 겹치므로, 이름을
+        // 안 정했으면 토큰 앞자리로 구분되는 기본 이름을 쓴다.
         self.deviceName = name.isEmpty
-            ? RoomLimits.cleanedName(UIDevice.current.name) : name
-        localFingerprint = fingerprint
+            ? "플레이어 \(playerToken.prefix(4))" : name
+        if !self.deviceName.isEmpty {
+            UserDefaults.standard.set(
+                self.deviceName, forKey: "4leaf.room.deviceName")
+        }
+        localFingerprint = RoomLimits.cleaned(
+            fingerprint, maxLength: 128)
         self.validMapIDs = validMapIDs
+        self.mapCategories = mapCategories
+        if let expectedGraph { self.expectedGraph = expectedGraph }
         self.validChessmanIDs = validChessmanIDs
         self.chessmenByID = chessmenByID
         self.validCardIDs = validCardIDs
@@ -1558,7 +2173,8 @@ final class RoomSession: NSObject, ObservableObject {
         // discoveryInfo는 짧은 문자열만 실어 보낸다. 방제만
         // 잘라 넣고 패스워드는 절대 넣지 않는다.
         [
-            "app": "4LEAF", "ver": "1",
+            "app": "4LEAF",
+            "ver": String(RoomEnvelope.currentVersion),
             "room": roomID,
             "title": RoomLimits.cleaned(
                 settings.title, maxLength: RoomLimits.roomTitle),
@@ -1587,7 +2203,12 @@ final class RoomSession: NSObject, ObservableObject {
     }
 
     func startHosting() {
+        if settings.visibility == .private, hostPassword.isEmpty {
+            statusMessage = "비공개 방은 패스워드를 입력해줘."
+            return
+        }
         stopAll()
+        clearPersistedRejoin()
         role = .host
         assignedSlot = 0
         roomID = UUID().uuidString
@@ -1599,8 +2220,6 @@ final class RoomSession: NSObject, ObservableObject {
         settings.roomID = roomID
         settings.roomNumber = roomNumber
         settings.hasPassword = !hostPassword.isEmpty
-            || settings.visibility == .private
-                && settings.hasPassword
         _ = makeSession()
         startAdvertiser()
         connection = .waiting
@@ -1609,10 +2228,13 @@ final class RoomSession: NSObject, ObservableObject {
     }
 
     func startBrowsing() {
+        let rejoining = inGame && setup != nil
         stopAll()
         role = .guest
-        assignedSlot = 1
-        guestStates = [:]
+        if !rejoining {
+            assignedSlot = 1
+            guestStates = [:]
+        }
         _ = makeSession()
         guard let peerID else { return }
         let browser = MCNearbyServiceBrowser(
@@ -1628,6 +2250,10 @@ final class RoomSession: NSObject, ObservableObject {
         guard let session, let browser else { return }
         guard !isConnected, connection != .connecting else {
             statusMessage = "이미 방에 연결 중이야."
+            return
+        }
+        if host.protocolVersion != RoomEnvelope.currentVersion {
+            statusMessage = "상대 앱 버전이 달라. 같은 빌드로 맞춰줘."
             return
         }
         if host.hasPassword, password.isEmpty {
@@ -1653,10 +2279,10 @@ final class RoomSession: NSObject, ObservableObject {
         roomNumber = host.roomNumber
         refreshAvatarFromDefaults()
         statusMessage = "\(host.displayTitle) 방에 들어가는 중이야."
+        // 초대 컨텍스트는 암호화 세션 전이라 토큰 원문과
+        // 패스워드를 싣지 않는다. 해시로 예약하고 hello로 확인한다.
         let context = RoomJoinContext(
-            playerToken: playerToken,
-            password: RoomLimits.cleaned(
-                password, maxLength: RoomLimits.password),
+            tokenHash: RoomLimits.tokenHash(playerToken),
             roomID: host.roomID,
             roomNumber: host.roomNumber,
             avatarIndex: myAvatarIndex,
@@ -1726,7 +2352,15 @@ final class RoomSession: NSObject, ObservableObject {
         disconnectedSlots = []
         disconnectedHumanSlots = []
         guestPassword = ""
+        hostPassword = ""
+        clearPersistedRejoin()
         pendingSnapshotSlots = []
+        reservedTokenHashes = [:]
+        unverifiedSlots = []
+        lastSenderSeqBySlot = [:]
+        lastHeardBySlot = [:]
+        inboundWindow = [:]
+        lastSnapshotRequestAt = nil
         roomID = ""
         roomNumber = ""
         assignedSlot = 1
@@ -1767,6 +2401,101 @@ final class RoomSession: NSObject, ObservableObject {
         seenMessageIDs = []
         seenMessageIDSet = []
         lastHeardAt = nil
+        lastHeardBySlot = [:]
+        inboundWindow = [:]
+    }
+
+    // MARK: 재입장 복원 / 장면 상태
+
+    // 게스트가 앱 재시작 뒤에도 시작된 방에 다시 들어갈 수 있게
+    // 셋업/방 ID/슬롯만 기기에 남긴다. 방을 떠나면 지운다.
+    private func persistRejoin() {
+        guard !isHost, let setup, !roomID.isEmpty else { return }
+        let defaults = UserDefaults.standard
+        if let data = try? JSONEncoder().encode(setup) {
+            defaults.set(data, forKey: "4leaf.room.rejoinSetup")
+        }
+        defaults.set(roomID, forKey: "4leaf.room.rejoinRoomID")
+        defaults.set(assignedSlot, forKey: "4leaf.room.rejoinSlot")
+        defaults.set(guestPassword,
+                     forKey: "4leaf.room.rejoinPassword")
+    }
+
+    private func clearPersistedRejoin() {
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: "4leaf.room.rejoinSetup")
+        defaults.removeObject(forKey: "4leaf.room.rejoinRoomID")
+        defaults.removeObject(forKey: "4leaf.room.rejoinSlot")
+        defaults.removeObject(forKey: "4leaf.room.rejoinPassword")
+    }
+
+    // 로비 진입 때 호출한다. 복원되면 true를 돌려 화면이 보드로
+    // 이동하고 탐색을 재개하게 한다.
+    @discardableResult
+    func restoreRejoinIfNeeded() -> Bool {
+        guard role == .none, !inGame else { return false }
+        let defaults = UserDefaults.standard
+        guard let data = defaults.data(
+                forKey: "4leaf.room.rejoinSetup"),
+              let saved = try? JSONDecoder().decode(
+                RoomGameSetup.self, from: data),
+              saved.validationError(
+                validMapIDs: validMapIDs,
+                chessmenByID: chessmenByID) == nil,
+              let savedRoomID = defaults.string(
+                forKey: "4leaf.room.rejoinRoomID"),
+              !savedRoomID.isEmpty else { return false }
+        let slot = defaults.integer(forKey: "4leaf.room.rejoinSlot")
+        guard (1..<saved.humanCount).contains(slot) else {
+            clearPersistedRejoin()
+            return false
+        }
+        setup = saved
+        roomID = savedRoomID
+        roomNumber = saved.roomNumber
+        assignedSlot = slot
+        guestPassword = defaults.string(
+            forKey: "4leaf.room.rejoinPassword") ?? ""
+        settings.humanCount = saved.humanCount
+        settings.playerCount = saved.parties.count
+        settings.mapID = saved.mapID
+        settings.budget = saved.budget
+        settings.style = saved.style
+        settings.teamAssignments = saved.teamAssignments
+        settings.title = saved.title
+        inGame = true
+        wasDisconnectedInGame = true
+        statusMessage = "이전 방 대전으로 돌아가는 중이야."
+        rebuildParticipants()
+        return true
+    }
+
+    func resumeRejoinBrowsing() {
+        guard inGame, setup != nil, !isConnected else { return }
+        role = .guest
+        wasDisconnectedInGame = true
+        if session == nil { _ = makeSession() }
+        if browser == nil, let peerID {
+            let browser = MCNearbyServiceBrowser(
+                peer: peerID, serviceType: Self.serviceType)
+            browser.delegate = self
+            self.browser = browser
+            browser.startBrowsingForPeers()
+        }
+        connection = .disconnected
+    }
+
+    // 백그라운드 복귀 때 하트비트 stale 오탐을 막는다.
+    // 보드 화면도 scenePhase에서 이걸 호출하면 된다(연동 지점).
+    func handleScenePhase(active: Bool) {
+        sceneActive = active
+        if active {
+            lastHeardAt = Date()
+            for slot in lastHeardBySlot.keys {
+                lastHeardBySlot[slot] = Date()
+            }
+            heartbeatStale = false
+        }
     }
 
     // MARK: 로비 상태 전파
@@ -1778,13 +2507,24 @@ final class RoomSession: NSObject, ObservableObject {
         clean.roomNumber = roomNumber
         clean.hasPassword = !hostPassword.isEmpty
         // 이미 들어온 사람을 설정 변경으로 내쫓지 않는다.
+        // 연결된 가장 큰 슬롯보다 인원을 줄일 수도 없다.
+        let maxConnectedSlot = peersBySlot.keys.max() ?? 0
+        let maxKnownSlot = knownGuestSlots.values.max() ?? 0
         if clean.humanCount < connectedHumanCount
-            || clean.playerCount < connectedHumanCount {
+            || clean.playerCount < connectedHumanCount
+            || clean.humanCount <= maxConnectedSlot
+            || clean.humanCount <= maxKnownSlot {
             statusMessage = "이미 들어온 사람보다 인원을 줄일 수 없어."
             return
         }
-        if let error = clean.validationError(validMapIDs: validMapIDs),
-           clean.mapID != 0 {
+        if clean.visibility == .private, hostPassword.isEmpty {
+            statusMessage = "비공개 방은 패스워드를 입력해줘."
+            return
+        }
+        // 맵 미선택(mapID 0)이라고 팀 검증 등을 건너뛰지 않는다.
+        if let error = clean.validationError(
+            validMapIDs: validMapIDs,
+            mapCategories: mapCategories) {
             statusMessage = error
             return
         }
@@ -1858,20 +2598,27 @@ final class RoomSession: NSObject, ObservableObject {
             channel: channel, senderSlot: localPlayerIndex,
             senderName: deviceName, team: myTeam,
             text: trimmed, isMine: true)
-        appendChat(entry)
         let message = RoomMessage.chat(
             text: trimmed, channel: channel,
             senderSlot: localPlayerIndex, senderName: deviceName,
             team: myTeam)
+        let sent: Bool
         if channel == .alliance, isHost {
             // 호스트는 같은 팀 게스트에게만 직접 보낸다.
             let targets = peersBySlot.keys.filter {
                 team(ofSlot: $0) == myTeam
             }
-            return targets.isEmpty
-                || send(message, toSlots: Set(targets))
+            if targets.isEmpty {
+                statusMessage = "같은 팀 상대가 연결돼 있지 않아."
+                return false
+            }
+            sent = send(message, toSlots: Set(targets))
+        } else {
+            sent = send(message)
         }
-        return send(message)
+        // 전송에 실패하면 보낸 것처럼 남기지 않는다.
+        if sent { appendChat(entry) }
+        return sent
     }
 
     func team(ofSlot slot: Int) -> Int {
@@ -1884,7 +2631,10 @@ final class RoomSession: NSObject, ObservableObject {
     }
 
     private func appendChat(_ entry: RoomChatEntry) {
-        GameLogStore.record("채팅: \(entry.displayLine)")
+        // 진단 로그에는 채팅 원문/이름을 남기지 않는다.
+        GameLogStore.record(
+            "채팅 수신: 채널=\(entry.channel.rawValue) "
+                + "슬롯=\(entry.senderSlot) 길이=\(entry.text.count)")
         chatEntries.append(entry)
         if chatEntries.count > RoomLimits.chatLogLines {
             chatEntries.removeFirst(
@@ -2009,8 +2759,14 @@ final class RoomSession: NSObject, ObservableObject {
         }
         guard setup.budget == settings.budget,
               setup.mapID == settings.mapID,
-              setup.humanCount == settings.humanCount else {
+              setup.humanCount == settings.humanCount,
+              setup.style == settings.style,
+              setup.teamAssignments == settings.teamAssignments else {
             statusMessage = "시작할 수 없어. 방 설정과 달라."
+            return false
+        }
+        if inGame {
+            statusMessage = "이미 시작한 게임이야."
             return false
         }
         guard allHumansConnected, allHumansReady else {
@@ -2037,6 +2793,8 @@ final class RoomSession: NSObject, ObservableObject {
         lastAppliedSeq = 0
         highestSeenSeq = 0
         snapshotReRequestCount = 0
+        // 시작 전 큐에 쌓인 게임 메시지는 버린다.
+        inboundQueue = []
         rebuildParticipants()
         send(.start(setup))
         if advertiser != nil { startAdvertiser() }
@@ -2057,6 +2815,10 @@ final class RoomSession: NSObject, ObservableObject {
 
     // 호스트가 적용한 행동을 전파한다. 순서 번호는 여기서 매긴다.
     func broadcastApplied(action: GameAction, checksum: String) {
+        guard lastAppliedSeq < RoomLimits.maxSeq else {
+            statusMessage = "행동 순서 번호가 상한에 닿았어."
+            return
+        }
         lastAppliedSeq += 1
         highestSeenSeq = max(highestSeenSeq, lastAppliedSeq)
         send(.actionApplied(seq: lastAppliedSeq, action: action,
@@ -2090,14 +2852,25 @@ final class RoomSession: NSObject, ObservableObject {
     }
 
     func requestSnapshot() {
+        // 검증 실패/불일치가 반복돼도 요청 폭풍이 되지 않게
+        // 최소 간격을 둔다. 요청 자체는 ack 재전송으로 보장된다.
+        if let last = lastSnapshotRequestAt,
+           Date().timeIntervalSince(last) < 2 {
+            return
+        }
+        lastSnapshotRequestAt = Date()
         send(.snapshotRequest)
     }
 
     // 스냅샷 요청을 큐에 넣는다(호스트 전용).
     private func enqueueSnapshotRequest(slot: Int) {
-        pendingSnapshotSlots.append(slot)
+        // 같은 슬롯 요청은 하나로 합친다. 큐가 어긋나 다른
+        // 요청자에게 스냅샷이 가지 않게 한다.
+        if !pendingSnapshotSlots.contains(slot) {
+            pendingSnapshotSlots.append(slot)
+            enqueue(.snapshotRequest)
+        }
         lastSnapshotRequestSlot = slot
-        enqueue(.snapshotRequest)
     }
 
     // 보드 화면이 스냅샷 요청 하나를 처리할 때 요청자
@@ -2120,18 +2893,44 @@ final class RoomSession: NSObject, ObservableObject {
     // 요청한 게스트에게만 보낸다. 다른 게스트 상태를 옛
     // 스냅샷으로 되돌리지 않기 위해서다.
     func sendSnapshot(engine: GameEngine, toSlot slot: Int?) {
-        guard let checksum = RoomSyncChecksum.compute(engine: engine)
-        else {
+        // 큰 스냅샷은 로그를 줄인 사본으로 보낸다. 체크섬은
+        // 로그를 빼고 계산하므로 이후 행동과도 어긋나지 않는다.
+        // 그래도 크면 전송 단계에서 압축한다.
+        var snapshotEngine = engine
+        if let data = try? JSONEncoder().encode(engine),
+           data.count > 1_500_000,
+           let stripped = Self.engineStrippingLogs(engine) {
+            snapshotEngine = stripped
+        }
+        guard let checksum = RoomSyncChecksum.compute(
+            engine: snapshotEngine) else {
             statusMessage = "스냅샷을 만들지 못했어. 상태가 깨졌을 수 있어."
             return
         }
         let message = RoomMessage.snapshot(
-            seq: lastAppliedSeq, engine: engine, checksum: checksum)
+            seq: lastAppliedSeq, engine: snapshotEngine,
+            checksum: checksum)
         if let slot {
+            pendingSnapshotSlots.removeAll { $0 == slot }
             send(message, toSlots: [slot])
         } else {
+            pendingSnapshotSlots = []
             send(message)
         }
+    }
+
+    private static func engineStrippingLogs(
+        _ engine: GameEngine) -> GameEngine? {
+        guard var root = RoomSyncChecksum.encodedRoot(engine) else {
+            return nil
+        }
+        root["events"] = [Any]()
+        root["actionLog"] = [Any]()
+        guard let data = try? JSONSerialization.data(
+                withJSONObject: root),
+              let stripped = try? JSONDecoder().decode(
+                GameEngine.self, from: data) else { return nil }
+        return stripped
     }
 
     func takeInbound() -> [RoomMessage] {
@@ -2141,6 +2940,14 @@ final class RoomSession: NSObject, ObservableObject {
     }
 
     private func enqueue(_ message: RoomMessage) {
+        if inboundQueue.count >= RoomLimits.maxInboundQueue {
+            // 큐가 넘치면 가장 오래된 행동부터 버리고 스냅샷으로
+            // 복구한다. 무제한으로 쌓지 않는다.
+            inboundQueue.removeFirst(
+                inboundQueue.count - RoomLimits.maxInboundQueue + 1)
+            statusMessage = "메시지가 밀려 스냅샷으로 다시 맞출게."
+            if !isHost, inGame { requestSnapshot() }
+        }
         inboundQueue.append(message)
         inboundVersion += 1
     }
@@ -2172,6 +2979,47 @@ final class RoomSession: NSObject, ObservableObject {
             .sorted { $0.slot < $1.slot }
     }
 
+    // ack 대기 큐 상한. 스냅샷/스냅샷 요청은 최신 것만 남기고,
+    // 그래도 넘치면 가장 오래된 행동 적용부터 버린다(재연결 때
+    // 스냅샷으로 복구한다). 시작 메시지는 버리지 않는다.
+    private func storePending(_ pending: PendingSend) {
+        let message = pending.envelope.message
+        if case .snapshot = message {
+            pendingAcks = pendingAcks.filter { entry in
+                if case .snapshot = entry.value.envelope.message {
+                    return entry.value.targetSlots
+                        != pending.targetSlots
+                }
+                return true
+            }
+        }
+        if case .snapshotRequest = message {
+            pendingAcks = pendingAcks.filter { entry in
+                if case .snapshotRequest
+                    = entry.value.envelope.message {
+                    return false
+                }
+                return true
+            }
+        }
+        pendingAcks[pending.envelope.messageID] = pending
+        while pendingAcks.count > RoomLimits.maxPendingAcks {
+            let droppable = pendingAcks.values
+                .filter { entry in
+                    if case .start = entry.envelope.message {
+                        return false
+                    }
+                    return true
+                }
+                .min { $0.envelope.senderSeq < $1.envelope.senderSeq }
+            guard let droppable else { break }
+            pendingAcks.removeValue(
+                forKey: droppable.envelope.messageID)
+            deliveryState = .retrying(
+                "전송 대기가 많아 오래된 메시지를 스냅샷 복구로 바꿨어.")
+        }
+    }
+
     @discardableResult
     private func transmit(_ envelope: RoomEnvelope,
                           isRetry: Bool,
@@ -2191,7 +3039,7 @@ final class RoomSession: NSObject, ObservableObject {
                     lastSentAt: Date(),
                     targetSlots: slots ?? defaultTargetSlots())
                 if let slots { pending.targetSlots = slots }
-                pendingAcks[envelope.messageID] = pending
+                storePending(pending)
                 deliveryState = .retrying(
                     "연결이 없어서 \(envelope.message.debugName) 전송을 기다리는 중이야.")
             }
@@ -2199,7 +3047,8 @@ final class RoomSession: NSObject, ObservableObject {
         }
         let data: Data
         do {
-            data = try JSONEncoder().encode(envelope)
+            let raw = try JSONEncoder().encode(envelope)
+            data = RoomTransport.wrap(raw) ?? raw
         } catch {
             deliveryState = .failed("메시지를 만들지 못했어.")
             statusMessage = "메시지를 만들지 못했어."
@@ -2220,7 +3069,7 @@ final class RoomSession: NSObject, ObservableObject {
                     lastSentAt: Date(),
                     targetSlots: Set(targets.map(\.slot)))
                 pending.lastSentAt = Date()
-                pendingAcks[envelope.messageID] = pending
+                storePending(pending)
             }
             deliveryState = .failed(
                 "전송에 실패했어. 연결을 확인해줘. (\(envelope.message.debugName))")
@@ -2237,7 +3086,7 @@ final class RoomSession: NSObject, ObservableObject {
                 pending.targetSlots = Set(targets.map(\.slot))
             }
             pending.lastSentAt = Date()
-            pendingAcks[envelope.messageID] = pending
+            storePending(pending)
         }
         return true
     }
@@ -2253,7 +3102,9 @@ final class RoomSession: NSObject, ObservableObject {
 
     // 실패한 중요 메시지를 사용자가/화면이 다시 보낼 수 있게 한다.
     func retryPendingSends() {
-        for pending in pendingAcks.values {
+        // 보낸 순서대로 다시 보낸다. 역순 도착을 막기 위함이다.
+        for pending in pendingAcks.values.sorted(
+            by: { $0.envelope.senderSeq < $1.envelope.senderSeq }) {
             var copy = pending
             copy.attempts = 0
             pendingAcks[pending.envelope.messageID] = copy
@@ -2278,12 +3129,42 @@ final class RoomSession: NSObject, ObservableObject {
                     self.send(.ping(nonce: nonce))
                 }
                 self.retryOverdueSends()
-                if let last = self.lastHeardAt,
-                   Date().timeIntervalSince(last) > 15 {
+                guard self.sceneActive else { continue }
+                let now = Date()
+                let staleSlots = self.lastHeardBySlot.filter {
+                    self.peersBySlot[$0.key] != nil
+                        && now.timeIntervalSince($0.value) > 15
+                }.map(\.key)
+                if !staleSlots.isEmpty {
                     if !self.heartbeatStale {
                         self.heartbeatStale = true
                         self.statusMessage =
                             "상대 응답이 없어. 와이파이 연결을 확인해줘. 끊기면 자동으로 다시 붙어."
+                    }
+                } else if self.heartbeatStale {
+                    self.heartbeatStale = false
+                }
+                // 30초 넘게 응답이 없으면 half-open으로 보고
+                // 재연결 경로를 탄다. 표시만 바꾸고 멈추지 않는다.
+                let deadSlots = self.lastHeardBySlot.filter {
+                    self.peersBySlot[$0.key] != nil
+                        && now.timeIntervalSince($0.value) > 30
+                }.map(\.key)
+                if !deadSlots.isEmpty {
+                    if self.isHost {
+                        for slot in deadSlots {
+                            self.disconnectedSlots.insert(slot)
+                            self.lastHeardBySlot[slot] = now
+                        }
+                        self.syncDisconnectedSlots()
+                        self.rebuildParticipants()
+                        if self.advertiser != nil {
+                            self.startAdvertiser()
+                        }
+                    } else {
+                        self.wasDisconnectedInGame = self.inGame
+                        self.session?.disconnect()
+                        self.resumeRejoinBrowsing()
                     }
                 }
             }
@@ -2292,7 +3173,10 @@ final class RoomSession: NSObject, ObservableObject {
 
     private func retryOverdueSends() {
         let now = Date()
-        for (id, pending) in pendingAcks {
+        let ordered = pendingAcks.sorted {
+            $0.value.envelope.senderSeq < $1.value.envelope.senderSeq
+        }
+        for (id, pending) in ordered {
             // 1, 2, 4, 8, 16초 간격으로 최대 5번 다시 보낸다.
             let wait = pow(2.0, Double(min(pending.attempts, 4)))
             guard now.timeIntervalSince(pending.lastSentAt) >= wait
@@ -2324,7 +3208,8 @@ final class RoomSession: NSObject, ObservableObject {
         let message = RoomMessage.hello(
             deviceName: deviceName, fingerprint: localFingerprint,
             inGame: inGame, playerToken: playerToken, roomID: roomID,
-            avatarIndex: myAvatarIndex, slot: localPlayerIndex)
+            avatarIndex: myAvatarIndex, slot: localPlayerIndex,
+            password: isHost ? "" : guestPassword)
         if let slot {
             send(message, toSlots: [slot])
         } else {
@@ -2334,39 +3219,103 @@ final class RoomSession: NSObject, ObservableObject {
 
     // MARK: 수신 처리 (메인 액터)
 
+    // 슬롯 배정 없이 직접 보낸다(거절 안내용).
+    private func sendDirect(_ message: RoomMessage, to peer: MCPeerID) {
+        senderSeq += 1
+        let envelope = RoomEnvelope(
+            message: message, senderSeq: senderSeq)
+        guard let raw = try? JSONEncoder().encode(envelope) else {
+            return
+        }
+        let data = RoomTransport.wrap(raw) ?? raw
+        try? session?.send(data, toPeers: [peer], with: .reliable)
+    }
+
+    // 토큰/패스워드 확인 실패 등으로 피어를 무효화한다. 슬롯
+    // 상태까지 비워 유령 게스트가 준비 완료로 계산되지 않게 한다.
+    private func invalidatePeer(_ peer: MCPeerID, slot: Int?,
+                                reason: String,
+                                notify: Bool = false) {
+        if notify {
+            sendDirect(.joinRejected(reason: reason), to: peer)
+        }
+        invalidPeers.insert(peer)
+        if let slot {
+            if peersBySlot[slot] == peer {
+                peersBySlot.removeValue(forKey: slot)
+            }
+            if inGame {
+                disconnectedSlots.insert(slot)
+                if var state = guestStates[slot] {
+                    state.connected = false
+                    state.ready = false
+                    guestStates[slot] = state
+                }
+            } else {
+                guestStates.removeValue(forKey: slot)
+                disconnectedSlots.remove(slot)
+                knownGuestSlots = knownGuestSlots.filter {
+                    $0.value != slot
+                }
+                reservedSlots = reservedSlots.filter {
+                    $0.value.slot != slot
+                }
+            }
+            reservedTokenHashes.removeValue(forKey: slot)
+            unverifiedSlots.remove(slot)
+            guestFingerprints.removeValue(forKey: slot)
+            lastHeardBySlot.removeValue(forKey: slot)
+            lastSenderSeqBySlot.removeValue(forKey: slot)
+            syncDisconnectedSlots()
+        }
+        slotByPeer.removeValue(forKey: peer)
+        statusMessage = reason
+        mirrorPeerState()
+        rebuildParticipants()
+        if isHost, let slot { broadcastParticipant(slot: slot) }
+        if peersBySlot.isEmpty {
+            connection = isHost ? .waiting
+                : (inGame ? .disconnected : .browsing)
+        }
+    }
+
     private func handleConnected(peer: MCPeerID) {
         let slot: Int
         if isHost {
-            if let assigned = slotByPeer[peer] {
-                slot = assigned
-            } else if let free = (1..<humanCapacity).first(where: {
-                peersBySlot[$0] == nil
-            }) {
-                slot = free
-            } else {
-                invalidPeers.insert(peer)
-                statusMessage = "정원 밖 기기 연결을 무시했어."
+            // 초대 판정에서 슬롯을 예약한 피어만 받는다. 초대 없이
+            // 붙은 기기에 빈 슬롯을 주지 않는다.
+            guard let assigned = slotByPeer[peer],
+                  (1..<humanCapacity).contains(assigned),
+                  peersBySlot[assigned] == nil
+                    || peersBySlot[assigned] == peer else {
+                invalidatePeer(peer, slot: slotByPeer[peer],
+                               reason: "정원 밖 기기 연결을 무시했어.",
+                               notify: true)
                 return
             }
-            guard (1..<humanCapacity).contains(slot),
-                  peersBySlot[slot] == nil || peersBySlot[slot] == peer
-            else {
-                invalidPeers.insert(peer)
-                statusMessage = "정원 밖 기기 연결을 무시했어."
-                return
-            }
+            slot = assigned
         } else {
+            // 이미 붙은 호스트가 있는데 제3자가 슬롯 0을 덮지 못하게 한다.
+            if let existing = peersBySlot[0], existing != peer {
+                invalidatePeer(peer, slot: nil,
+                               reason: "다른 기기 연결을 무시했어.")
+                return
+            }
             slot = 0
         }
         peersBySlot[slot] = peer
         slotByPeer[peer] = slot
         invalidPeers.remove(peer)
+        // 재연결/재시작한 상대는 senderSeq가 처음부터일 수 있다.
+        lastSenderSeqBySlot.removeValue(forKey: slot)
+        lastHeardBySlot[slot] = Date()
+        snapshotReRequestCount = 0
         let wasDisconnected = disconnectedSlots.remove(slot) != nil
         syncDisconnectedSlots()
         var state = guestStates[slot] ?? RoomParticipant(slot: slot)
         state.connected = true
         if state.name.isEmpty || state.name == "대기 중" {
-            state.name = peer.displayName
+            state.name = RoomLimits.cleanedName(peer.displayName)
         }
         guestStates[slot] = state
         if slot == 1 || !isHost { peerName = state.name }
@@ -2378,7 +3327,7 @@ final class RoomSession: NSObject, ObservableObject {
         if isHost {
             // 게스트가 늦게 들어와도 현재 설정을 바로 받게 한다.
             send(.settings(settings), toSlots: [slot])
-            if slot != 1 || humanCapacity > 2 {
+            if slot != 1 || humanCapacity > 2 || inGame {
                 send(.slotAssigned(slot: slot,
                                    humanCount: humanCapacity,
                                    roomNumber: roomNumber),
@@ -2389,6 +3338,12 @@ final class RoomSession: NSObject, ObservableObject {
             where !participant.isComputer {
                 send(.participant(participant), toSlots: [slot])
             }
+            if inGame, let setup {
+                // 재입장한 게스트에게 셋업을 다시 보내고 스냅샷으로
+                // 맞춘다. 게스트는 중복 시작을 seq 초기화 없이 받는다.
+                send(.start(setup), toSlots: [slot])
+                enqueueSnapshotRequest(slot: slot)
+            }
             if advertiser != nil { startAdvertiser() }
         }
         // 연결 전에 골라둔 파티도 상대에게 알린다.
@@ -2396,8 +3351,9 @@ final class RoomSession: NSObject, ObservableObject {
         mirrorPeerState()
         rebuildParticipants()
         if isHost { broadcastParticipant(slot: slot) }
-        // 끊긴 동안 못 보낸 중요 메시지를 다시 보낸다.
-        for pending in pendingAcks.values
+        // 끊긴 동안 못 보낸 중요 메시지를 보낸 순서대로 다시 보낸다.
+        for pending in pendingAcks.values.sorted(
+            by: { $0.envelope.senderSeq < $1.envelope.senderSeq })
         where pending.targetSlots.contains(slot)
             || pending.targetSlots.isEmpty {
             transmit(pending.envelope, isRetry: true)
@@ -2406,9 +3362,9 @@ final class RoomSession: NSObject, ObservableObject {
             wasDisconnectedInGame = false
             if !isHost {
                 // 재연결한 게스트는 호스트 스냅샷으로 상태를 맞춘다.
+                lastSnapshotRequestAt = nil
                 requestSnapshot()
-            } else {
-                // 보드 화면이 이 슬롯에게 스냅샷을 보내게 한다.
+            } else if setup == nil {
                 enqueueSnapshotRequest(slot: slot)
             }
         }
@@ -2423,6 +3379,8 @@ final class RoomSession: NSObject, ObservableObject {
             return
         }
         peersBySlot.removeValue(forKey: slot)
+        lastHeardBySlot.removeValue(forKey: slot)
+        lastSenderSeqBySlot.removeValue(forKey: slot)
         disconnectedSlots.insert(slot)
         syncDisconnectedSlots()
         if var state = guestStates[slot] {
@@ -2454,14 +3412,8 @@ final class RoomSession: NSObject, ObservableObject {
             if isHost {
                 startAdvertiser()
             }
-            if !isHost, browser == nil, let peerID {
-                let browser = MCNearbyServiceBrowser(
-                    peer: peerID, serviceType: Self.serviceType)
-                browser.delegate = self
-                self.browser = browser
-                browser.startBrowsingForPeers()
-            }
             if !isHost {
+                resumeRejoinBrowsing()
                 // 탐색이 계속 돌고 있으면 foundPeer가 다시 오지 않을
                 // 수 있어, 이미 본 호스트에게 잠시 뒤 다시 초대한다.
                 // 표시 이름이 아니라 roomID로 같은 방을 찾는다.
@@ -2491,8 +3443,11 @@ final class RoomSession: NSObject, ObservableObject {
                 reservedSlots = reservedSlots.filter {
                     $0.value.slot != slot
                 }
+                reservedTokenHashes.removeValue(forKey: slot)
+                unverifiedSlots.remove(slot)
                 guestStates.removeValue(forKey: slot)
                 disconnectedSlots.remove(slot)
+                syncDisconnectedSlots()
                 mirrorPeerState()
                 rebuildParticipants()
                 broadcastAllParticipants()
@@ -2504,13 +3459,87 @@ final class RoomSession: NSObject, ObservableObject {
         }
     }
 
-    private func handle(_ message: RoomMessage, from peer: MCPeerID) {
-        guard !invalidPeers.contains(peer) else { return }
-        let senderSlot = slotByPeer[peer] ?? (isHost ? -1 : 0)
+    // 처리했으면 true. 거절한 메시지는 ack/중복 기록을 남기지
+    // 않아 보낸 쪽이 실패를 알 수 있게 한다.
+    @discardableResult
+    private func handle(_ message: RoomMessage,
+                        from peer: MCPeerID) -> Bool {
+        guard !invalidPeers.contains(peer),
+              let senderSlot = slotByPeer[peer] else { return false }
         switch message {
         case .hello(let name, let fingerprint, _,
-                    let token, let helloRoomID, let avatarIndex, _):
-            guard senderSlot >= 0 else { return }
+                    let token, let helloRoomID, let avatarIndex,
+                    let helloSlot, let helloPassword):
+            let cleanFingerprint = RoomLimits.cleaned(
+                fingerprint, maxLength: 128)
+            guard fingerprint == cleanFingerprint else { return false }
+            if isHost {
+                // 토큰/패스워드는 암호화된 hello로 확인한다.
+                guard RoomLimits.isValidToken(token) else {
+                    invalidatePeer(
+                        peer, slot: senderSlot,
+                        reason: "연결 확인에 실패했어.", notify: true)
+                    return false
+                }
+                if token == playerToken {
+                    invalidatePeer(
+                        peer, slot: senderSlot,
+                        reason: "같은 기기끼리는 방 대전이 안 돼.",
+                        notify: true)
+                    return false
+                }
+                let hash = RoomLimits.tokenHash(token)
+                if let reserved = reservedTokenHashes[senderSlot],
+                   reserved != hash {
+                    invalidatePeer(
+                        peer, slot: senderSlot,
+                        reason: "슬롯이 맞지 않는 연결을 무시했어.",
+                        notify: true)
+                    return false
+                }
+                if let known = knownGuestSlots[hash],
+                   known != senderSlot {
+                    invalidatePeer(
+                        peer, slot: senderSlot,
+                        reason: "슬롯이 맞지 않는 연결을 무시했어.",
+                        notify: true)
+                    return false
+                }
+                if unverifiedSlots.contains(senderSlot),
+                   (settings.hasPassword
+                       || settings.visibility == .private),
+                   helloPassword != hostPassword {
+                    invalidatePeer(
+                        peer, slot: senderSlot,
+                        reason: "패스워드가 달라 방에 들어가지 못했어.",
+                        notify: true)
+                    return false
+                }
+                knownGuestSlots[hash] = senderSlot
+                reservedSlots.removeValue(forKey: hash)
+                reservedTokenHashes[senderSlot] = hash
+                unverifiedSlots.remove(senderSlot)
+                if helloSlot != senderSlot {
+                    send(.slotAssigned(
+                        slot: senderSlot,
+                        humanCount: humanCapacity,
+                        roomNumber: roomNumber),
+                         toSlots: [senderSlot])
+                }
+            } else {
+                guard senderSlot == 0 else { return false }
+                if !token.isEmpty {
+                    guard RoomLimits.isValidToken(token),
+                          token != playerToken else { return false }
+                    peerToken = token
+                }
+                if !helloRoomID.isEmpty {
+                    if !roomID.isEmpty, helloRoomID != roomID {
+                        return false
+                    }
+                    roomID = helloRoomID
+                }
+            }
             let cleanName = RoomLimits.cleanedName(name)
             var state = guestStates[senderSlot]
                 ?? RoomParticipant(slot: senderSlot)
@@ -2521,65 +3550,92 @@ final class RoomSession: NSObject, ObservableObject {
             }
             state.connected = true
             guestStates[senderSlot] = state
-            guestFingerprints[senderSlot] = fingerprint
+            guestFingerprints[senderSlot] = cleanFingerprint
             if senderSlot == 1 || !isHost {
                 if !cleanName.isEmpty { peerName = cleanName }
-                peerFingerprint = fingerprint
+                peerFingerprint = cleanFingerprint
                 peerAvatarIndex = state.avatarIndex
-            }
-            if !token.isEmpty {
-                if token == playerToken {
-                    statusMessage = "같은 기기끼리는 방 대전이 안 돼."
-                    invalidPeers.insert(peer)
-                    return
-                }
-                if senderSlot == 1 || !isHost { peerToken = token }
-                if isHost {
-                    if let known = knownGuestSlots[token],
-                       known != senderSlot {
-                        invalidPeers.insert(peer)
-                        statusMessage = "슬롯이 맞지 않는 연결을 무시했어."
-                        return
-                    }
-                    knownGuestSlots[token] = senderSlot
-                    reservedSlots.removeValue(forKey: token)
-                }
-            }
-            if !isHost, senderSlot == 0, !helloRoomID.isEmpty {
-                roomID = helloRoomID
             }
             mirrorPeerState()
             rebuildParticipants()
             if isHost { broadcastParticipant(slot: senderSlot) }
             if !localFingerprint.isEmpty,
-               fingerprint != localFingerprint {
+               cleanFingerprint != localFingerprint {
                 statusMessage = "dice.pak이 서로 달라. 같은 파일로 맞추고 다시 들어와줘."
             }
-        case .settings(let newSettings):
-            if !isHost, senderSlot == 0 {
-                let clean = newSettings.sanitized
-                if let error = clean.validationError(
-                    validMapIDs: validMapIDs), clean.mapID != 0 {
-                    statusMessage = "방 설정을 받지 못했어. \(error)."
-                    return
-                }
-                settings = clean
-                if !clean.roomID.isEmpty { roomID = clean.roomID }
-                if !clean.roomNumber.isEmpty {
-                    roomNumber = clean.roomNumber
-                }
-                myReady = false
-                rebuildParticipants()
-                sendPartyUpdate()
+            return true
+        case .joinRejected(let reason):
+            guard !isHost, senderSlot == 0 else { return false }
+            statusMessage = RoomLimits.cleaned(reason, maxLength: 100)
+            // 거절당한 연결을 정리하고 방 찾기로 돌아간다.
+            let wasInGame = inGame
+            stopAll()
+            role = .guest
+            connection = .browsing
+            if !wasInGame {
+                setup = nil
+                roomID = ""
+                roomNumber = ""
+                assignedSlot = 1
             }
+            _ = makeSession()
+            if let peerID {
+                let browser = MCNearbyServiceBrowser(
+                    peer: peerID, serviceType: Self.serviceType)
+                browser.delegate = self
+                self.browser = browser
+                browser.startBrowsingForPeers()
+            }
+            return true
+        case .settings(let newSettings):
+            // 게임 중 로비 설정으로 상태를 바꾸지 않는다.
+            guard !isHost, senderSlot == 0, !inGame else {
+                return false
+            }
+            // 접어서 받지 않는다. 범위 밖 설정은 거부한다.
+            if let error = newSettings.validationError(
+                validMapIDs: validMapIDs,
+                mapCategories: mapCategories) {
+                statusMessage = "방 설정을 받지 못했어. \(error)."
+                return false
+            }
+            if !roomID.isEmpty, !newSettings.roomID.isEmpty,
+               newSettings.roomID != roomID {
+                statusMessage = "다른 방 설정을 무시했어."
+                return false
+            }
+            settings = newSettings
+            if !newSettings.roomID.isEmpty {
+                roomID = newSettings.roomID
+            }
+            if !newSettings.roomNumber.isEmpty {
+                roomNumber = newSettings.roomNumber
+            }
+            myReady = false
+            if !myPartyIDs.isEmpty, !partyIsValid(myPartyIDs) {
+                statusMessage = "방 설정이 바뀌어 파티를 다시 골라줘."
+            }
+            rebuildParticipants()
+            sendPartyUpdate()
+            return true
         case .party(let rosterIDs, let ready, let avatarIndex):
-            guard senderSlot >= 0 else { return }
+            guard !inGame, senderSlot >= 0,
+                  rosterIDs.count <= PartyRules.maxRoster else {
+                return false
+            }
             var state = guestStates[senderSlot]
                 ?? RoomParticipant(slot: senderSlot)
             state.partyIDs = Self.cleanedRoster(
                 rosterIDs, validChessmanIDs: validChessmanIDs)
-            // 빈 파티로 준비 완료가 될 수는 없다.
+            // 다른 사람 파티와 겹치면 준비 완료가 될 수 없다.
+            let overlaps = guestStates.contains { slot, other in
+                slot != senderSlot
+                    && !Set(other.partyIDs)
+                        .isDisjoint(with: state.partyIDs)
+            } || (isHost
+                  && !Set(myPartyIDs).isDisjoint(with: state.partyIDs))
             state.ready = ready && partyIsValid(state.partyIDs)
+                && !overlaps
             if avatarIndex >= 0 {
                 state.avatarIndex = RoomLimits.sanitizedAvatar(
                     avatarIndex)
@@ -2589,14 +3645,16 @@ final class RoomSession: NSObject, ObservableObject {
             mirrorPeerState()
             rebuildParticipants()
             if isHost { broadcastParticipant(slot: senderSlot) }
+            return true
         case .participant(let participant):
-            // 참가자 전파는 호스트만 한다. 내 슬롯 에코는 팀만 받는다.
+            // 참가자 전파는 호스트만 한다.
             guard !isHost, senderSlot == 0,
-                  (0..<settings.playerCount).contains(participant.slot)
-            else { return }
+                  (0..<settings.sanitized.playerCount)
+                    .contains(participant.slot)
+            else { return false }
             if participant.slot == assignedSlot {
                 rebuildParticipants()
-                return
+                return true
             }
             var clean = participant
             clean.name = RoomLimits.cleanedName(participant.name)
@@ -2607,111 +3665,198 @@ final class RoomSession: NSObject, ObservableObject {
                 validChessmanIDs: validChessmanIDs)
             clean.ready = participant.ready && partyIsValid(clean.partyIDs)
             clean.team = team(ofSlot: participant.slot)
+            clean.isHost = participant.slot == 0
+            clean.isComputer = participant.slot >= settings.humanCount
             guestStates[participant.slot] = clean
             mirrorPeerState()
             rebuildParticipants()
+            return true
         case .slotAssigned(let slot, let humanCount, let number):
             guard !isHost, senderSlot == 0,
-                  (1..<max(2, humanCount)).contains(slot) else { return }
+                  (2...8).contains(humanCount),
+                  (1..<humanCount).contains(slot),
+                  humanCount <= settings.sanitized.playerCount
+                    || inGame,
+                  !inGame || slot == assignedSlot
+            else { return false }
             assignedSlot = slot
-            if !number.isEmpty { roomNumber = number }
+            settings.humanCount = humanCount
+            if !number.isEmpty {
+                roomNumber = RoomLimits.cleanedRoomNumber(number)
+            }
             rebuildParticipants()
             sendHello(toSlot: 0)
             sendPartyUpdate()
+            if inGame { persistRejoin() }
+            return true
         case .teamRequest(let slot, let team):
-            guard isHost, slot == senderSlot else { return }
+            guard isHost, !inGame, slot == senderSlot,
+                  (-1..<RoomLimits.maxTeams).contains(team)
+            else { return false }
             updateTeam(slot: slot, team: team)
+            return true
         case .start(let setup):
-            if !isHost, senderSlot == 0 {
-                if let error = setup.validationError(
-                    validMapIDs: validMapIDs,
-                    chessmenByID: chessmenByID) {
-                    statusMessage = "게임을 시작할 수 없어. \(error)."
-                    return
-                }
-                if !roomID.isEmpty, !setup.roomID.isEmpty,
-                   setup.roomID != roomID {
-                    statusMessage = "다른 방의 시작 신호를 무시했어."
-                    return
-                }
-                guard assignedSlot < setup.humanCount else {
-                    statusMessage = "내 슬롯이 시작 인원에 없어. 방에 다시 들어와줘."
-                    return
+            guard !isHost, senderSlot == 0 else { return false }
+            if let error = setup.validationError(
+                validMapIDs: validMapIDs,
+                chessmenByID: chessmenByID) {
+                statusMessage = "게임을 시작할 수 없어. \(error)."
+                return false
+            }
+            if !roomID.isEmpty, !setup.roomID.isEmpty,
+               setup.roomID != roomID {
+                statusMessage = "다른 방의 시작 신호를 무시했어."
+                return false
+            }
+            guard assignedSlot < setup.humanCount else {
+                statusMessage = "내 슬롯이 시작 인원에 없어. 방에 다시 들어와줘."
+                return false
+            }
+            if inGame {
+                // 재입장 때 다시 온 시작 신호는 seq를 초기화하지 않는다.
+                guard self.setup == setup
+                        || self.setup?.roomID == setup.roomID else {
+                    statusMessage = "이미 시작한 게임과 다른 시작 신호를 무시했어."
+                    return false
                 }
                 self.setup = setup
-                settings.humanCount = setup.humanCount
-                settings.playerCount = setup.parties.count
-                settings.teamAssignments = setup.teamAssignments
-                settings.style = setup.style
-                if !setup.roomNumber.isEmpty {
-                    roomNumber = setup.roomNumber
-                }
-                inGame = true
-                lastAppliedSeq = 0
-                highestSeenSeq = 0
-                snapshotReRequestCount = 0
-                rebuildParticipants()
+                persistRejoin()
+                lastSnapshotRequestAt = nil
+                requestSnapshot()
+                return true
             }
+            // 로비 설정과 셋업이 어긋나면 시작하지 않는다.
+            if settings.mapID != 0 {
+                guard setup.mapID == settings.mapID,
+                      setup.budget == settings.budget,
+                      setup.humanCount == settings.humanCount,
+                      setup.parties.count == settings.playerCount,
+                      setup.style == settings.style,
+                      setup.teamAssignments
+                          == settings.teamAssignments
+                else {
+                    statusMessage = "시작 셋업이 방 설정과 달라."
+                    return false
+                }
+            }
+            if !myPartyIDs.isEmpty,
+               setup.parties[assignedSlot] != myPartyIDs {
+                statusMessage = "시작 셋업의 내 파티가 로비와 달라."
+                return false
+            }
+            self.setup = setup
+            settings.humanCount = setup.humanCount
+            settings.playerCount = setup.parties.count
+            settings.mapID = setup.mapID
+            settings.budget = setup.budget
+            settings.teamAssignments = setup.teamAssignments
+            settings.style = setup.style
+            settings.title = setup.title
+            if !setup.roomNumber.isEmpty {
+                roomNumber = setup.roomNumber
+            }
+            if roomID.isEmpty { roomID = setup.roomID }
+            inGame = true
+            lastAppliedSeq = 0
+            highestSeenSeq = 0
+            snapshotReRequestCount = 0
+            // 시작 전 큐에 쌓인 게임 메시지는 버린다.
+            inboundQueue = []
+            rebuildParticipants()
+            persistRejoin()
+            return true
         case .actionRequest(let baseSeq, let action):
-            guard isHost, senderSlot >= 1 else { return }
+            guard isHost, inGame, senderSlot >= 1,
+                  (0...RoomLimits.maxSeq).contains(baseSeq)
+            else { return false }
             if senderSlot == 1 {
                 enqueue(message)
             } else {
                 enqueue(.actionRequestFrom(
                     slot: senderSlot, baseSeq: baseSeq, action: action))
             }
-        case .actionRequestFrom(let slot, _, _):
-            guard isHost, slot == senderSlot else { return }
+            return true
+        case .actionRequestFrom(let slot, let baseSeq, _):
+            guard isHost, inGame, slot == senderSlot,
+                  (0...RoomLimits.maxSeq).contains(baseSeq)
+            else { return false }
             enqueue(message)
+            return true
         case .actionApplied(let seq, _, _):
-            guard !isHost, senderSlot == 0 else { return }
-            // 이미 본 번호 이하의 적용 메시지는 롤백이라 버린다.
+            guard !isHost, senderSlot == 0, inGame else {
+                return false
+            }
+            guard (1...RoomLimits.maxSeq).contains(seq) else {
+                return false
+            }
+            // 이미 본 번호 이하는 롤백이라 버린다.
             guard seq > highestSeenSeq else {
                 statusMessage = "오래된 행동을 무시했어."
-                return
+                return false
+            }
+            // 번호가 건너뛰면 highestSeenSeq를 오염시키지 않고
+            // 스냅샷으로 복구한다. 정상 스냅샷이 옛것으로
+            // 버려지는 일을 막기 위함이다.
+            guard seq == highestSeenSeq + 1 else {
+                statusMessage = "행동 순서가 어긋나 스냅샷을 요청했어."
+                requestSnapshot()
+                return false
             }
             highestSeenSeq = seq
             enqueue(message)
+            return true
         case .snapshotRequest:
-            guard isHost, senderSlot >= 1 else { return }
+            guard isHost, inGame, senderSlot >= 1 else {
+                return false
+            }
             enqueueSnapshotRequest(slot: senderSlot)
+            return true
         case .snapshot(let seq, let engine, let checksum):
-            guard !isHost, senderSlot == 0 else { return }
+            guard !isHost, senderSlot == 0,
+                  inGame || setup != nil else { return false }
             // 화면이 아직 적용 안 한 행동까지 포함해, 이미 본
             // 번호보다 옛 스냅샷은 상태를 되돌리므로 버린다.
             if seq < highestSeenSeq {
                 statusMessage = "오래된 스냅샷을 무시했어."
-                return
+                return false
             }
             let expected = setup?.parties.count
-                ?? (inGame ? settings.playerCount : nil)
+                ?? settings.playerCount
             let expectedHumans = setup?.humanCount
-                ?? (inGame ? settings.humanCount : nil)
+                ?? settings.humanCount
             if let error = RoomSnapshotValidator.validationError(
                 seq: seq, engine: engine, checksum: checksum,
                 expectedPlayerCount: expected,
                 validChessmanIDs: validChessmanIDs,
                 validCardIDs: validCardIDs,
                 expectedHumanCount: expectedHumans,
-                chessmenByID: chessmenByID) {
+                chessmenByID: chessmenByID,
+                setup: setup,
+                expectedGraph: expectedGraph) {
                 statusMessage = "스냅샷을 받지 못했어. \(error)."
-                if snapshotReRequestCount < 3 {
-                    snapshotReRequestCount += 1
-                    requestSnapshot()
+                // 상한으로 영구히 잠그지 않는다. 간격을 두고
+                // 계속 다시 요청하고, 재연결 때 카운터를 푼다.
+                snapshotReRequestCount += 1
+                if snapshotReRequestCount > 3 {
+                    deliveryState = .failed(
+                        "스냅샷 확인이 계속 실패해. 연결을 확인해줘.")
                 }
-                return
+                requestSnapshot()
+                return false
             }
+            snapshotReRequestCount = 0
             highestSeenSeq = max(highestSeenSeq, seq)
             enqueue(message)
+            return true
         case .chat(let text, let channel, let claimedSlot,
                    let claimedName, _):
-            handleChat(text: text, channel: channel,
-                       claimedSlot: claimedSlot,
-                       claimedName: claimedName,
-                       senderSlot: senderSlot)
+            return handleChat(text: text, channel: channel,
+                              claimedSlot: claimedSlot,
+                              claimedName: claimedName,
+                              senderSlot: senderSlot)
         case .leave:
             statusMessage = "상대가 방을 나갔어."
-            if senderSlot >= 0, var state = guestStates[senderSlot] {
+            if var state = guestStates[senderSlot] {
                 state.connected = false
                 state.ready = false
                 guestStates[senderSlot] = state
@@ -2727,16 +3872,24 @@ final class RoomSession: NSObject, ObservableObject {
                 knownGuestSlots = knownGuestSlots.filter {
                     $0.value != senderSlot
                 }
+                reservedSlots = reservedSlots.filter {
+                    $0.value.slot != senderSlot
+                }
+                reservedTokenHashes.removeValue(forKey: senderSlot)
+                unverifiedSlots.remove(senderSlot)
+                guestStates.removeValue(forKey: senderSlot)
             }
             mirrorPeerState()
             rebuildParticipants()
+            if isHost { broadcastAllParticipants() }
+            return true
         case .ack(let messageID):
+            guard !messageID.isEmpty, messageID.count <= 64 else {
+                return false
+            }
             if var pending = pendingAcks[messageID] {
-                if senderSlot >= 0 {
-                    pending.ackedSlots.insert(senderSlot)
-                }
-                if senderSlot < 0
-                    || pending.targetSlots.isEmpty
+                pending.ackedSlots.insert(senderSlot)
+                if pending.targetSlots.isEmpty
                     || pending.targetSlots.isSubset(
                         of: pending.ackedSlots) {
                     pendingAcks.removeValue(forKey: messageID)
@@ -2745,30 +3898,38 @@ final class RoomSession: NSObject, ObservableObject {
                 }
             }
             if pendingAcks.isEmpty { deliveryState = .ok }
+            return true
         case .ping(let nonce):
-            if senderSlot >= 0 {
-                send(.pong(nonce: nonce), toSlots: [senderSlot])
+            guard (0...RoomLimits.maxSeq).contains(nonce) else {
+                return false
             }
-        case .pong:
+            send(.pong(nonce: nonce), toSlots: [senderSlot])
+            return true
+        case .pong(let nonce):
+            guard (0...RoomLimits.maxSeq).contains(nonce) else {
+                return false
+            }
             heartbeatStale = false
+            return true
         }
     }
 
+    @discardableResult
     private func handleChat(text: String, channel: RoomChatChannel,
                             claimedSlot: Int, claimedName: String,
-                            senderSlot: Int) {
+                            senderSlot: Int) -> Bool {
         let clean = RoomLimits.cleaned(
             text, maxLength: RoomLimits.chatText)
-        guard !clean.isEmpty, senderSlot >= 0 else { return }
+        guard !clean.isEmpty, senderSlot >= 0 else { return false }
         // 호스트가 직접 받은 채팅은 보낸 슬롯을 속일 수 없다.
         // 게스트가 호스트에게서 받는 중계 채팅만 원래 슬롯을 쓴다.
         let originSlot: Int
         if isHost {
             guard claimedSlot < 0 || claimedSlot == senderSlot
-            else { return }
+            else { return false }
             originSlot = senderSlot
         } else {
-            guard senderSlot == 0 else { return }
+            guard senderSlot == 0 else { return false }
             originSlot = (0..<settings.humanCount).contains(claimedSlot)
                 ? claimedSlot : 0
         }
@@ -2778,7 +3939,7 @@ final class RoomSession: NSObject, ObservableObject {
             // 메시지 주장이 아니라 방 설정으로 판정한다.
             guard settings.style == .team
                     || setup?.style == .team,
-                  originTeam >= 0 else { return }
+                  originTeam >= 0 else { return false }
         }
         let knownName = participants.first {
             $0.slot == originSlot
@@ -2807,19 +3968,27 @@ final class RoomSession: NSObject, ObservableObject {
                      toSlots: Set(targets))
             }
         }
+        return true
     }
 
-    // 초대 수락 판정. 정원/이미 시작/같은 슬롯 중복/패스워드를
-    // 여기서 강제한다. 동시 초대는 먼저 예약한 쪽이 슬롯을 잡는다.
+    // 초대 수락 판정. 정원/이미 시작/같은 슬롯 중복을 여기서
+    // 강제한다. 동시 초대는 먼저 예약한 쪽이 슬롯을 잡는다.
+    // 패스워드/토큰 원문은 초대 컨텍스트에 실리지 않으므로
+    // 신버전 게스트는 임시로 받고 hello에서 확인한다.
     func shouldAcceptInvitation(context: Data?,
                                 from peer: MCPeerID? = nil) -> Bool {
         guard isHost else { return false }
-        let join = context.flatMap {
-            try? JSONDecoder().decode(RoomJoinContext.self, from: $0)
+        pruneExpiredReservations()
+        let join = context.flatMap { data -> RoomJoinContext? in
+            guard data.count <= 4096 else { return nil }
+            return try? JSONDecoder().decode(
+                RoomJoinContext.self, from: data)
         }
         // 구버전 게스트(컨텍스트 없음)는 사람 2명·공개·시작 전
         // 방의 1번 슬롯만 받는다.
-        guard let join, !join.playerToken.isEmpty else {
+        guard let join,
+              !join.tokenHash.isEmpty || !join.playerToken.isEmpty
+        else {
             guard !inGame, humanCapacity == 2,
                   !settings.hasPassword,
                   settings.visibility == .public,
@@ -2830,20 +3999,42 @@ final class RoomSession: NSObject, ObservableObject {
                 (slot: 1, at: Date())
             return true
         }
-        if join.playerToken == playerToken { return false }
-        if !roomID.isEmpty, !join.roomID.isEmpty,
-           join.roomID != roomID { return false }
+        // 신버전은 해시, 구버전은 토큰 원문에서 해시를 만든다.
+        let identity: String
+        let provisional: Bool
+        if !join.tokenHash.isEmpty {
+            guard join.tokenHash.count == 64,
+                  join.tokenHash.allSatisfy({ $0.isHexDigit }),
+                  join.tokenHash
+                      != RoomLimits.tokenHash(playerToken)
+            else { return false }
+            identity = join.tokenHash
+            provisional = true
+        } else {
+            guard RoomLimits.isValidToken(join.playerToken),
+                  join.playerToken != playerToken else { return false }
+            identity = RoomLimits.tokenHash(join.playerToken)
+            provisional = false
+            // 구버전은 초대 컨텍스트 패스워드로 여기서 확인한다.
+            if settings.hasPassword
+                || settings.visibility == .private {
+                guard !hostPassword.isEmpty,
+                      join.password == hostPassword else {
+                    return false
+                }
+            }
+        }
+        if !roomID.isEmpty {
+            guard join.roomID == roomID else { return false }
+        }
         if !roomNumber.isEmpty, !join.roomNumber.isEmpty,
            join.roomNumber != roomNumber { return false }
-        if settings.hasPassword || settings.visibility == .private {
-            guard !hostPassword.isEmpty,
-                  join.password == hostPassword else { return false }
-        }
-        let knownSlot = knownGuestSlots[join.playerToken]
+        let knownSlot = knownGuestSlots[identity]
         if inGame, knownSlot == nil { return false }
         let slot: Int?
         if let knownSlot, (1..<humanCapacity).contains(knownSlot),
-           peersBySlot[knownSlot] == nil {
+           peersBySlot[knownSlot] == nil,
+           !isSlotReserved(knownSlot, except: identity) {
             slot = knownSlot
         } else if inGame {
             slot = nil
@@ -2853,34 +4044,100 @@ final class RoomSession: NSObject, ObservableObject {
             }
         }
         guard let slot else { return false }
-        reservedSlots[join.playerToken] = (slot: slot, at: Date())
-        knownGuestSlots[join.playerToken] = slot
+        reservedSlots[identity] = (slot: slot, at: Date())
+        knownGuestSlots[identity] = slot
+        reservedTokenHashes[slot] = identity
+        if provisional,
+           settings.hasPassword || settings.visibility == .private {
+            unverifiedSlots.insert(slot)
+        } else {
+            unverifiedSlots.remove(slot)
+        }
         if let peer { slotByPeer[peer] = slot }
         var state = guestStates[slot] ?? RoomParticipant(slot: slot)
         let name = RoomLimits.cleanedName(join.deviceName)
         if !name.isEmpty { state.name = name }
         state.avatarIndex = RoomLimits.sanitizedAvatar(
             join.avatarIndex)
+        // 확인 전에는 준비 완료로 계산되지 않게 한다.
+        if provisional { state.ready = false }
         guestStates[slot] = state
         return true
     }
 
-    private func isSlotReserved(_ slot: Int) -> Bool {
-        reservedSlots.values.contains {
-            $0.slot == slot
-                && Date().timeIntervalSince($0.at) < 10
+    private func pruneExpiredReservations() {
+        // 초대 제한 시간(30초)과 같은 기간만 예약이 유효하다.
+        reservedSlots = reservedSlots.filter {
+            Date().timeIntervalSince($0.value.at) < 30
         }
+    }
+
+    private func isSlotReserved(_ slot: Int,
+                                except identity: String? = nil) -> Bool {
+        reservedSlots.contains { key, value in
+            value.slot == slot && key != identity
+                && Date().timeIntervalSince(value.at) < 30
+        }
+    }
+
+    // 디코딩 전 원본 검사: 중첩 깊이와 맵 노드 수 상한.
+    // 거대 그래프/후속 처리 중첩이 검증 전에 메인 액터를
+    // 오래 붙잡거나 재귀 디코딩에서 터지지 않게 한다.
+    static func rawPayloadIsSafe(_ data: Data) -> Bool {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for byte in data {
+            if inString {
+                if escaped {
+                    escaped = false
+                } else if byte == 0x5C { // backslash
+                    escaped = true
+                } else if byte == 0x22 { // quote
+                    inString = false
+                }
+                continue
+            }
+            switch byte {
+            case 0x22:
+                inString = true
+            case 0x7B, 0x5B: // { [
+                depth += 1
+                if depth > 256 { return false }
+            case 0x7D, 0x5D: // } ]
+                depth -= 1
+                if depth < 0 { return false }
+            default:
+                break
+            }
+        }
+        // 맵 노드마다 linkType이 하나씩 있다. 원본 맵은 수백 개
+        // 이하라 1,000개를 넘으면 거대 그래프로 본다.
+        let needle = Data("\"linkType\"".utf8)
+        var count = 0
+        var searchStart = data.startIndex
+        while searchStart < data.endIndex,
+              let found = data.range(
+                of: needle,
+                in: searchStart..<data.endIndex) {
+            count += 1
+            if count > 1000 { return false }
+            searchStart = found.upperBound
+        }
+        return depth == 0
     }
 }
 
 // MARK: - MultipeerConnectivity 델리게이트
 // 콜백은 임의 스레드에서 오므로 전부 메인 액터로 넘긴다.
+// 옛 세션/광고자/탐색기의 콜백은 동일성 검사로 버린다.
 
 extension RoomSession: MCSessionDelegate {
     nonisolated func session(_ session: MCSession,
                              peer peerID: MCPeerID,
                              didChange state: MCSessionState) {
         Task { @MainActor in
+            guard session === self.session else { return }
             switch state {
             case .connected:
                 self.handleConnected(peer: peerID)
@@ -2900,18 +4157,39 @@ extension RoomSession: MCSessionDelegate {
                              didReceive data: Data,
                              fromPeer peerID: MCPeerID) {
         Task { @MainActor in
+            guard session === self.session else { return }
             guard data.count <= RoomLimits.maxEnvelopeBytes else {
                 self.statusMessage = "너무 큰 메시지를 무시했어."
                 return
             }
             if self.invalidPeers.contains(peerID) { return }
             // 슬롯이 정해지지 않은 피어의 메시지는 받지 않는다.
-            // 게스트 쪽 호스트는 연결 때 슬롯 0으로 등록된다.
-            if self.slotByPeer[peerID] == nil { return }
+            guard let senderSlot = self.slotByPeer[peerID] else {
+                return
+            }
+            // 속도 제한: 피어당 10초에 300개까지만 받는다.
+            let now = Date()
+            var window = self.inboundWindow[peerID]
+                ?? (start: now, count: 0)
+            if now.timeIntervalSince(window.start) >= 10 {
+                window = (start: now, count: 0)
+            }
+            window.count += 1
+            self.inboundWindow[peerID] = window
+            guard window.count <= 300 else {
+                self.statusMessage = "메시지가 너무 빨라 일부를 무시했어."
+                return
+            }
+            guard let raw = RoomTransport.unwrap(data),
+                  raw.count <= RoomLimits.maxDecodedEnvelopeBytes,
+                  Self.rawPayloadIsSafe(raw) else {
+                self.statusMessage = "읽을 수 없는 메시지를 무시했어."
+                return
+            }
             let envelope: RoomEnvelope
             do {
                 envelope = try JSONDecoder().decode(
-                    RoomEnvelope.self, from: data)
+                    RoomEnvelope.self, from: raw)
             } catch {
                 self.statusMessage = "읽을 수 없는 메시지를 무시했어."
                 return
@@ -2921,30 +4199,49 @@ extension RoomSession: MCSessionDelegate {
                 self.statusMessage = "상대 앱 버전이 달라. 같은 빌드로 맞춰줘."
                 return
             }
-            self.lastHeardAt = Date()
+            // 빈 ID로는 중복 방지를 우회할 수 없다.
+            guard !envelope.messageID.isEmpty,
+                  envelope.messageID.count <= 64,
+                  (0...RoomLimits.maxSeq).contains(envelope.senderSeq)
+            else { return }
+            self.lastHeardAt = now
+            self.lastHeardBySlot[senderSlot] = now
             self.heartbeatStale = false
+            self.disconnectedSlots.remove(senderSlot)
+            self.syncDisconnectedSlots()
             // 중복 방지: 재전송된 중요 메시지는 ack만 다시
             // 보내고 두 번 처리하지 않는다.
-            if !envelope.messageID.isEmpty,
-               self.seenMessageIDSet.contains(envelope.messageID) {
+            if self.seenMessageIDSet.contains(envelope.messageID) {
                 if envelope.message.needsAck {
-                    self.send(.ack(messageID: envelope.messageID))
+                    self.send(.ack(messageID: envelope.messageID),
+                              toSlots: [senderSlot])
                 }
                 return
             }
-            if !envelope.messageID.isEmpty {
-                self.seenMessageIDSet.insert(envelope.messageID)
-                self.seenMessageIDs.append(envelope.messageID)
-                if self.seenMessageIDs.count > 512 {
-                    let drop = self.seenMessageIDs.prefix(
-                        self.seenMessageIDs.count - 512)
-                    self.seenMessageIDSet.subtract(drop)
-                    self.seenMessageIDs.removeFirst(drop.count)
-                }
+            // 보낸 순서가 거꾸로 온 재전송(중복 기록에서 밀려난
+            // 옛 메시지 포함)은 처리하지 않는다.
+            if envelope.senderSeq > 0,
+               let last = self.lastSenderSeqBySlot[senderSlot],
+               envelope.senderSeq <= last {
+                return
             }
-            self.handle(envelope.message, from: peerID)
+            let accepted = self.handle(envelope.message, from: peerID)
+            guard accepted else { return }
+            if envelope.senderSeq > 0 {
+                self.lastSenderSeqBySlot[senderSlot] =
+                    envelope.senderSeq
+            }
+            self.seenMessageIDSet.insert(envelope.messageID)
+            self.seenMessageIDs.append(envelope.messageID)
+            if self.seenMessageIDs.count
+                > RoomLimits.maxSeenMessageIDs {
+                let drop = self.seenMessageIDs.prefix(
+                    self.seenMessageIDs.count
+                        - RoomLimits.maxSeenMessageIDs)
+                self.seenMessageIDSet.subtract(drop)
+                self.seenMessageIDs.removeFirst(drop.count)
+            }
             if envelope.message.needsAck,
-               !envelope.messageID.isEmpty,
                let slot = self.slotByPeer[peerID] {
                 self.send(.ack(messageID: envelope.messageID),
                           toSlots: [slot])
@@ -2976,6 +4273,10 @@ extension RoomSession: MCNearbyServiceAdvertiserDelegate {
         withContext context: Data?,
         invitationHandler: @escaping (Bool, MCSession?) -> Void) {
         Task { @MainActor in
+            guard advertiser === self.advertiser else {
+                invitationHandler(false, nil)
+                return
+            }
             if self.shouldAcceptInvitation(context: context,
                                            from: peerID) {
                 invitationHandler(true, self.session)
@@ -2989,6 +4290,7 @@ extension RoomSession: MCNearbyServiceAdvertiserDelegate {
         _ advertiser: MCNearbyServiceAdvertiser,
         didNotStartAdvertisingPeer error: Error) {
         Task { @MainActor in
+            guard advertiser === self.advertiser else { return }
             self.statusMessage = "방을 열 수 없어. 로컬 네트워크 권한과 와이파이를 확인해줘."
         }
     }
@@ -2999,9 +4301,12 @@ extension RoomSession: MCNearbyServiceBrowserDelegate {
                              foundPeer peerID: MCPeerID,
                              withDiscoveryInfo info: [String: String]?) {
         Task { @MainActor in
-            guard info?["app"] == "4LEAF" else { return }
+            guard browser === self.browser,
+                  info?["app"] == "4LEAF" else { return }
             var host = FoundHost(peer: peerID)
-            host.roomID = info?["room"] ?? ""
+            host.protocolVersion = Int(info?["ver"] ?? "") ?? 1
+            host.roomID = RoomLimits.cleaned(
+                info?["room"] ?? "", maxLength: 64)
             host.title = RoomLimits.cleaned(
                 info?["title"] ?? "",
                 maxLength: RoomLimits.roomTitle)
@@ -3046,6 +4351,7 @@ extension RoomSession: MCNearbyServiceBrowserDelegate {
     nonisolated func browser(_ browser: MCNearbyServiceBrowser,
                              lostPeer peerID: MCPeerID) {
         Task { @MainActor in
+            guard browser === self.browser else { return }
             self.foundHosts.removeAll { $0.peer == peerID }
         }
     }
@@ -3053,6 +4359,7 @@ extension RoomSession: MCNearbyServiceBrowserDelegate {
     nonisolated func browser(_ browser: MCNearbyServiceBrowser,
                              didNotStartBrowsingForPeers error: Error) {
         Task { @MainActor in
+            guard browser === self.browser else { return }
             self.statusMessage = "방을 찾을 수 없어. 로컬 네트워크 권한과 와이파이를 확인해줘."
         }
     }
@@ -3063,8 +4370,13 @@ extension RoomSession: MCNearbyServiceBrowserDelegate {
 struct RoomLobbyView: View {
     @EnvironmentObject private var store: ArchiveStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var session = RoomSession()
-    @State private var deviceName = UIDevice.current.name
+    // 이름은 기기에 저장해 로비 재진입마다 초기화되지 않게 한다.
+    // 기기 모델명(iPhone/iPad)만으로 겹치지 않게 수정값을 쓴다.
+    @State private var deviceName =
+        UserDefaults.standard.string(forKey: "4leaf.room.deviceName")
+        ?? ""
     @State private var myRoster: [Chessman] = []
     @State private var showingPartySelection = false
     @State private var navigateToGame = false
@@ -3085,7 +4397,15 @@ struct RoomLobbyView: View {
         PartyRules.isValid(roster: myRoster, budget: settings.budget)
     }
     private var overlapIDs: Set<Int> {
-        Set(myRoster.map(\.id)).intersection(session.peerPartyIDs)
+        // 슬롯 1번만이 아니라 다른 사람 전원과 겹침을 본다.
+        let mine = Set(myRoster.map(\.id))
+        var others = Set(session.peerPartyIDs)
+        for participant in session.participants
+        where !participant.isComputer
+            && participant.slot != session.localPlayerIndex {
+            others.formUnion(participant.partyIDs)
+        }
+        return mine.intersection(others)
     }
     private var canReady: Bool {
         session.isConnected && rosterValid && overlapIDs.isEmpty
@@ -3151,13 +4471,34 @@ struct RoomLobbyView: View {
             }
         }
         .onAppear {
+            if session.role == .none { prepare() }
+            // 앱 재시작 뒤 시작된 방으로 돌아간다.
+            if session.restoreRejoinIfNeeded() {
+                session.resumeRejoinBrowsing()
+                navigateToGame = true
+                return
+            }
             // 게임이 끝나고 돌아온 경우 이전 파티 표시를 비운다.
             if session.role == .none { myRoster = [] }
             if settings.mapID == 0, let first = store.maps.first {
                 var initial = settings
                 initial.mapID = first.id
+                if let info = store.maps.first(
+                    where: { $0.id == first.id }) {
+                    initial.mapCategory = info.category
+                }
                 // 호스트가 되기 전 기본값이라 전파는 하지 않는다.
                 session.settings = initial
+            }
+        }
+        .onChange(of: scenePhase) { phase in
+            session.handleScenePhase(active: phase == .active)
+        }
+        .onChange(of: deviceName) { name in
+            let clean = RoomLimits.cleanedName(name)
+            if !clean.isEmpty {
+                UserDefaults.standard.set(
+                    clean, forKey: "4leaf.room.deviceName")
             }
         }
         .onChange(of: session.setup) { setup in
@@ -3181,12 +4522,11 @@ struct RoomLobbyView: View {
         ZStack {
             DiceTheme.deep
             // 원작 대기실 배경(D1WaitRoom.gif). 없으면 보라색 폴백.
+            // 800x540 배경을 무대 아래쪽에 맞춰 둔다(위 60은 상단 바).
             DiceResourceImage(entry: "Gif/D1WaitRoom.gif")
                 .scaledToFit()
                 .frame(width: 800, height: 540)
-                .offset(y: 25)
-                .opacity(0.85)
-            Rectangle().fill(DiceTheme.deep.opacity(0.18))
+                .offset(y: 30)
             VStack(spacing: 0) {
                 topBar.frame(height: 50)
                 HStack(alignment: .top, spacing: 10) {
@@ -3252,6 +4592,8 @@ struct RoomLobbyView: View {
             if session.role != .none {
                 session.leave()
                 myRoster = []
+                roomPassword = ""
+                joinPassword = ""
             } else {
                 dismiss()
             }
@@ -3313,6 +4655,7 @@ struct RoomLobbyView: View {
                     } else if session.role == .none {
                         TextField("내 이름", text: $deviceName)
                             .textFieldStyle(.roundedBorder)
+                            .autocorrectionDisabled(true)
                             .font(.system(size: 13))
                             .frame(width: 118)
                     }
@@ -3334,6 +4677,7 @@ struct RoomLobbyView: View {
                     if session.role == .none || session.isHost {
                         TextField("방제", text: $roomTitle)
                             .textFieldStyle(.roundedBorder)
+                            .autocorrectionDisabled(true)
                             .font(.system(size: 13))
                             .foregroundStyle(.black)
                             .frame(width: 200)
@@ -3382,6 +4726,7 @@ struct RoomLobbyView: View {
                         .controlSize(.small)
                         SecureField("패스워드", text: $roomPassword)
                             .textFieldStyle(.roundedBorder)
+                            .autocorrectionDisabled(true)
                             .font(.system(size: 13))
                             .foregroundStyle(.black)
                             .frame(width: 118)
@@ -3398,6 +4743,7 @@ struct RoomLobbyView: View {
                     Image(systemName: "house.fill")
                         .font(.system(size: 34))
                         .foregroundStyle(.orange)
+                        .accessibilityHidden(true)
                     Button("다시만들기") {
                         myRoster = []
                         if session.role != .none {
@@ -3408,6 +4754,7 @@ struct RoomLobbyView: View {
                     .font(.system(size: 16, weight: .heavy))
                     .foregroundStyle(DiceTheme.accent)
                     .buttonStyle(.plain)
+                    .accessibilityLabel("파티 다시 만들기")
                     Spacer()
                 }
                 .frame(height: 42)
@@ -3448,7 +4795,9 @@ struct RoomLobbyView: View {
     // 오른쪽 큰 패널은 상태와 무관하게 CHESSMAN INFO 표 구도를
     // 유지한다. 방 찾기 중에는 표 자리에 찾은 방 목록이 뜬다.
     private var rightPanel: some View {
-        roomPanel(title: "CHESSMAN INFO") {
+        roomPanel(title: session.role == .guest
+                  && !session.isConnected
+                  ? "ROOM SELECT" : "CHESSMAN INFO") {
             chessmanContent
         }
     }
@@ -3459,7 +4808,9 @@ struct RoomLobbyView: View {
 
     private var chessmanContent: some View {
         VStack(spacing: 4) {
-            ChessmanTableHeader()
+            if !(session.role == .guest && !session.isConnected) {
+                ChessmanTableHeader()
+            }
             Group {
                 if session.role == .guest, !session.isConnected {
                     foundRoomsContent
@@ -3558,10 +4909,12 @@ struct RoomLobbyView: View {
                 }
                 TextField("방제·방장·방번호 검색", text: $roomSearch)
                     .textFieldStyle(.roundedBorder)
+                            .autocorrectionDisabled(true)
                     .font(.system(size: 13))
                     .foregroundStyle(.black)
                 SecureField("비공개 방 패스워드", text: $joinPassword)
                     .textFieldStyle(.roundedBorder)
+                            .autocorrectionDisabled(true)
                     .font(.system(size: 13))
                     .foregroundStyle(.black)
                 ForEach(session.filteredHosts(query: roomSearch)) { host in
@@ -3668,11 +5021,10 @@ struct RoomLobbyView: View {
                         }
                     }
                     .frame(width: 160, height: 44)
-                    .opacity(session.isHost
-                             ? (canStart ? 1 : 0.45) : 0.65)
                 }
                 .buttonStyle(.plain)
                 .disabled(!canStart)
+                .accessibilityLabel("게임 시작")
                 DieView(value: 5, size: 38)
             }
         }
@@ -3682,9 +5034,11 @@ struct RoomLobbyView: View {
 
     private var startHint: String {
         if session.isHost {
-            if canStart { return "둘 다 준비됐어. START를 눌러줘." }
+            if canStart {
+                return "사람 \(settings.humanCount)명 전원 준비됐어. START를 눌러줘."
+            }
             if session.isConnected {
-                return "둘 다 파티를 고르고 준비를 누르면 시작할 수 있어."
+                return "사람 \(settings.humanCount)명이 다 들어와 파티를 고르고 준비를 누르면 시작할 수 있어."
             }
             return "상대가 들어오길 기다리는 중이야."
         }
@@ -3730,7 +5084,7 @@ struct RoomLobbyView: View {
                                     session.fingerprintMismatch
                                         ? .orange : .black.opacity(0.75))
                         }
-                        if session.chatLog.isEmpty,
+                        if session.chatEntries.isEmpty,
                            session.statusMessage.isEmpty {
                             Text(session.role == .none
                                  ? "컴퓨터1 : [안내] 같은 와이파이에서 방을 만들거나 찾아줘."
@@ -3738,10 +5092,8 @@ struct RoomLobbyView: View {
                                 .font(.system(size: 13))
                                 .foregroundStyle(.black.opacity(0.75))
                         }
-                        ForEach(Array(session.chatLog.suffix(20)
-                                        .enumerated()),
-                                id: \.offset) { _, line in
-                            Text(line)
+                        ForEach(session.chatEntries) { entry in
+                            Text(entry.displayLine)
                                 .font(.system(size: 14))
                                 .foregroundStyle(.black)
                         }
@@ -3754,7 +5106,7 @@ struct RoomLobbyView: View {
                 .onAppear {
                     proxy.scrollTo("chatBottom", anchor: .bottom)
                 }
-                .onChange(of: session.chatLog.count) { _ in
+                .onChange(of: session.chatEntries.last?.id) { _ in
                     proxy.scrollTo("chatBottom", anchor: .bottom)
                 }
             }
@@ -3762,6 +5114,7 @@ struct RoomLobbyView: View {
             HStack(spacing: 8) {
                 TextField("채팅 입력", text: $chatText)
                     .textFieldStyle(.roundedBorder)
+                            .autocorrectionDisabled(true)
                     .font(.system(size: 14))
                     .foregroundStyle(.black)
                     .disabled(!session.isConnected)
@@ -3817,30 +5170,51 @@ struct RoomLobbyView: View {
     // 방 만들기/찾기 전에는 내가 1P 자리에 이름 입력값으로 뜬다.
     private func playerRowData(slot: Int)
         -> (name: String, summon: String, ready: Bool?) {
-        let isMe = session.role == .none
-            ? slot == 0 : slot == session.localPlayerIndex
-        switch slot {
-        case 0, 1:
-            if isMe {
+        let byID = Dictionary(uniqueKeysWithValues:
+            store.chessmen().map { ($0.id, $0) })
+        func summonText(_ ids: [Int]) -> String {
+            let total = ids.compactMap { byID[$0]?.summonPoint }
+                .reduce(0, +)
+            return ids.isEmpty ? "-" : "\(total)"
+        }
+        if session.role == .none {
+            if slot == 0 {
                 let trimmed = deviceName
                     .trimmingCharacters(in: .whitespaces)
-                let myName = session.role == .none && !trimmed.isEmpty
-                    ? trimmed : session.deviceName
-                return (myName + " (나)",
-                        session.role == .none || myRoster.isEmpty
-                            ? "-" : "\(PartyRules.totalSummonPoint(myRoster))",
-                        session.role == .none ? nil : session.myReady)
-            } else if session.isConnected {
-                return (session.peerName,
-                        peerRoster.isEmpty
-                            ? "-" : "\(PartyRules.totalSummonPoint(peerRoster))",
-                        session.peerReady)
-            } else {
+                return (trimmed.isEmpty ? "나" : trimmed + " (나)",
+                        myRoster.isEmpty
+                            ? "-"
+                            : "\(PartyRules.totalSummonPoint(myRoster))",
+                        nil)
+            }
+            if slot < settings.humanCount {
                 return ("대기 중", "-", nil)
             }
-        default:
-            return ("컴퓨터\(slot - 1)", "-", nil)
+            return ("컴퓨터 \(slot - settings.humanCount + 1)",
+                    "-", nil)
         }
+        if slot == session.localPlayerIndex {
+            return (session.deviceName + " (나)",
+                    myRoster.isEmpty
+                        ? "-"
+                        : "\(PartyRules.totalSummonPoint(myRoster))",
+                    session.myReady)
+        }
+        if let participant = session.participants.first(
+            where: { $0.slot == slot }) {
+            if participant.isComputer {
+                return (participant.name, "-", nil)
+            }
+            let waiting = !participant.connected
+                && participant.partyIDs.isEmpty
+            return (waiting ? "대기 중" : participant.name,
+                    summonText(participant.partyIDs),
+                    waiting ? nil : participant.ready)
+        }
+        if slot < settings.humanCount {
+            return ("대기 중", "-", nil)
+        }
+        return ("컴퓨터 \(slot - settings.humanCount + 1)", "-", nil)
     }
 
     @ViewBuilder
@@ -3875,7 +5249,9 @@ struct RoomLobbyView: View {
             .frame(width: 132, alignment: .leading)
             Text(active ? row.summon : "")
                 .frame(width: 58)
-            if active, session.isHost, settings.style == .team {
+            if active, settings.style == .team,
+               slot < settings.humanCount,
+               session.isHost || slot == session.localPlayerIndex {
                 Picker("팀", selection: teamBinding(slot: slot)) {
                     Text("나홀로").tag(-1)
                     ForEach(0..<4, id: \.self) { team in
@@ -3905,8 +5281,10 @@ struct RoomLobbyView: View {
     }
 
     private func sendChat() {
-        session.sendChat(chatText)
-        chatText = ""
+        // 전송 실패 시 초안을 지우지 않는다.
+        if session.sendChat(chatText) {
+            chatText = ""
+        }
     }
 
     private var mapName: String {
@@ -4040,7 +5418,11 @@ struct RoomLobbyView: View {
                 uniqueKeysWithValues: store.chessmen().map {
                     ($0.id, $0)
                 }),
-            validCardIDs: Set(store.cardPool().map(\.id)))
+            validCardIDs: Set(store.cardPool().map(\.id)),
+            mapCategories: Dictionary(
+                uniqueKeysWithValues: store.maps.map {
+                    ($0.id, $0.category)
+                }))
     }
 
     private func startGame() {
@@ -4069,8 +5451,12 @@ struct RoomLobbyView: View {
         if Set(names).count != names.count {
             names = humans.map { "\($0.name) (\($0.slot + 1)P)" }
         }
-        names += (0..<max(0, computerCount)).map {
-            "컴퓨터 \($0 + 1)"
+        for index in 0..<max(0, computerCount) {
+            var computerName = "컴퓨터 \(index + 1)"
+            if names.contains(computerName) {
+                computerName += " (\(names.count + 1)P)"
+            }
+            names.append(computerName)
         }
         let setup = RoomGameSetup(
             mapID: settings.mapID, seed: seed,

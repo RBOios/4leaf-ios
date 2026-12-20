@@ -15,7 +15,10 @@ import AVFoundation
 @MainActor
 final class SoundManager: NSObject, ObservableObject {
     @Published var soundEnabled: Bool {
-        didSet { UserDefaults.standard.set(soundEnabled, forKey: "soundOn") }
+        didSet {
+            UserDefaults.standard.set(soundEnabled, forKey: "soundOn")
+            if !soundEnabled { stopAllEffects() }
+        }
     }
     @Published var bgmEnabled: Bool {
         didSet {
@@ -23,7 +26,7 @@ final class SoundManager: NSObject, ObservableObject {
             if bgmEnabled {
                 if let currentBGM { playBGM(entry: currentBGM) }
             } else {
-                stopBGM()
+                stopBGM(preserveResume: true)
             }
         }
     }
@@ -32,19 +35,47 @@ final class SoundManager: NSObject, ObservableObject {
     @Published var musicVolume: Double {
         didSet {
             UserDefaults.standard.set(musicVolume, forKey: "musicVolume")
-            bgmPlayer?.volume = Float(max(0, min(10, musicVolume)) / 10 * 0.9)
+            bgmPlayer?.volume = Self.bgmVolume(musicVolume)
         }
     }
     @Published var soundVolume: Double {
-        didSet { UserDefaults.standard.set(soundVolume, forKey: "soundVolume") }
+        didSet {
+            UserDefaults.standard.set(soundVolume, forKey: "soundVolume")
+            // 재생 중인 효과음에도 즉시 반영한다.
+            for player in effectPlayers {
+                let base = effectBaseVolumes[
+                    ObjectIdentifier(player)] ?? 0.85
+                player.volume = base * Self.effectScale(soundVolume)
+            }
+        }
+    }
+
+    private static func sanitizedVolume(_ value: Double) -> Double {
+        value.isFinite ? max(0, min(10, value)) : 0
+    }
+
+    private static func bgmVolume(_ value: Double) -> Float {
+        Float(sanitizedVolume(value) / 10 * 0.9)
+    }
+
+    private static func effectScale(_ value: Double) -> Float {
+        Float(sanitizedVolume(value) / 10)
     }
 
     private var archive: DiceArchive?
     private var effectPlayers: [AVAudioPlayer] = []
+    private var effectBaseVolumes: [ObjectIdentifier: Float] = [:]
+    private var effectDurations: [String: TimeInterval] = [:]
+    private var lastBattleDiceAt: Date?
     private var effectDataCache: [String: Data] = [:]
     private var failedEffectEntries: Set<String> = []
     private var bgmPlayer: AVAudioPlayer?
     private var bgmDataCache: [String: Data] = [:]
+    private var bgmCacheOrder: [String] = []
+    private var failedBGMEntries: Set<String> = []
+    private var bgmResumeEntry: String?
+    private var bgmResumePosition: TimeInterval = 0
+    private var bgmLoopTask: Task<Void, Never>?
     // 캐시된 BGM 중 MP3 렌더링본인 항목. 전투곡 반복 시작점은
     // 04번 MP3 기준이라 MIDI 신스 폴백에는 적용하지 않는다.
     private var bgmMP3Entries: Set<String> = []
@@ -59,8 +90,10 @@ final class SoundManager: NSObject, ObservableObject {
         let defaults = UserDefaults.standard
         soundEnabled = defaults.object(forKey: "soundOn") as? Bool ?? true
         bgmEnabled = defaults.object(forKey: "musicOn") as? Bool ?? true
-        musicVolume = defaults.object(forKey: "musicVolume") as? Double ?? 5
-        soundVolume = defaults.object(forKey: "soundVolume") as? Double ?? 8
+        musicVolume = Self.sanitizedVolume(
+            defaults.object(forKey: "musicVolume") as? Double ?? 5)
+        soundVolume = Self.sanitizedVolume(
+            defaults.object(forKey: "soundVolume") as? Double ?? 8)
         super.init()
         NotificationCenter.default.addObserver(
             self, selector: #selector(handleInterruption(_:)),
@@ -69,10 +102,16 @@ final class SoundManager: NSObject, ObservableObject {
 
     func setArchive(_ archive: DiceArchive?) {
         self.archive = archive
+        stopAllEffects()
         effectDataCache = [:]
+        effectDurations = [:]
         failedEffectEntries = []
         bgmDataCache = [:]
+        bgmCacheOrder = []
+        failedBGMEntries = []
         bgmMP3Entries = []
+        bgmResumeEntry = nil
+        bgmResumePosition = 0
         stopBGM()
         currentBGM = nil
     }
@@ -80,10 +119,15 @@ final class SoundManager: NSObject, ObservableObject {
     // 무음 스위치에서도 소리가 나도록 .playback 카테고리를 쓴다.
     private func configureSession() {
         guard !sessionConfigured else { return }
-        sessionConfigured = true
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .default)
-        try? session.setActive(true)
+        do {
+            try session.setCategory(.playback, mode: .default)
+            try session.setActive(true)
+            sessionConfigured = true
+        } catch {
+            // 실패하면 래치하지 않고 다음 재생에서 다시 시도한다.
+            sessionConfigured = false
+        }
     }
 
     // MARK: 효과음
@@ -127,9 +171,8 @@ final class SoundManager: NSObject, ObservableObject {
         switch attribute {
         case .cup:
             entries = ["SND/2137.snd"]
-        case .disk:
-            entries = ["SND/2163.snd"]
-        case .sword, .wand, .some(.none), nil:
+        // 2163은 마장기 공격음이라 디스크 폴백으로 쓰지 않는다.
+        case .disk, .sword, .wand, .some(.none), nil:
             entries = []
         }
         if !entries.isEmpty {
@@ -141,7 +184,21 @@ final class SoundManager: NSObject, ObservableObject {
     // 슬롯 12 굴리기 애니메이션의 종류 1 소리 이벤트
     // 2125다. 맵 이동 주사위 소리와 구분한다.
     func playBattleDice() {
+        let now = Date()
+        if let lastBattleDiceAt,
+           now.timeIntervalSince(lastBattleDiceAt) < 0.25 {
+            return
+        }
+        lastBattleDiceAt = now
         playEntry("SND/2125.snd", volume: 1.0)
+    }
+
+    // 건너뛰기/끄기: 예약 큐와 재생 중 효과음을 모두 멈춘다.
+    func stopAllEffects() {
+        queuedCueGeneration += 1
+        for player in effectPlayers { player.stop() }
+        effectPlayers = []
+        effectBaseVolumes = [:]
     }
 
     private func playEntry(_ entry: String, volume: Float) {
@@ -161,11 +218,25 @@ final class SoundManager: NSObject, ObservableObject {
         }
         configureSession()
         effectPlayers.removeAll { !$0.isPlaying }
-        guard let player = try? AVAudioPlayer(data: data) else { return }
-        player.volume = volume * Float(max(0, min(10, soundVolume)) / 8)
+        effectBaseVolumes = effectBaseVolumes.filter { key, _ in
+            effectPlayers.contains { ObjectIdentifier($0) == key }
+        }
+        // 동시재생 상한. 넘치면 가장 오래된 것부터 멈춘다.
+        while effectPlayers.count >= 16 {
+            let oldest = effectPlayers.removeFirst()
+            oldest.stop()
+            effectBaseVolumes[ObjectIdentifier(oldest)] = nil
+        }
+        guard let player = try? AVAudioPlayer(data: data) else {
+            failedEffectEntries.insert(entry)
+            return
+        }
+        effectDurations[entry] = player.duration
+        player.volume = min(1, volume * Self.effectScale(soundVolume))
         player.prepareToPlay()
         player.play()
         effectPlayers.append(player)
+        effectBaseVolumes[ObjectIdentifier(player)] = volume
     }
 
     // 한 행동에서 여러 이벤트가 나오면 짧은 간격으로 이어 재생한다.
@@ -177,19 +248,25 @@ final class SoundManager: NSObject, ObservableObject {
         // 전부 재생한다. 건너뛰기 때는 세대를 올려
         // 아직 안 나온 큐를 버린다.
         let generation = queuedCueGeneration
+        var delay: TimeInterval = 0
         for (index, cue) in deduped.enumerated() {
             if index == 0 {
                 play(cue)
             } else {
+                let scheduled = delay
                 Task { [weak self] in
                     try? await Task.sleep(
-                        nanoseconds: UInt64(160_000_000 * index))
+                        nanoseconds: UInt64(scheduled * 1_000_000_000))
                     guard let self,
                           generation == self.queuedCueGeneration
                     else { return }
                     self.play(cue)
                 }
             }
+            // 간격은 고정값이 아니라 효과음 길이를 따른다.
+            let duration = Self.effectEntry(for: cue)
+                .flatMap { effectDurations[$0] } ?? 0.3
+            delay += min(0.5, max(0.12, duration))
         }
     }
 
@@ -269,24 +346,58 @@ final class SoundManager: NSObject, ObservableObject {
         playBGM(entry: "MIDI/06.mid") // D1 Lose Groove
     }
 
+    private func cacheBGM(data: Data, entry: String, isMP3: Bool) {
+        bgmDataCache[entry] = data
+        if isMP3 {
+            bgmMP3Entries.insert(entry)
+        } else {
+            bgmMP3Entries.remove(entry)
+        }
+        bgmCacheOrder.removeAll { $0 == entry }
+        bgmCacheOrder.append(entry)
+        // 개수·바이트 상한. 현재 곡은 지우지 않는다.
+        while bgmCacheOrder.count > 4
+            || bgmDataCache.values.reduce(0, { $0 + $1.count })
+                > 64 * 1024 * 1024 {
+            guard let victim = bgmCacheOrder.first(
+                where: { $0 != entry && $0 != playingBGMEntry })
+            else { break }
+            bgmCacheOrder.removeAll { $0 == victim }
+            bgmDataCache[victim] = nil
+            bgmMP3Entries.remove(victim)
+        }
+    }
+
     func playBGM(entry: String) {
         currentBGM = entry
         guard bgmEnabled, let archive else { return }
         if bgmPlayer?.isPlaying == true, playingBGMEntry == entry { return }
+        if failedBGMEntries.contains(entry) {
+            currentBGM = playingBGMEntry
+            return
+        }
         configureSession()
         if let cached = bgmDataCache[entry] {
-            startBGM(data: cached, entry: entry)
+            if !startBGM(data: cached, entry: entry) {
+                failedBGMEntries.insert(entry)
+                currentBGM = playingBGMEntry
+            }
             return
         }
         // 같은 번호의 MP3 렌더링본이 pak에 있으면 신스보다 우선한다.
         let mp3Entry = entry.replacingOccurrences(of: ".mid", with: ".mp3")
         if let mp3 = try? archive.entryData(mp3Entry) {
-            bgmDataCache[entry] = mp3
-            bgmMP3Entries.insert(entry)
-            startBGM(data: mp3, entry: entry)
+            cacheBGM(data: mp3, entry: entry, isMP3: true)
+            if startBGM(data: mp3, entry: entry) { return }
+            // MP3가 재생 불가면 MIDI 신스로 폴백한다.
+            bgmDataCache[entry] = nil
+            bgmMP3Entries.remove(entry)
+        }
+        guard let midi = try? archive.entryData(entry) else {
+            failedBGMEntries.insert(entry)
+            currentBGM = playingBGMEntry
             return
         }
-        guard let midi = try? archive.entryData(entry) else { return }
         bgmRenderToken += 1
         let token = bgmRenderToken
         Task { [weak self] in
@@ -294,19 +405,30 @@ final class SoundManager: NSObject, ObservableObject {
                 MidiSynth.renderWav(midi: midi)
             }.value
             guard let self, self.bgmRenderToken == token,
-                  self.currentBGM == entry, let wav else { return }
-            self.bgmDataCache[entry] = wav
-            self.bgmMP3Entries.remove(entry)
-            if self.bgmEnabled {
-                self.startBGM(data: wav, entry: entry)
+                  self.currentBGM == entry else { return }
+            guard let wav else {
+                self.failedBGMEntries.insert(entry)
+                self.currentBGM = self.playingBGMEntry
+                return
+            }
+            self.cacheBGM(data: wav, entry: entry, isMP3: false)
+            if self.bgmEnabled,
+               !self.startBGM(data: wav, entry: entry) {
+                self.failedBGMEntries.insert(entry)
+                self.currentBGM = self.playingBGMEntry
             }
         }
     }
 
     private var playingBGMEntry: String?
 
-    private func startBGM(data: Data, entry: String) {
-        guard let player = try? AVAudioPlayer(data: data) else { return }
+    @discardableResult
+    private func startBGM(data: Data, entry: String) -> Bool {
+        guard let player = try? AVAudioPlayer(data: data) else {
+            return false
+        }
+        bgmLoopTask?.cancel()
+        bgmLoopTask = nil
         bgmPlayer?.delegate = nil
         bgmPlayer?.stop()
         // BGM은 MP3/MIDI 신스 모두 끝나면 반복 재생한다.
@@ -315,9 +437,17 @@ final class SoundManager: NSObject, ObservableObject {
         // numberOfLoops를 0으로 두고 재생 종료 콜백에서
         // 반복 시작점으로 되감아 다시 재생한다. 다른 곡은
         // 기존대로 곡 전체를 반복한다.
-        if entry == "MIDI/04.mid", bgmMP3Entries.contains(entry),
-           player.duration > Self.battleBGMLoopStart {
-            bgmLoopStart = Self.battleBGMLoopStart
+        // MP3 머리 무음/전투 반복 시작점. 02는 0.27초,
+        // 03은 0.23초 무음 뒤에 시작한다.
+        let loopStarts: [String: TimeInterval] = [
+            "MIDI/04.mid": Self.battleBGMLoopStart,
+            "MIDI/02.mid": 0.27,
+            "MIDI/03.mid": 0.23,
+        ]
+        if bgmMP3Entries.contains(entry),
+           let loopStart = loopStarts[entry],
+           player.duration > loopStart {
+            bgmLoopStart = loopStart
             player.numberOfLoops = 0
             player.delegate = self
         } else {
@@ -325,11 +455,50 @@ final class SoundManager: NSObject, ObservableObject {
             player.numberOfLoops = -1
             player.delegate = nil
         }
-        player.volume = Float(max(0, min(10, musicVolume)) / 10 * 0.9)
+        player.volume = Self.bgmVolume(musicVolume)
+        // BGM을 껐다 켜면 같은 곡은 멈춘 위치에서 잇는다.
+        if bgmResumeEntry == entry, bgmResumePosition > 0,
+           bgmResumePosition < player.duration {
+            player.currentTime = bgmResumePosition
+        } else if entry != "MIDI/04.mid",
+                  bgmMP3Entries.contains(entry),
+                  let loopStart = loopStarts[entry],
+                  player.duration > loopStart {
+            player.currentTime = loopStart
+        }
+        bgmResumeEntry = nil
+        bgmResumePosition = 0
         player.prepareToPlay()
         player.play()
         bgmPlayer = player
         playingBGMEntry = entry
+        scheduleLoseBGMLoop(player: player, entry: entry)
+        return true
+    }
+
+    // 패배곡 06 MP3는 65.83초부터 끝까지 무음이라 그
+    // 지점에서 처음으로 되돌려 반복한다.
+    private func scheduleLoseBGMLoop(
+        player: AVAudioPlayer, entry: String
+    ) {
+        guard entry == "MIDI/06.mid",
+              bgmMP3Entries.contains(entry),
+              player.duration > 66 else { return }
+        let playerID = ObjectIdentifier(player)
+        let remaining = max(0.1, 65.83 - player.currentTime)
+        bgmLoopTask = Task { [weak self] in
+            try? await Task.sleep(
+                nanoseconds: UInt64(remaining * 1_000_000_000))
+            guard let self, !Task.isCancelled,
+                  self.bgmEnabled,
+                  let current = self.bgmPlayer,
+                  ObjectIdentifier(current) == playerID,
+                  self.playingBGMEntry == entry else { return }
+            current.currentTime = 0
+            current.prepareToPlay()
+            current.play()
+            self.scheduleLoseBGMLoop(player: current, entry: entry)
+        }
     }
 
     // 반복 시작점이 있는 곡(전투 BGM 04번 MP3)이 끝까지
@@ -339,7 +508,7 @@ final class SoundManager: NSObject, ObservableObject {
     private func restartBGMFromLoopStart(playerID: ObjectIdentifier) {
         guard bgmEnabled, let player = bgmPlayer,
               ObjectIdentifier(player) == playerID,
-              playingBGMEntry == "MIDI/04.mid",
+              playingBGMEntry != nil,
               let loopStart = bgmLoopStart,
               player.duration > loopStart else { return }
         player.currentTime = loopStart
@@ -353,15 +522,30 @@ final class SoundManager: NSObject, ObservableObject {
         if type == .ended {
             sessionConfigured = false
             configureSession()
-            if bgmEnabled, let currentBGM {
+            let optionsRaw = notification.userInfo?[
+                AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            let options = AVAudioSession.InterruptionOptions(
+                rawValue: optionsRaw)
+            if options.contains(.shouldResume),
+               bgmEnabled, let currentBGM {
+                if let player = bgmPlayer {
+                    bgmResumeEntry = playingBGMEntry
+                    bgmResumePosition = player.currentTime
+                }
                 playingBGMEntry = nil
                 playBGM(entry: currentBGM)
             }
         }
     }
 
-    private func stopBGM() {
+    private func stopBGM(preserveResume: Bool = false) {
         bgmRenderToken += 1
+        bgmLoopTask?.cancel()
+        bgmLoopTask = nil
+        if preserveResume, let player = bgmPlayer {
+            bgmResumeEntry = playingBGMEntry
+            bgmResumePosition = player.currentTime
+        }
         bgmPlayer?.delegate = nil
         bgmPlayer?.stop()
         bgmPlayer = nil
@@ -423,7 +607,7 @@ enum WavConverter {
         guard let format, let pcmData else { return nil }
         if format.code == 1 { return data }
         guard format.code == 2, format.channels >= 1, format.channels <= 2,
-              format.blockAlign > 0 else { return nil }
+              format.blockAlign >= format.channels * 7 else { return nil }
         let samples = decodeMsAdpcm(
             pcmData, channels: format.channels,
             blockAlign: format.blockAlign, coefficients: coefficients)
@@ -479,8 +663,11 @@ enum WavConverter {
             func step(_ channel: Int, _ nibble: Int) {
                 let coef = coefficients[min(predictor[channel], coefficients.count - 1)]
                 let signed = nibble < 8 ? nibble : nibble - 16
+                // 예측항은 산술 시프트가 아니라 0 방향 절단
+                // 나눗셈이 ffmpeg 디코딩과 일치한다.
                 let value = clamp16(
-                    ((sample1[channel] * coef.0 + sample2[channel] * coef.1) >> 8)
+                    ((sample1[channel] * coef.0
+                      + sample2[channel] * coef.1) / 256)
                         + signed * delta[channel])
                 channelSamples[channel].append(value)
                 sample2[channel] = sample1[channel]
@@ -570,7 +757,8 @@ enum MidiSynth {
         var peak: Float = 0
         for value in buffer { peak = max(peak, abs(value)) }
         let gain: Float = peak > 0.85 ? 0.85 / peak : 1
-        let fade = min(frames, sampleRate / 100)
+        // 반복마다 음량 골이 생기지 않게 클릭 방지 최소치만.
+        let fade = min(frames, sampleRate / 500)
         var samples: [Int16] = []
         samples.reserveCapacity(buffer.count)
         for frame in 0..<frames {
