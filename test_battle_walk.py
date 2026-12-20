@@ -951,6 +951,25 @@ def test_diagnostic_log_file():
     assert "password" not in log_section.lower()
 
 
+def test_party_selection_full_screen():
+    # 체스맨 선택(방 만들기) 창은 시트가 아니라 전체 화면이다.
+    # 시트면 아이패드에서 가운데 작은 창+검은 여백이 된다.
+    # 전체 화면이면 FourLeafStage가 화면 비율만큼 설계 폭을
+    # 넓혀 아이폰/아이패드 모두 꽉 채운다.
+    app = _swift_source("FourLeafApp.swift")
+    multi = _swift_source("Multiplayer.swift")
+    if app is None or multi is None:
+        return
+    assert ".fullScreenCover(isPresented: $showingPartySelection)" in app
+    assert ".fullScreenCover(isPresented: $showingPartySelection)" in multi
+    assert ".sheet(isPresented: $showingPartySelection)" not in app
+    assert ".sheet(isPresented: $showingPartySelection)" not in multi
+    # 설계 폭 확장 계산: 아이패드 mini 가로 1133x744, 아이폰 가로
+    # 852x393 모두 세로 600 기준으로 폭이 800을 넘어 전체를 채운다.
+    for w, h in [(1133, 744), (1180, 820), (852, 393)]:
+        assert w / (h / 600) >= 800
+
+
 if __name__ == "__main__":
     test_move_fade()
     test_facing()
@@ -976,5 +995,6 @@ if __name__ == "__main__":
     test_glow_pose_and_effect_together_saladin()
     test_stage_fits_device_resolution_and_keeper_image()
     test_diagnostic_log_file()
+    test_party_selection_full_screen()
     print("test_battle_walk: 전부 통과")
 

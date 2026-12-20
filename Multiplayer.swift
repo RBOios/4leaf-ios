@@ -3137,7 +3137,9 @@ struct RoomLobbyView: View {
                 BoardView(info: info, room: session, roomSetup: setup)
             }
         }
-        .sheet(isPresented: $showingPartySelection) {
+        // 방 대전 파티 선택도 전체 화면으로 띄운다(시트면
+        // 아이패드에서 가운데 작은 창이 된다).
+        .fullScreenCover(isPresented: $showingPartySelection) {
             PartySelectionView(
                 initialRoster: myRoster,
                 initialBudget: settings.budget,

@@ -2887,7 +2887,11 @@ struct BoardView: View {
             await runComputerTurns()
         }
         .toolbar(.hidden, for: .navigationBar)
-        .sheet(isPresented: $showingPartySelection) {
+        // 파티 선택은 원작 방 화면 전체 구도라 시트로 띄우면
+        // 아이패드에서 가운데 작은 창+검은 여백이 된다.
+        // 전체 화면으로 띄워 FourLeafStage가 아이폰/아이패드
+        // 화면 비율만큼 설계 폭을 넓혀 꽉 채우게 한다.
+        .fullScreenCover(isPresented: $showingPartySelection) {
             PartySelectionView(initialRoster: lastRoster,
                                initialBudget: lastBudget,
                                initialPlayerCount: lastPlayerCount,
