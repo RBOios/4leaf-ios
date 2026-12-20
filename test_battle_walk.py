@@ -441,8 +441,12 @@ def test_battle_facing():
         assert "Capsule()" not in effect_src
         assert "RadialGradient" not in effect_src
         assert "step.dx" in effect_src and "step.dy" in effect_src
-        # 캐릭 발밑이 대좌 윗면에 맞는다. winBattle 상판
-        # 중심 기준 컨테이너 y 76이다(기존 107은 앞면).
+        # 캐릭 발밑이 대좌 상판에 밀착한다. 원본
+        # winBattle #0 앵커(-112,-205)와 video4 대조로
+        # 전투 원점은 stage y 약 269, 보드 y 239다.
+        # 컨테이너 중심 y 247 안 발밑 y 76은 보드
+        # y 238이라 원본 원점과 같다. 기존 컨테이너
+        # y 187은 약 60px 떠 있었다.
         assert "CGPoint(x: 110, y: 76)" in swift
         assert "CGPoint(x: 110, y: 107)" not in swift
         # 지원 멤버가 참가자와 겹치지 않고 나란히 선다.
@@ -510,7 +514,7 @@ def test_battle_facing():
         assert "파티로 진행하겠습니까?" in swift
         assert '"IMG/okcancelbut.bmp"' in swift
         assert 'joined(separator: " - ")' in swift
-        # 대좌 중심(±136)과 체스맨 위치가 맞고 양쪽 발판
+        # 대좌 중심(±107.5)과 체스맨 위치(±108)가 맞고 양쪽 발판
         # 높이가 같다. 전투 ROLL 위 주사위는 옆 주사위와
         # 같은 크기이고 ROLL을 누르면 사라진다.
         assert ".frame(width: 355, height: 113)" in swift
@@ -519,13 +523,23 @@ def test_battle_facing():
         assert "DieView(value: 1, size: 84" not in swift
         assert "static func battleDiceSize(count: Int)" in swift
         assert "let size = Self.battleDiceSize(count: values.count)" in swift
-        # 전투 주사위 첫 줄은 발판 녹색 받침선 아래변
-        # (241.5)에 근접한 윗변 245에 고정한다. 검은
-        # 다리는 주사위 뒤에 가려지고, 4개 이상은
-        # 첫 줄을 고정한 채 아래로 늘어난다.
+        # 전투 주사위 첫 줄 윗변은 보드 y 305에 고정한다.
+        # 원본 대좌 윗변은 보드 y 235.5, 주사위 흰 면
+        # 윗변은 보드 y 약 310이라 발판에 밀착한다.
+        # 4개 이상은 첫 줄을 고정한 채 아래로 늘어난다.
         assert "static func battleDiceGridCenterY(count: Int)" in swift
-        assert "return 245 + height / 2" in swift
-        assert "return 294 + height / 2" not in swift
+        assert "return 305 + height / 2" in swift
+        assert "return 245 + height / 2" not in swift
+        # 전투 전체 세로 위치는 원본 800x600에서 상단
+        # 바 30을 뺀 보드 기준이다. BATTLE 55, 합계
+        # 110, 체스맨/대좌 247/292, ROLL 384다.
+        assert ".position(x: boardSize.width / 2, y: 55)" in swift
+        assert "y: 110)" in swift
+        assert "y: 247)" in swift
+        assert ".position(x: boardSize.width / 2, y: 292)" in swift
+        assert ".position(x: boardSize.width / 2, y: 384)" in swift
+        assert ".position(x: boardSize.width / 2, y: 341)" in swift
+        assert "y: 187)" not in swift
         assert "count: battle.attackDice.count" in swift
         assert "count: battle.defenseDice.count" in swift
         assert "y: 332" not in swift
@@ -610,8 +624,8 @@ def test_win_lose_above_head_and_party_layout():
     app = _swift_source("FourLeafApp.swift")
     if app is None:
         return
-    # WIN/LOSE는 머리 위(y 108), 앞 메인 위치에 맞춘다.
-    assert "y: 108" in app
+    # WIN/LOSE는 합계(110) 아래 머리 위(y 168), 앞 메인 위치에 맞춘다.
+    assert "y: 168" in app
     # 2명·3명 전원 발판 안에 모인다. 메인 VS 쪽 앞,
     # 서포트 바깥쪽·약간 뒤, 발밑 높이 거의 동일.
     assert "supports.count > 1 ? 28 : 18" in app

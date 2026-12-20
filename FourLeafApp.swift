@@ -3665,17 +3665,22 @@ struct BoardView: View {
         count <= 4 ? 48 : count <= 6 ? 42 : 34
     }
 
-    // 전투 주사위 첫 줄은 발판 받침 바로 아래에 붙인다.
-    // 원본 사진(battle-original-full.png,
-    // battle-dice-position-original.png)과 video4 전투
-    // 프레임에서 주사위 윗변이 대좌 아래 검은 받침의
-    // 녹색 선 바로 밑에 있고, 받침 아래 검은 다리는
-    // 주사위 뒤에 가려진다. 대좌(winBattle.spr #1)는
-    // 중심 y 232, 높이 113이라 윗변이 175.5이고,
-    // 녹색 받침선은 프레임 y 61~65, 다리는 66부터다.
-    // 받침선 아래변은 화면 y 241.5다. 첫 줄 윗변을
-    // 245로 고정하면 간격이 3.5만 남는다. 기존 294는
-    // 다리 끝(288.5) 아래라 주사위가 낮게 떨어져 보였다.
+    // 전투 주사위 첫 줄은 발판에 밀착시킨다.
+    // 원본 파일 분석: Dice/IMG.pak winBattle.spr #0
+    // (222x42, 앵커 -112,-205)을 video4(640x480=
+    // 800x600의 0.8배) 전투 프레임에 맞추면 원점이
+    // 약 (398,269)이고, #1 대좌(355x113, 앵커
+    // -180,-4) 윗변은 stage y 265, 보드 기준
+    // (상단 바 30 제외) 235.5다. 녹색 상판 테두리는
+    // 프레임 y 5~10, 앞 테두리는 y 38~45라 영상
+    // 녹색 행(216~221, 231~247)과 일치한다.
+    // 주사위 흰 면 윗변은 stage y 약 340, 보드
+    // 기준 310이고 평면 프레임(46x49) 여백을 빼면
+    // 그리드 윗변은 약 305다. 기존 245는 대좌·
+    // 체스맨과 함께 약 60px 위로 올라가 있었다
+    // (battle-original-vs-ios.png,
+    // battle-platform-tight-original.png,
+    // build58-platform-floating.png).
     // 4개 이상이면 둘째 줄부터 아래로 늘어난다.
     // 그리드 중심을 고정하면 개수에 따라 첫 줄 위치가
     // 달라진다.
@@ -3684,7 +3689,7 @@ struct BoardView: View {
         let rows = max(1, (count + 2) / 3)
         let height = CGFloat(rows) * size
             + CGFloat(rows - 1) * 6
-        return 245 + height / 2
+        return 305 + height / 2
     }
 
     @ViewBuilder
@@ -5181,6 +5186,11 @@ struct BoardView: View {
 
     // 사진 구도: 보드 위에 어둡게 덮고 BATTLE 글자, 양쪽 합계,
     // 대좌 위 체스맨, VS, 양쪽 주사위, 왼쪽 카드 손패, 아래 ROLL.
+    // 세로 위치는 원본 800x600에서 상단 바 30을 뺀 보드
+    // 기준이다. BATTLE 중심 55(stage 85), 합계 중심
+    // 110(stage 140), 체스맨/대좌 원점 239(stage 269),
+    // 주사위 윗변 305, ROLL 중심 384(stage 414,
+    // eventRoll1.spr 앵커 -41,-16, 원점 stage 약 405).
     @ViewBuilder
     private func battleScreenView(_ battle: BattleScreenState,
                                   engine: GameEngine,
@@ -5207,19 +5217,19 @@ struct BoardView: View {
                             .foregroundStyle(.red)
                             .shadow(color: .black, radius: 3)
                     }
-                    // 원본 winBattle.spr #1(355x113)의 양쪽
-                    // 대좌 중심은 스프라이트 중심에서
-                    // ±107.5px다. 너비 450으로 그리면
-                    // ±136이 되어 체스맨 위치와 맞고,
-                    // 적이랑 발판 위치가 똑같아진다.
-                    // 기존 560 너비는 대좌 중심이 ±169라
-                    // 체스맨(±145)이 대좌 안쪽에 서 있었다.
+                    // 원본 winBattle.spr #1(355x113)을
+                    // 원본 크기로 그린다. 양쪽 대좌 중심은
+                    // 스프라이트 중심에서 ±107.5px라
+                    // 체스맨 위치(±108)와 맞고, 적이랑
+                    // 발판 위치가 똑같아진다. 중심 y 292는
+                    // 원본 원점 stage y 269에서 도출했다
+                    // (battleDiceGridCenterY 주석 참고).
                     DiceResourceImage(entry: "IMG/winBattle.spr",
                                       frame: 1)
                         .scaledToFit()
                         .frame(width: 355, height: 113)
                 }
-                .position(x: boardSize.width / 2, y: 232)
+                .position(x: boardSize.width / 2, y: 292)
                 // BATTLE 글자 (winBattle.spr #0)
                 ZStack {
                     if store.uiFrame(entry: "IMG/winBattle.spr",
@@ -5235,22 +5245,22 @@ struct BoardView: View {
                         .scaledToFit()
                         .frame(width: 222, height: 42)
                 }
-                .position(x: boardSize.width / 2, y: 28)
+                .position(x: boardSize.width / 2, y: 55)
                 // 양쪽 합계 (00에서 카운트업)
                 battleTotal(Int(battle.attackCountUp.rounded()))
-                    .position(x: boardSize.width / 2 - 108, y: 72)
+                    .position(x: boardSize.width / 2 - 108, y: 110)
                 battleTotal(Int(battle.defenseCountUp.rounded()))
-                    .position(x: boardSize.width / 2 + 108, y: 72)
+                    .position(x: boardSize.width / 2 + 108, y: 110)
                 // 보정 숫자(+3)가 합계 아래에서 올라온다.
                 battleBonusView(battle, side: 0, now: now)
-                    .position(x: boardSize.width / 2 - 108, y: 118)
+                    .position(x: boardSize.width / 2 - 108, y: 150)
                 battleBonusView(battle, side: 1, now: now)
-                    .position(x: boardSize.width / 2 + 108, y: 118)
+                    .position(x: boardSize.width / 2 + 108, y: 150)
                 // 대좌 위 체스맨 (파티 전원 발판 안에 모임)
                 battleChessmen(battle, side: 0, now: now)
-                    .position(x: boardSize.width / 2 - 108, y: 187)
+                    .position(x: boardSize.width / 2 - 108, y: 247)
                 battleChessmen(battle, side: 1, now: now)
-                    .position(x: boardSize.width / 2 + 108, y: 187)
+                    .position(x: boardSize.width / 2 + 108, y: 247)
                 // 진 쪽 흰 빛 섬광(효과 OBS 1112 변이 1).
                 if let deathSide = battle.deathSide {
                     battleDeathFlashView(battle, side: deathSide,
@@ -5258,7 +5268,7 @@ struct BoardView: View {
                         .position(
                             x: boardSize.width / 2
                                 + (deathSide == 0 ? -108 : 108),
-                            y: 187)
+                            y: 247)
                 }
                 // 공격 직전 빛은 대좌/체스맨 위 최상위에 그린다.
                 // 체스맨 컨테이너 안에 두면 대좌/VS에 가려 안
@@ -5268,25 +5278,24 @@ struct BoardView: View {
                         .position(
                             x: boardSize.width / 2
                                 + (glowSide == 0 ? -108 : 108),
-                            y: 187)
+                            y: 247)
                 }
                 // WIN/LOSE 글자는 합계 아래, 캐릭 머리 위에
                 // 뜬다(참고 사진 battle-win-lose.png).
                 // 체스맨보다 뒤에 그려 몸에 가려지지 않고,
                 // 앞 메인 캐릭 머리 위치에 맞춘다. 자원은
-                // 원본에서 찾지 못해 영상 색(승자 보라/분홍,
-                // 패자 돌 질감 주황)으로 그려서 대체한다.
+                // 원본 OBS 1167 #23 WIN / #24 LOSE다.
                 if let winSide = battle.resultWinSide {
                     battleResultLabel(win: true)
                         .position(
                             x: boardSize.width / 2
                                 + (winSide == 0 ? -108 : 108),
-                            y: 108)
+                            y: 168)
                     battleResultLabel(win: false)
                         .position(
                             x: boardSize.width / 2
                                 + (winSide == 0 ? 108 : -108),
-                            y: 108)
+                            y: 168)
                 }
                 // 공격 이펙트 펑: 공격 모션 중에 효과 OBS가
                 // 캐릭터 앞에서 터진다(video3/battle-dice.mp4
@@ -5297,11 +5306,11 @@ struct BoardView: View {
                         .position(
                             x: boardSize.width / 2
                                 + (attackingSide == 0 ? -108 : 108),
-                            y: 187)
+                            y: 247)
                 }
-                // 양쪽 주사위. 첫 줄 윗변(y 245)이 발판
-                // 녹색 받침선 아래변(241.5)에 근접하고,
-                // 검은 다리는 주사위 뒤에 가려진다.
+                // 양쪽 주사위. 첫 줄 윗변(y 305)이
+                // 원본 주사위 흰 면 윗변(보드 y 약 310)에
+                // 맞고 발판 아래에 밀착한다.
                 diceGrid(battle.attackDice,
                          rollingProgress: battleRollingProgress(
                             battle, side: 0, now: now),
@@ -5341,7 +5350,7 @@ struct BoardView: View {
                         .position(
                             x: boardSize.width / 2
                                 + (icon.side == 0 ? -142 : 142),
-                            y: 128)
+                            y: 166)
                         .allowsHitTesting(false)
                 }
                 // 원본 전투 화면에는 중앙 상태 문구가 없다.
@@ -5353,11 +5362,11 @@ struct BoardView: View {
                         .shadow(color: .black, radius: 3)
                         .lineLimit(2)
                         .frame(width: 520)
-                        .position(x: boardSize.width / 2, y: 398)
+                        .position(x: boardSize.width / 2, y: 404)
                 }
                 // 아래 ROLL
                 battleRollButton(battle, engine: engine)
-                    .position(x: boardSize.width / 2, y: 348)
+                    .position(x: boardSize.width / 2, y: 384)
                 // 전투 ROLL 위 주사위. 원본 영상(video4)과
                 // battle-roll-big-dice.png: ROLL을 누르기
                 // 전에는 옆 주사위와 같은 크기로 분홍 ROLL
@@ -5385,7 +5394,7 @@ struct BoardView: View {
                             battleRoll: true)
                         .shadow(color: .black.opacity(0.4),
                                 radius: 6, y: 8)
-                        .position(x: boardSize.width / 2, y: 305)
+                        .position(x: boardSize.width / 2, y: 341)
                         .allowsHitTesting(false)
                 }
             }
@@ -5448,15 +5457,18 @@ struct BoardView: View {
     // 전투 이펙트는 전부 원본 OBS 자원만 쓴다. 직접 그린
     // 원/광선/번짐은 원본과 달라 쓰지 않는다. 자원이 없으면
     // 아무것도 그리지 않는다.
-    // 발밑 원점은 대좌 윗면에 맞춘다. winBattle.spr #1은
-    // 355x113이고 윗면(회색 상판)은 원본 y 약 10~38,
-    // 중심 약 28이다. 화면에서는 너비 560/높이 178로
-    // 중심 y 218에 두므로 상판은 절대 y 약 173이고,
-    // 체스맨 컨테이너(중심 y 187, 높이 170) 기준으로는
-    // y 약 71이다. 프레임 앵커 기준 발밑은 원점보다
-    // 약 7~17px 아래라 원점을 y 76에 둔다. 기존 107은
-    // 절대 y 209로 대좌 앞면에 박혀 있었다(빌드 #38
-    // 피드백: 발판 위에 올라가 있지 않다).
+    // 발밑 원점은 원본 전투 원점에 맞춘다.
+    // winBattle.spr #0 앵커(-112,-205)와 video4
+    // 프레임 대조로 원점은 stage 약 (398,269),
+    // 보드 기준 y 239다. #1 대좌(355x113, 앵커
+    // -180,-4)는 중심 y 292에 두면 윗변 235.5,
+    // 상판 프레임 y 5~45가 보드 y 240.5~280.5다.
+    // 체스맨 컨테이너(중심 y 247, 높이 170) 안
+    // 발밑 원점 y 76은 보드 y 238이라 원본 원점과
+    // 같고, 슬롯 1 프레임 발밑(앵커Y+높이 중앙값
+    // 약 +10)은 보드 y 약 248로 상판에 밀착한다.
+    // 기존 컨테이너 y 187은 발밑이 보드 y 178이라
+    // 원본보다 약 60px 떠 있었다.
     private var battleFoot: CGPoint { CGPoint(x: 110, y: 76) }
 
     // 파티 멤버 자리(battle-party-three-original.png,
