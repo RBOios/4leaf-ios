@@ -789,8 +789,25 @@ struct KeeperState: Identifiable, Codable, Equatable {
     let defenseDice: Int
     var position: NodeRef
     // 배치 몬스터의 DMO 오브젝트 ID(보드/전투 스프라이트).
-    // 소환 키퍼와 구버전 저장은 nil이다.
+    // 소환 키퍼도 소환 시점에 원본 OBS 번호를 넣어 둔다.
+    // 구버전 저장은 nil이라 이름표로 복원한다.
     var objectID: Int? = nil
+
+    // 소환 키퍼 원본 OBS 번호. 원본 CHR 이름/OBS 대조:
+    // 슬라임 CHR0105/1084, 박쥐 0106/1240, 좀비 0107/1086,
+    // 해골병사 0108/1087, 고렘 0109/1088, 리치 0110/1089,
+    // 마장기 0111/1092(CHR 이름은 "마장기 test"),
+    // 아지다하카 0114/1090, 해골 선장 0122/1191.
+    static let summonObjectIDs: [String: Int] = [
+        "슬라임": 1084, "박쥐": 1240, "좀비": 1086,
+        "해골병사": 1087, "고렘": 1088, "리치": 1089,
+        "마장기": 1092, "아지다하카": 1090,
+        "해골 선장": 1191,
+    ]
+
+    var resolvedObjectID: Int? {
+        objectID ?? Self.summonObjectIDs[name]
+    }
 }
 
 // 왕폭탄. 소유자가 아닌 말이 밟으면 시작 지점으로 돌아간다.
@@ -2556,7 +2573,7 @@ struct GameEngine {
             keeperID: keeper?.id,
             keeperName: keeper?.name,
             keeperDefenseDice: keeper?.defenseDice ?? 0,
-            keeperObjectID: keeper?.objectID,
+            keeperObjectID: keeper?.resolvedObjectID,
             decisionPlayer: attacker)
         phase = .awaitingBattle(player: attacker, context: context)
         log("전투 시작: \(name(attacker)) vs "
@@ -3471,7 +3488,8 @@ struct GameEngine {
         }
         keepers.append(KeeperState(
             id: nextKeeperID, owner: player, name: keeperName,
-            defenseDice: defense, position: players[player].position))
+            defenseDice: defense, position: players[player].position,
+            objectID: KeeperState.summonObjectIDs[keeperName]))
         nextKeeperID += 1
         log("\(name(player)) \(keeperName) 소환 (방어 주사위 \(defense))",
             sound: .battle,

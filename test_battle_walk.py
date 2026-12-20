@@ -742,6 +742,45 @@ def test_glow_pose_and_effect_together_saladin():
     assert "1124" in app and "프레임 33" in app
 
 
+def test_stage_fits_device_resolution_and_keeper_image():
+    # 해상도 대응: 세로 설계 600 유지, 넓은 화면은 설계 폭
+    # 확장으로 전체를 채운다(아이폰 852x393 -> 약 1301,
+    # 아이패드 mini 1133x744 -> 약 914, 4:3은 800 그대로).
+    def layout(w, h):
+        scale = h / 600
+        dw = w / scale
+        if dw >= 800:
+            return dw, scale
+        return 800, w / 800
+    assert abs(layout(852, 393)[0] - 1301) < 1
+    assert abs(layout(1133, 744)[0] - 914) < 1
+    assert layout(1024, 768) == (800, 1.28)
+    app = _swift_source("FourLeafApp.swift")
+    engine = _swift_source("GameEngine.swift")
+    multi = _swift_source("Multiplayer.swift")
+    if app is None or engine is None or multi is None:
+        return
+    assert "static func layout(for size: CGSize)" in app
+    assert "expandedWidth >= designWidth" in app
+    # 고정 4:3 무대 계산이 남아 있지 않다.
+    assert "geometry.size.height * 4 / 3" not in app
+    # 보드/파티/로비가 넓어진 폭을 받아 쓴다.
+    assert app.count("onDesignWidth") >= 3
+    assert "onDesignWidth" in multi
+    assert "max(608, boardSize.width - 192)" in app
+    assert "max(406, stageWidth - 394)" in app
+    assert "Double(stageWidth) - 163" in app
+    # 마장기 이미지: CHR 이름 "마장기 test"/OBS 1092.
+    # 소환 시 objectID를 넣고 구버전 저장은 이름표로 복원한다.
+    assert '"마장기": 1092' in engine
+    assert "summonObjectIDs[keeperName]" in engine
+    assert "keeper?.resolvedObjectID" in engine
+    assert "keeper.resolvedObjectID" in app
+    assert "candidate.name.hasPrefix(name)" in app
+    # 전투 화면 몬스터 이름표 없음(원본)
+    assert 'Text(battle.keeperName ?? "몬스터")' not in app
+
+
 if __name__ == "__main__":
     test_move_fade()
     test_facing()
@@ -765,5 +804,6 @@ if __name__ == "__main__":
     test_avatar_back_pillar_and_original_rules()
     test_ability_slot_upper_body_and_glow_sound_support()
     test_glow_pose_and_effect_together_saladin()
+    test_stage_fits_device_resolution_and_keeper_image()
     print("test_battle_walk: 전부 통과")
 

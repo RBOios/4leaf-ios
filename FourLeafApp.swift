@@ -886,9 +886,13 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
 
     func chessman(named name: String) -> Chessman? {
         // 소환 키퍼 이름으로 원본 CHR/OBS를 찾는다.
+        // 마장기는 CHR 이름이 "마장기 test"라 정확히 같지
+        // 않으므로 앞부분 일치도 본다(낮은 CHR 번호부터라
+        // 원본 몬스터가 구세대 중복보다 먼저 잡힌다).
         for id in 1...220 {
             if let candidate = chessman(id: id),
-               candidate.name == name || name.contains(candidate.name) {
+               candidate.name == name
+                || candidate.name.hasPrefix(name) {
                 return candidate
             }
         }
@@ -1491,16 +1495,16 @@ struct RollButtonImage: View {
 
 // MARK: - 4:3 무대 (공통 래퍼)
 //
-// 원작 800x600 구성을 4:3 무대로 고정한다. 무대는 화면 가운데
-// 두고, 남는 좌우/위아래 공간은 검은 화면으로 둔다.
-// 세로 화면에서도 같은 무대를 쓴다(화면을 억지로 늘리지 않는다).
+// 원작 800x600 구도를 기준으로 하되, 화면 비율에 맞춘다.
+// 세로 설계 단위 600은 유지하고 넓은 화면에서는 설계 폭을
+// 넓혀 전체 화면을 채운다(StageMetrics.layout). 고정 UI의
+// 설계 크기는 그대로라 아이폰/아이패드에서 비율이 맞는다.
 //
-// - designScaled=true: 내용을 설계 크기(800x600) 그대로 배치하고
-//   통째로 축소한다. 보드/방 로비처럼 원작 구도를 그대로 옮긴
-//   화면이 쓴다.
-// - designScaled=false: 무대 사각형 안에서 실제 포인트 크기로
-//   배치한다. 맵 목록/체스맨 선택처럼 스크롤 목록이 중심인
-//   화면이 쓴다(글자/터치 영역이 축소되지 않는다).
+// - designScaled=true: 내용을 설계 크기(넓어진 폭x600)로
+//   배치하고 통째로 축소/확대한다. 보드/방 로비처럼 원작
+//   구도를 그대로 옮긴 화면이 쓴다.
+// - designScaled=false: 화면 전체를 실제 포인트 크기로 쓴다.
+//   맵 목록처럼 스크롤 목록이 중심인 화면이 쓴다.
 //
 // 내비게이션 바/툴바/searchable/fileImporter/sheet는 무대 밖
 // (호출 쪽)에 붙이므로 기존 흐름이 그대로 유지된다.
@@ -1508,47 +1512,78 @@ struct RollButtonImage: View {
 enum StageMetrics {
     static let designWidth: CGFloat = 800
     static let designHeight: CGFloat = 600
+
+    // 화면 해상도/비율에 맞춘 무대 계산.
+    // 원본 800x600 구도의 세로 설계 단위(600)는 유지하고,
+    // 4:3보다 넓은 화면(아이폰 가로 약 19.5:9, 아이패드
+    // mini 가로 약 3:2)에서는 검은 여백을 남기지 않고
+    // 설계 폭을 화면 비율만큼 넓혀 전체 화면을 채운다.
+    // 양쪽 기둥/하단 패널 같은 고정 UI는 설계 단위 그대로라
+    // 넓은 화면에서 차지하는 비율이 줄고 보드 영역이 넓어진다.
+    // 4:3보다 좁은 화면에서는 800 폭을 기준으로 줄이고
+    // 남는 위아래만 검은 화면으로 둔다(가로 고정이라 드묾).
+    static func layout(for size: CGSize)
+        -> (designWidth: CGFloat, scale: CGFloat,
+            stageSize: CGSize) {
+        guard size.width > 0, size.height > 0 else {
+            return (designWidth, 1,
+                    CGSize(width: designWidth,
+                           height: designHeight))
+        }
+        let scaleByHeight = size.height / designHeight
+        let expandedWidth = size.width / scaleByHeight
+        if expandedWidth >= designWidth {
+            return (expandedWidth, scaleByHeight, size)
+        }
+        let scale = size.width / designWidth
+        return (designWidth, scale,
+                CGSize(width: size.width,
+                       height: designHeight * scale))
+    }
 }
 
 struct FourLeafStage<Content: View>: View {
     var designScaled: Bool = false
+    // 넓어진 설계 폭을 호출 쪽(보드/로비 배치)에 알려준다.
+    var onDesignWidth: ((CGFloat) -> Void)? = nil
     @ViewBuilder var content: () -> Content
 
     var body: some View {
         GeometryReader { geometry in
-            let stageW = min(geometry.size.width,
-                             geometry.size.height * 4 / 3)
-            let stageH = stageW * 3 / 4
+            let layout = StageMetrics.layout(for: geometry.size)
             ZStack {
-                stageBackground(size: geometry.size,
-                                stageW: stageW, stageH: stageH)
+                Color.black.ignoresSafeArea()
                 Group {
                     if designScaled {
                         content()
-                            .frame(width: StageMetrics.designWidth,
+                            .frame(width: layout.designWidth,
                                    height: StageMetrics.designHeight)
-                            .scaleEffect(stageW
-                                         / StageMetrics.designWidth)
-                            .frame(width: stageW, height: stageH)
+                            .scaleEffect(layout.scale)
+                            .frame(width: layout.stageSize.width,
+                                   height: layout.stageSize.height)
                     } else {
+                        // 목록 화면은 무대 비율에 묶지 않고
+                        // 화면 전체를 쓴다.
                         content()
-                            .frame(width: stageW, height: stageH)
+                            .frame(width: geometry.size.width,
+                                   height: geometry.size.height)
                     }
                 }
                 .clipped()
-                .overlay(Rectangle().stroke(
-                    DiceTheme.panelLight.opacity(0.8), lineWidth: 1))
             }
             .frame(width: geometry.size.width,
                    height: geometry.size.height)
+            .onAppear { report(layout.designWidth) }
+            .onChange(of: layout.designWidth) { width in
+                report(width)
+            }
         }
     }
 
-    // 무대 밖 남는 공간은 꾸미지 않고 검은 화면으로 둔다.
-    private func stageBackground(size: CGSize,
-                                 stageW: CGFloat,
-                                 stageH: CGFloat) -> some View {
-        Color.black.ignoresSafeArea()
+    private func report(_ width: CGFloat) {
+        guard let onDesignWidth else { return }
+        // 뷰 갱신 중 상태 변경을 피한다.
+        DispatchQueue.main.async { onDesignWidth(width) }
     }
 }
 
@@ -2100,8 +2135,14 @@ struct BoardView: View {
     // 원작 사진 배율: 타일 145px가 무대에서 약 180px로 보인다.
     private let defaultCameraScale: CGFloat = 1.25
 
-    // 무대 설계 크기 (원작 800x600, 공통 래퍼와 공유)
-    private let stageWidth: CGFloat = StageMetrics.designWidth
+    // 무대 설계 크기. 세로는 원작 600, 폭은 화면 비율에 따라
+    // 800 이상으로 넓어진다(아이폰 가로 약 1300, 아이패드
+    // mini 가로 약 914). FourLeafStage가 알려준다.
+    @State private var stageWidthValue: CGFloat =
+        StageMetrics.designWidth
+    private var stageWidth: CGFloat {
+        max(StageMetrics.designWidth, stageWidthValue)
+    }
     private let stageHeight: CGFloat = StageMetrics.designHeight
 
     // 원작 800x600 비율: 상단 바 30 + 보드 418 + 하단 152.
@@ -2116,7 +2157,15 @@ struct BoardView: View {
     }
 
     var body: some View {
-        FourLeafStage(designScaled: true) {
+        FourLeafStage(designScaled: true,
+                      onDesignWidth: { width in
+            if abs(width - stageWidthValue) > 0.5 {
+                stageWidthValue = width
+                viewSize = CGSize(
+                    width: max(StageMetrics.designWidth, width),
+                    height: stageBoardSize.height)
+            }
+        }) {
             stageContent
         }
         .onAppear {
@@ -2222,9 +2271,13 @@ struct BoardView: View {
             LinearGradient(
                 colors: [DiceTheme.panel, DiceTheme.panelDark],
                 startPoint: .top, endPoint: .bottom)
-            // menu.bmp는 608x30으로 양쪽 기둥(96x2) 사이 폭과 같다.
+            // menu.bmp는 608x30으로 양쪽 기둥(96x2) 사이 폭과
+            // 같다. 넓어진 화면에서는 기둥 사이 폭만큼 늘린다.
             DiceResourceImage(entry: "IMG/menu.bmp")
-                .frame(width: 608, height: 30)
+                .scaledToFill()
+                .frame(width: max(608, stageWidth - 192),
+                       height: 30)
+                .clipped()
             HStack(spacing: 0) {
                 DiceResourceImage(entry: "IMG/columnTop.bmp")
                     .frame(width: 96, height: 30)
@@ -2332,9 +2385,11 @@ struct BoardView: View {
             if let battle = effectiveBattleScreen, let engine {
                 battleScreenView(
                     battle, engine: engine,
-                    boardSize: CGSize(width: 608,
-                                      height: boardSize.height))
-                    .frame(width: 608, height: boardSize.height)
+                    boardSize: CGSize(
+                        width: max(608, boardSize.width - 192),
+                        height: boardSize.height))
+                    .frame(width: max(608, boardSize.width - 192),
+                           height: boardSize.height)
                     .position(x: boardSize.width / 2,
                               y: boardSize.height / 2)
             }
@@ -2561,13 +2616,17 @@ struct BoardView: View {
 
     @ViewBuilder
     private func gamePanel(wide: Bool, panelHeight: CGFloat) -> some View {
-        // 원작 하단 자원 폭 그대로: 미니맵 172 + 채팅 406 +
-        // 어빌리티 선택 222 = 800, 높이 152.
+        // 원작 하단 자원 폭: 미니맵 172 + 채팅 406 +
+        // 어빌리티 선택 222 = 800, 높이 152. 넓어진 화면에서는
+        // 미니맵/어빌리티는 원본 크기 그대로 두고 채팅 영역만
+        // 늘어난 폭을 가져간다.
         HStack(alignment: .top, spacing: 0) {
             minimapView(height: panelHeight)
                 .frame(width: 172, height: panelHeight)
-            chatPanel(height: panelHeight)
-                .frame(width: 406, height: panelHeight)
+            chatPanel(height: panelHeight,
+                      width: max(406, stageWidth - 394))
+                .frame(width: max(406, stageWidth - 394),
+                       height: panelHeight)
             selectorPanel(height: panelHeight)
                 .frame(width: 222, height: panelHeight)
         }
@@ -2579,7 +2638,8 @@ struct BoardView: View {
     // 하단 가운데 채팅 창(chatwnd.bmp). 상태/로그/결정 버튼을
     // 원작 채팅 영역 안에 넣는다.
     @ViewBuilder
-    private func chatPanel(height: CGFloat) -> some View {
+    private func chatPanel(height: CGFloat,
+                           width: CGFloat = 406) -> some View {
         ZStack(alignment: .topLeading) {
             DiceTheme.panelDark
             DiceResourceImage(entry: "IMG/chatwnd.bmp")
@@ -2589,11 +2649,11 @@ struct BoardView: View {
                 .padding(.trailing, 12)
                 .padding(.top, 32)
                 .padding(.bottom, 24)
-                .frame(width: 406, height: height,
+                .frame(width: width, height: height,
                        alignment: .topLeading)
                 .clipped()
         }
-        .frame(width: 406, height: height)
+        .frame(width: width, height: height)
         .clipped()
     }
 
@@ -3431,11 +3491,16 @@ struct BoardView: View {
                         // 모으고 크기를 줄인다.
                         let count = overlay.displayed.count
                         let dieSize: CGFloat = count > 1 ? 64 : 56
-                        let finalX = 637
+                        // ROLL 중심은 오른쪽 기둥(96) 왼쪽
+                        // 67 지점이다(800 기준 x 637). 넓어진
+                        // 화면에서도 오른쪽 기둥 기준으로 잡는다.
+                        let rollCenterX = Double(stageWidth) - 163
+                        let startX = Double(stageWidth) / 2 - 50
+                        let finalX = rollCenterX
                             + (Double(index)
                                - Double(count - 1) / 2) * 66
-                        let baseX = 350
-                            + (finalX - 350) * travel
+                        let baseX = startX
+                            + (finalX - startX) * travel
                         let baseY = 205 + 101 * travel
                         DieView(value: value, size: dieSize,
                                 triangular: overlay.sides == 4,
@@ -5688,11 +5753,7 @@ struct BoardView: View {
                         .frame(width: width, height: height)
                         .position(x: centerX, y: centerY)
                 }
-                Text(battle.keeperName ?? "몬스터")
-                    .font(.system(size: 16, weight: .heavy))
-                    .foregroundStyle(.white)
-                    .shadow(color: .black, radius: 2)
-                    .position(x: battleFoot.x, y: 122)
+                // 원본 전투 화면에는 몬스터 이름표가 없다.
             }
         }
         .frame(width: 220, height: 170)
@@ -6924,7 +6985,7 @@ struct BoardView: View {
                 // 소환 키퍼도 원본 OBS 스프라이트로 그린다.
                 let node = graph.node(keeper.position)
                 let center = MapData.center(x: node.x, y: node.y)
-                let objectID = keeper.objectID
+                let objectID = keeper.resolvedObjectID
                     ?? store.chessman(named: keeper.name)
                         .flatMap { Int($0.obsID) }
                 if let objectID {
@@ -7307,7 +7368,8 @@ struct RoomTopBar: View {
             }
             .padding(.horizontal, 8)
         }
-        .frame(width: StageMetrics.designWidth, height: 50)
+        .frame(maxWidth: .infinity)
+        .frame(height: 50)
         .clipped()
     }
 }
@@ -7528,6 +7590,12 @@ struct PartySelectionView: View {
     @State private var selected: [Chessman] = []
     @State private var searchText = ""
     @State private var sort: SortOrder = .summonPoint
+    // 화면 비율에 따라 넓어지는 설계 폭(800 이상).
+    @State private var stageWidthValue: CGFloat =
+        StageMetrics.designWidth
+    private var stageWidth: CGFloat {
+        max(StageMetrics.designWidth, stageWidthValue)
+    }
     @AppStorage("avatarIndex") private var avatarIndex = 0
 
     enum SortOrder: String, CaseIterable {
@@ -7595,7 +7663,12 @@ struct PartySelectionView: View {
             // 컴퓨터 대전 파티 선택도 원작 방 화면 구도 그대로:
             // 상단 로고 바 / 왼쪽 PLAYER+ROOM INFO / 오른쪽
             // CHESSMAN INFO / START 자리 / 하단 채팅+접속자.
-            FourLeafStage(designScaled: true) {
+            FourLeafStage(designScaled: true,
+                          onDesignWidth: { width in
+                if abs(width - stageWidthValue) > 0.5 {
+                    stageWidthValue = width
+                }
+            }) {
                 partyStage
             }
             .toolbar(.hidden, for: .navigationBar)
@@ -7607,7 +7680,7 @@ struct PartySelectionView: View {
             DiceTheme.deep
             DiceResourceImage(entry: "Gif/D1WaitRoom.gif")
                 .scaledToFill()
-                .frame(width: StageMetrics.designWidth,
+                .frame(width: stageWidth,
                        height: StageMetrics.designHeight)
                 .clipped()
                 .opacity(0.85)
@@ -7623,7 +7696,8 @@ struct PartySelectionView: View {
                     }
                     .frame(width: 317)
                     chessmanPanel
-                        .frame(width: 463, height: 400)
+                        .frame(width: max(463, stageWidth - 337),
+                               height: 400)
                 }
                 .padding(.horizontal, 5)
                 .frame(height: 400)
@@ -7631,7 +7705,7 @@ struct PartySelectionView: View {
                 bottomRow.frame(height: 100)
             }
         }
-        .frame(width: StageMetrics.designWidth,
+        .frame(width: stageWidth,
                height: StageMetrics.designHeight)
         .clipped()
         .foregroundStyle(.white)
@@ -7886,7 +7960,7 @@ struct PartySelectionView: View {
             DieView(value: 5, size: 38)
             Spacer()
         }
-        .frame(width: StageMetrics.designWidth, height: 50)
+        .frame(width: stageWidth, height: 50)
     }
 
     private var bottomRow: some View {
@@ -7914,7 +7988,8 @@ struct PartySelectionView: View {
                 Spacer(minLength: 0)
             }
             .padding(10)
-            .frame(width: 532, height: 100, alignment: .topLeading)
+            .frame(width: max(532, stageWidth - 268),
+                   height: 100, alignment: .topLeading)
             .background(RoundedRectangle(cornerRadius: 6)
                 .fill(.white))
             .overlay(RoundedRectangle(cornerRadius: 6)
@@ -7970,7 +8045,7 @@ struct PartySelectionView: View {
                 .stroke(DiceTheme.panelLight, lineWidth: 1.5))
         }
         .padding(.horizontal, 4)
-        .frame(width: StageMetrics.designWidth, height: 100)
+        .frame(width: stageWidth, height: 100)
     }
 
     private func canAdd(_ chessman: Chessman) -> Bool {

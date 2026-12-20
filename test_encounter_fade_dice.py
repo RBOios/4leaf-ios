@@ -369,7 +369,7 @@ def test_swift_source():
     # 이동 주사위는 맵 ROLL 버튼(중심 x 637) 위에 놓인다.
     # 삼각 2개가 오른쪽 아바타 열(x 704~) 밖으로 나가지
     # 않게 ROLL 중심 대칭 + 작은 크기로 모은다(video4).
-    assert "let finalX = 637" in swift
+    assert "Double(stageWidth) - 163" in swift  # 800 기준 ROLL 중심 637, 넓은 화면은 오른쪽 기둥 기준
     assert "let baseY = 205 + 101 * travel" in swift
     assert "Double(index) * 104" not in swift
     # 텔레포트 구체(OBS 1162)는 31프레임 애니메이션을

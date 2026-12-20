@@ -1548,6 +1548,12 @@ struct RoomLobbyView: View {
     @State private var roomTitle = ""
     @State private var roomPassword = ""
     @State private var joinPassword = ""
+    // 화면 비율에 따라 넓어지는 설계 폭(800 이상).
+    @State private var stageWidthValue: CGFloat =
+        StageMetrics.designWidth
+    private var stageWidth: CGFloat {
+        max(StageMetrics.designWidth, stageWidthValue)
+    }
 
     private var settings: RoomSettings { session.settings }
     private var rosterValid: Bool {
@@ -1574,9 +1580,15 @@ struct RoomLobbyView: View {
     }
 
     var body: some View {
-        // 방 로비도 보드와 같은 4:3 무대(800x600 설계) 안에 둔다.
+        // 방 로비도 보드와 같은 무대(세로 600 설계, 폭은
+        // 화면 비율만큼 확장) 안에 둔다.
         // 내비게이션/시트/게임 이동은 무대 밖에 그대로 둔다.
-        FourLeafStage(designScaled: true) {
+        FourLeafStage(designScaled: true,
+                      onDesignWidth: { width in
+            if abs(width - stageWidthValue) > 0.5 {
+                stageWidthValue = width
+            }
+        }) {
             lobbyStage
         }
         .toolbar(.hidden, for: .navigationBar)
@@ -1630,7 +1642,7 @@ struct RoomLobbyView: View {
             // 원작 대기실 배경(D1WaitRoom.gif). 없으면 보라색 폴백.
             DiceResourceImage(entry: "Gif/D1WaitRoom.gif")
                 .scaledToFill()
-                .frame(width: StageMetrics.designWidth,
+                .frame(width: stageWidth,
                        height: StageMetrics.designHeight)
                 .clipped()
                 .opacity(0.85)
@@ -1644,20 +1656,22 @@ struct RoomLobbyView: View {
                     }
                     .frame(width: 317)
                     rightPanel
-                        .frame(width: 463, height: 400)
+                        .frame(width: max(463, stageWidth - 337),
+                               height: 400)
                 }
                 .padding(.horizontal, 5)
                 .frame(height: 400)
                 startRow.frame(height: 50)
                 HStack(spacing: 8) {
-                    chatPanel.frame(width: 532)
+                    chatPanel.frame(
+                        width: max(532, stageWidth - 268))
                     participantPanel.frame(width: 252)
                 }
                 .padding(.horizontal, 4)
                 .frame(height: 100)
             }
         }
-        .frame(width: StageMetrics.designWidth,
+        .frame(width: stageWidth,
                height: StageMetrics.designHeight)
         .clipped()
         .foregroundStyle(.white)
@@ -2106,7 +2120,7 @@ struct RoomLobbyView: View {
             }
         }
         .padding(.horizontal, 18)
-        .frame(width: StageMetrics.designWidth, height: 50)
+        .frame(width: stageWidth, height: 50)
     }
 
     private var startHint: String {
@@ -2204,7 +2218,8 @@ struct RoomLobbyView: View {
             .frame(height: 30)
         }
         .padding(10)
-        .frame(width: 532, height: 100, alignment: .topLeading)
+        .frame(width: max(532, stageWidth - 268),
+               height: 100, alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: 6).fill(.white))
         .overlay(RoundedRectangle(cornerRadius: 6)
             .stroke(DiceTheme.panelLight, lineWidth: 1.5))
