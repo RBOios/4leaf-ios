@@ -888,8 +888,20 @@ enum RoomSyncChecksum {
         var root = root
         root["tileOverrides"] = sortedPairs(root["tileOverrides"])
         root["declinedJoins"] = sortedStrings(root["declinedJoins"])
+        if (root["armageddonTurnsLeft"] as? NSNumber)?.intValue == 0 {
+            root.removeValue(forKey: "armageddonTurnsLeft")
+            root.removeValue(forKey: "armageddonUser")
+        }
         if var players = root["players"] as? [[String: Any]] {
             for index in players.indices {
+                // 조작 권한은 기기마다 다를 수 있어 종류는
+                // 체크섬에서 고정값으로 접는다.
+                players[index]["kind"] = "human"
+                if (players[index]["memberGauges"] as? [Any])?
+                    .isEmpty == true {
+                    players[index].removeValue(
+                        forKey: "memberGauges")
+                }
                 players[index]["memberGauges"] =
                     sortedPairs(players[index]["memberGauges"])
                 if var units = players[index]["units"]
@@ -915,6 +927,10 @@ enum RoomSyncChecksum {
                 sortedPairs(context["submittedEffects"])
             context["submittedCardIDs"] =
                 sortedPairs(context["submittedCardIDs"])
+            context["pendingGaugeCharges"] =
+                sortedPairs(context["pendingGaugeCharges"])
+            context["appliedBattleCardIDs"] =
+                sortedPairs(context["appliedBattleCardIDs"])
             battle["context"] = context
             phase["awaitingBattle"] = battle
             root["phase"] = phase
@@ -1057,8 +1073,8 @@ enum RoomSnapshotValidator {
                 for effect in unit.effects {
                     guard (-100...1000).contains(effect.remainingTurns),
                           (-1000...1000).contains(effect.magnitude),
-                          effect.position.map { graph.contains($0) }
-                              ?? true
+                          (effect.position.map { graph.contains($0) }
+                              ?? true)
                     else { return "지속 효과 정보가 깨졌어" }
                 }
                 for (memberID, penalty)
@@ -1106,9 +1122,9 @@ enum RoomSnapshotValidator {
             guard players.indices.contains(bomb.owner),
                   graph.contains(bomb.position),
                   bombIDs.insert(bomb.id).inserted,
-                  bomb.justInstalledBy.map {
+                  (bomb.justInstalledBy.map {
                       players.indices.contains($0)
-                  } ?? true else {
+                  } ?? true) else {
                 return "왕폭탄 정보가 깨졌어"
             }
         }
@@ -1390,6 +1406,14 @@ final class RoomSession: NSObject, ObservableObject {
     private var guestStates: [Int: RoomParticipant] = [:]
     private var guestFingerprints: [Int: String] = [:]
     private var disconnectedSlots: Set<Int> = []
+    // 보드 화면이 끊긴 사람 차례를 대신 진행할 때 읽는다.
+    @Published private(set) var disconnectedHumanSlots: Set<Int> = []
+    // 게스트가 입력한 패스워드. 자동 재연결 때 다시 쓴다.
+    // 방을 떠나면 지운다. 전파/저장하지 않는다.
+    private var guestPassword: String = ""
+    // 스냅샷 요청자 큐. 요청이 여러 개 쌓여도 요청한
+    // 슬롯마다 하나씩 보내게 한다.
+    private var pendingSnapshotSlots: [Int] = []
     private var validMapIDs: Set<Int> = []
     private var validChessmanIDs: Set<Int> = []
     private var validCardIDs: Set<Int> = []
@@ -1589,6 +1613,8 @@ final class RoomSession: NSObject, ObservableObject {
             statusMessage = "사람 자리가 다 찬 방이야."
             return
         }
+        guestPassword = RoomLimits.cleaned(
+            password, maxLength: RoomLimits.password)
         connection = .connecting
         peerName = host.name
         roomID = host.roomID
@@ -1666,6 +1692,9 @@ final class RoomSession: NSObject, ObservableObject {
         guestStates = [:]
         guestFingerprints = [:]
         disconnectedSlots = []
+        disconnectedHumanSlots = []
+        guestPassword = ""
+        pendingSnapshotSlots = []
         roomID = ""
         roomNumber = ""
         assignedSlot = 1
@@ -2023,6 +2052,26 @@ final class RoomSession: NSObject, ObservableObject {
         send(.snapshotRequest)
     }
 
+    // 스냅샷 요청을 큐에 넣는다(호스트 전용).
+    private func enqueueSnapshotRequest(slot: Int) {
+        pendingSnapshotSlots.append(slot)
+        lastSnapshotRequestSlot = slot
+        enqueue(.snapshotRequest)
+    }
+
+    // 보드 화면이 스냅샷 요청 하나를 처리할 때 요청자
+    // 슬롯을 꺼낸다. 큐가 비면 마지막 요청자를 쓴다.
+    func nextSnapshotRequestSlot() -> Int {
+        if pendingSnapshotSlots.isEmpty {
+            return lastSnapshotRequestSlot
+        }
+        return pendingSnapshotSlots.removeFirst()
+    }
+
+    private func syncDisconnectedSlots() {
+        disconnectedHumanSlots = disconnectedSlots
+    }
+
     func sendSnapshot(engine: GameEngine) {
         sendSnapshot(engine: engine, toSlot: nil)
     }
@@ -2272,6 +2321,7 @@ final class RoomSession: NSObject, ObservableObject {
         slotByPeer[peer] = slot
         invalidPeers.remove(peer)
         let wasDisconnected = disconnectedSlots.remove(slot) != nil
+        syncDisconnectedSlots()
         var state = guestStates[slot] ?? RoomParticipant(slot: slot)
         state.connected = true
         if state.name.isEmpty || state.name == "대기 중" {
@@ -2318,8 +2368,7 @@ final class RoomSession: NSObject, ObservableObject {
                 requestSnapshot()
             } else {
                 // 보드 화면이 이 슬롯에게 스냅샷을 보내게 한다.
-                lastSnapshotRequestSlot = slot
-                enqueue(.snapshotRequest)
+                enqueueSnapshotRequest(slot: slot)
             }
         }
     }
@@ -2334,6 +2383,7 @@ final class RoomSession: NSObject, ObservableObject {
         }
         peersBySlot.removeValue(forKey: slot)
         disconnectedSlots.insert(slot)
+        syncDisconnectedSlots()
         if var state = guestStates[slot] {
             state.connected = false
             state.ready = false
@@ -2386,7 +2436,7 @@ final class RoomSession: NSObject, ObservableObject {
                                   && $0.name == self.peerName
                           })
                     else { return }
-                    self.join(host)
+                    self.join(host, password: self.guestPassword)
                 }
             }
         } else {
@@ -2583,8 +2633,7 @@ final class RoomSession: NSObject, ObservableObject {
             enqueue(message)
         case .snapshotRequest:
             guard isHost, senderSlot >= 1 else { return }
-            lastSnapshotRequestSlot = senderSlot
-            enqueue(message)
+            enqueueSnapshotRequest(slot: senderSlot)
         case .snapshot(let seq, let engine, let checksum):
             guard !isHost, senderSlot == 0 else { return }
             // 화면이 아직 적용 안 한 행동까지 포함해, 이미 본
@@ -2627,6 +2676,7 @@ final class RoomSession: NSObject, ObservableObject {
             }
             if inGame {
                 disconnectedSlots.insert(senderSlot)
+                syncDisconnectedSlots()
                 if peersBySlot.count <= 1 {
                     connection = .disconnected
                     wasDisconnectedInGame = true
@@ -2946,7 +2996,7 @@ extension RoomSession: MCNearbyServiceBrowserDelegate {
             // 표시 이름이 아니라 roomID가 같을 때만이다.
             if self.inGame, self.wasDisconnectedInGame,
                !self.roomID.isEmpty, host.roomID == self.roomID {
-                self.join(host)
+                self.join(host, password: self.guestPassword)
             }
         }
     }

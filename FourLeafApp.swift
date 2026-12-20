@@ -1125,10 +1125,12 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
     // GIF/BMP UI 자원. crop은 원본 픽셀 좌표의 잘라낼 영역이다
     // (버튼 시트처럼 상태가 한 장에 붙은 자원용).
     func uiImage(entry: String, crop: CGRect? = nil,
-                 greenChromaKey: Bool = false) -> UIImage? {
+                 greenChromaKey: Bool = false,
+                 redChromaKey: Bool = false) -> UIImage? {
         var key = crop.map { "\(entry)@\(Int($0.origin.x)),\(Int($0.origin.y)),\(Int($0.width))x\(Int($0.height))" }
             ?? entry
         if greenChromaKey { key += "#green" }
+        if redChromaKey { key += "#red" }
         if let cached = uiImageCache[key] { return cached }
         if failedUIImageEntries.contains(key) { return nil }
         guard let archive, archive.contains(entry),
@@ -1143,6 +1145,9 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
             image = UIImage(cgImage: cropped)
         }
         if greenChromaKey, let keyed = Self.keyingOutGreen(image) {
+            image = keyed
+        }
+        if redChromaKey, let keyed = Self.keyingOutRed(image) {
             image = keyed
         }
         if uiImageCache.count >= 256 { uiImageCache.removeAll() }
@@ -1172,6 +1177,38 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
             let g = Int(pixels[i + 1])
             let b = Int(pixels[i + 2])
             if g > 160 && g > r * 2 && g > b * 2 {
+                pixels[i] = 0
+                pixels[i + 1] = 0
+                pixels[i + 2] = 0
+                pixels[i + 3] = 0
+            }
+        }
+        guard let result = context.makeImage() else { return nil }
+        return UIImage(cgImage: result)
+    }
+
+    // topbar.bmp처럼 빨간색(251,0,0) 크로마 배경인
+    // 오버레이 자원의 배경을 투명하게 만든다.
+    private static func keyingOutRed(_ image: UIImage) -> UIImage? {
+        guard let cg = image.cgImage else { return nil }
+        let width = cg.width
+        let height = cg.height
+        guard width > 0, height > 0 else { return nil }
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let context = CGContext(
+            data: &pixels, width: width, height: height,
+            bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        context.draw(cg, in: CGRect(x: 0, y: 0, width: width,
+                                    height: height))
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            let r = Int(pixels[i])
+            let g = Int(pixels[i + 1])
+            let b = Int(pixels[i + 2])
+            if r > 200 && g < 80 && b < 80 {
                 pixels[i] = 0
                 pixels[i + 1] = 0
                 pixels[i + 2] = 0
@@ -1226,6 +1263,19 @@ func playerColor(_ id: Int) -> Color {
 }
 
 // 원작 화면의 보라색 UI 색상. 자원이 없을 때 그리는 폴백도 이 색을 쓴다.
+extension View {
+    // 그림 크기는 원본대로 두고 터치 영역만 넓힌다.
+    // 아이폰 가로 무대 배율 약 0.655라 설계 67px가
+    // 약 44pt다. 레이아웃 크기는 그대로 유지한다.
+    func hitArea(width: CGFloat, height: CGFloat,
+                 layoutWidth: CGFloat,
+                 layoutHeight: CGFloat) -> some View {
+        frame(width: width, height: height)
+            .contentShape(Rectangle())
+            .frame(width: layoutWidth, height: layoutHeight)
+    }
+}
+
 enum DiceTheme {
     static let deep = Color(red: 0.10, green: 0.09, blue: 0.32)
     static let panel = Color(red: 0.24, green: 0.22, blue: 0.62)
@@ -1327,6 +1377,7 @@ struct DiceResourceImage: View {
     var frame: Int = 0
     var crop: CGRect? = nil
     var greenChromaKey: Bool = false
+    var redChromaKey: Bool = false
 
     var body: some View {
         Group {
@@ -1336,7 +1387,8 @@ struct DiceResourceImage: View {
                     .interpolation(.none)
             } else if let image = store.uiImage(
                 entry: entry, crop: crop,
-                greenChromaKey: greenChromaKey) {
+                greenChromaKey: greenChromaKey,
+                redChromaKey: redChromaKey) {
                 Image(uiImage: image)
                     .resizable()
                     .interpolation(.none)
@@ -1426,9 +1478,14 @@ struct OriginalTurnBanner: View {
                     let effectAnimations = store.effectAnimations(effectID: 1181)
                     let effectFrame = effectAnimations.first?.frameIndex(atTick: tick - 2, loop: false) ?? 0
                     // OBS 1181이 START! 자체다(1178 슬롯 스폰).
+                    // 앵커 기준 중심: START는 원점 대비
+                    // y+12.5, Your Turn은 y-22라 약 34px
+                    // 간격을 둔다(중심 정렬 보정).
                     OriginalOBSImage(objectID: 1181, frame: effectFrame)
+                        .offset(y: 13)
                 }
                 OriginalOBSImage(objectID: 1178, frame: frame)
+                    .offset(y: -22)
             }
             .allowsHitTesting(false)
         }
@@ -1617,54 +1674,90 @@ enum SaveStore {
         var errorMessage: String?
     }
 
-    private static func fileURL(slot: Int) -> URL? {
-        guard let documents = FileManager.default.urls(
+    private static func fileURL(slot: Int,
+                                backup: Bool = false) -> URL? {
+        guard (1...slotCount).contains(slot),
+              let documents = FileManager.default.urls(
             for: .documentDirectory, in: .userDomainMask).first
         else { return nil }
         return documents
             .appendingPathComponent("saves", isDirectory: true)
-            .appendingPathComponent("slot\(slot).json")
+            .appendingPathComponent(
+                backup ? "slot\(slot).backup.json"
+                    : "slot\(slot).json")
     }
 
     static func save(_ snapshot: GameSaveSnapshot, slot: Int) {
-        guard let url = fileURL(slot: slot) else { return }
+        guard let url = fileURL(slot: slot),
+              let backupURL = fileURL(slot: slot, backup: true)
+        else { return }
         do {
             try FileManager.default.createDirectory(
                 at: url.deletingLastPathComponent(),
                 withIntermediateDirectories: true)
             let data = try JSONEncoder().encode(snapshot)
+            // 덮어쓰기 전에 직전 저장을 백업으로 남긴다.
+            // 새 저장이 깨져도 한 단계 전으로 돌아갈 수 있다.
+            if FileManager.default.fileExists(atPath: url.path),
+               (try? Data(contentsOf: url)) != nil {
+                try? FileManager.default.removeItem(at: backupURL)
+                try? FileManager.default.copyItem(
+                    at: url, to: backupURL)
+            }
             try data.write(to: url, options: [.atomic])
         } catch {
             // 저장 실패로 게임을 멈추지 않는다.
         }
     }
 
-    static func load(slot: Int) -> SlotSummary {
-        guard let url = fileURL(slot: slot),
-              FileManager.default.fileExists(atPath: url.path)
-        else { return SlotSummary(snapshot: nil, errorMessage: nil) }
-        do {
-            let data = try Data(contentsOf: url)
-            // 버전이 다르면 전체를 풀지 않고 먼저 걸러낸다.
-            struct Header: Decodable { var version: Int }
-            let header = try JSONDecoder().decode(Header.self, from: data)
-            guard header.version == GameSaveSnapshot.currentVersion else {
-                return SlotSummary(
-                    snapshot: nil,
-                    errorMessage: "저장 버전이 맞지 않아 (저장 \(header.version))")
-            }
-            let snapshot = try JSONDecoder().decode(
-                GameSaveSnapshot.self, from: data)
-            return SlotSummary(snapshot: snapshot, errorMessage: nil)
-        } catch {
-            return SlotSummary(snapshot: nil,
-                               errorMessage: "저장 파일을 읽을 수 없어")
+    private static func decode(_ url: URL) throws
+        -> GameSaveSnapshot {
+        let data = try Data(contentsOf: url)
+        guard data.count <= 20_000_000 else {
+            throw CocoaError(.fileReadTooLarge)
         }
+        // 버전이 다르면 전체를 풀지 않고 먼저 걸러낸다.
+        // 구버전(0 이하)은 마이그레이션 대상이 아니라
+        // 백업으로 넘어간다.
+        struct Header: Decodable { var version: Int }
+        let header = try JSONDecoder().decode(Header.self, from: data)
+        guard header.version == GameSaveSnapshot.currentVersion else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return try JSONDecoder().decode(
+            GameSaveSnapshot.self, from: data)
+    }
+
+    static func load(slot: Int) -> SlotSummary {
+        guard let url = fileURL(slot: slot) else {
+            return SlotSummary(snapshot: nil, errorMessage: nil)
+        }
+        let mainExists = FileManager.default.fileExists(
+            atPath: url.path)
+        if mainExists, let snapshot = try? decode(url) {
+            return SlotSummary(snapshot: snapshot, errorMessage: nil)
+        }
+        // 본 파일이 깨졌거나 버전이 다르면 백업을 시도한다.
+        if let backupURL = fileURL(slot: slot, backup: true),
+           FileManager.default.fileExists(atPath: backupURL.path),
+           let snapshot = try? decode(backupURL) {
+            return SlotSummary(
+                snapshot: snapshot,
+                errorMessage: "저장이 깨져 백업으로 불러왔어")
+        }
+        guard mainExists else {
+            return SlotSummary(snapshot: nil, errorMessage: nil)
+        }
+        return SlotSummary(snapshot: nil,
+                           errorMessage: "저장 파일을 읽을 수 없어")
     }
 
     static func delete(slot: Int) {
-        guard let url = fileURL(slot: slot) else { return }
-        try? FileManager.default.removeItem(at: url)
+        for backup in [false, true] {
+            guard let url = fileURL(slot: slot, backup: backup)
+            else { continue }
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 }
 
@@ -2188,7 +2281,10 @@ struct BoardView: View {
     @State private var pendingBattleTotals: (Int, Int)?
     @State private var pendingBattleResult: String?
     @State private var turnBannerPlayer: Int?
+    @State private var turnBannerUnitID: Int?
     @State private var turnBannerStartedAt = Date()
+    @State private var winOverlayStartedAt: Date?
+    @State private var winOverlayWinner: Int?
     @State private var announcedTurnKey = ""
     // 연출 선반영 방지: 행동 적용 전 엔진 스냅샷을 연출 동안
     // 손패/게이지/키퍼/차례 표시에 쓴다.
@@ -2353,31 +2449,57 @@ struct BoardView: View {
                 colors: [DiceTheme.panel, DiceTheme.panelDark],
                 startPoint: .top, endPoint: .bottom)
             // menu.bmp는 608x30으로 양쪽 기둥(96x2) 사이 폭과
-            // 같다. 넓어진 화면에서는 기둥 사이 폭만큼 늘린다.
+            // 같다. 넓어진 화면에서도 원본 크기 608로
+            // 가운데 두고 늘리지 않는다(늘리면 아이콘과
+            // EXIT 글자가 가로로 찌그러진다).
             DiceResourceImage(entry: "IMG/menu.bmp")
-                .scaledToFill()
-                .frame(width: max(608, stageWidth - 192),
-                       height: 30)
-                .clipped()
+                .frame(width: 608, height: 30)
             HStack(spacing: 0) {
+                // columnTop.bmp는 96x64라 30 높이에 눌러
+                // 넣지 않고 위쪽 30만 잘라 보여준다.
                 DiceResourceImage(entry: "IMG/columnTop.bmp")
-                    .frame(width: 96, height: 30)
+                    .frame(width: 96, height: 64)
+                    .frame(width: 96, height: 30, alignment: .top)
                     .clipped()
                 Spacer()
                 DiceResourceImage(entry: "IMG/columnTop.bmp")
-                    .frame(width: 96, height: 30)
+                    .frame(width: 96, height: 64)
+                    .frame(width: 96, height: 30, alignment: .top)
                     .clipped()
+            }
+            // topbar.bmp(608x42, 빨간 크로마 오버레이)와
+            // 가운데 맵 속성 표시. 속성 아이콘은 원본
+            // Gif/Attribute.gif 행(디스크/검/완드/컵/무 =
+            // ChessmanAttribute.rawValue 순서)을 잘라 쓴다.
+            DiceResourceImage(entry: "IMG/topbar.bmp",
+                              redChromaKey: true)
+                .frame(width: 608, height: 42)
+                .allowsHitTesting(false)
+            if let engine {
+                DiceResourceImage(
+                    entry: "Gif/Attribute.gif",
+                    crop: CGRect(
+                        x: 0,
+                        y: CGFloat(engine.mapAttribute.rawValue * 22),
+                        width: 20, height: 22))
+                    .frame(width: 20, height: 22)
+                    .allowsHitTesting(false)
+                    .accessibilityLabel("맵 속성")
             }
             HStack(spacing: 10) {
                 Button { showingSettings = true } label: {
                     DiceResourceImage(entry: "IMG/menu.spr", frame: 0)
                         .frame(width: 23, height: 24)
+                        .hitArea(width: 56, height: 56,
+                                 layoutWidth: 23, layoutHeight: 24)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("설정")
                 Button { toggleOverview() } label: {
                     DiceResourceImage(entry: "IMG/menu.spr", frame: 3)
                         .frame(width: 26, height: 24)
+                        .hitArea(width: 56, height: 56,
+                                 layoutWidth: 26, layoutHeight: 24)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("전체 보기")
@@ -2403,14 +2525,15 @@ struct BoardView: View {
                         }
                     }
                     .frame(width: 54, height: 24)
-                    .contentShape(Rectangle())
+                    .hitArea(width: 72, height: 56,
+                             layoutWidth: 54, layoutHeight: 24)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("나가기")
             }
-            .padding(.trailing, 4)
+            .padding(.leading, 100)
+            .padding(.trailing, 100)
         }
-        .clipped()
     }
 
     // 보드 영역: 캔버스 + 전체 보기 + (가로) 사이드 패널/손패/ROLL
@@ -2449,7 +2572,8 @@ struct BoardView: View {
                     rollButtonOverlay(engine)
                 }
             }
-            if let bannerText, effectiveBattleScreen == nil {
+            if let bannerText, effectiveBattleScreen == nil,
+               !hasEventWindow {
                 VStack {
                     Text(bannerText)
                         .font(.title3.bold())
@@ -2475,11 +2599,38 @@ struct BoardView: View {
                               y: boardSize.height / 2)
             }
             if let turnBannerPlayer, effectiveBattleScreen == nil {
+                // 원본처럼 현재 체스맨 위쪽에 띄운다.
+                // 분기 화살표와 같은 화면 좌표 변환을 쓰고
+                // 기둥 안쪽으로 클램프한다.
+                let bannerPoint: CGPoint = {
+                    guard let engine, let graph, let mapData,
+                          engine.players.indices
+                            .contains(turnBannerPlayer)
+                    else {
+                        return CGPoint(x: boardSize.width / 2, y: 92)
+                    }
+                    let units = engine.players[turnBannerPlayer].units
+                    let unit = units.first {
+                        $0.id == turnBannerUnitID
+                    } ?? engine.players[turnBannerPlayer].activeUnit
+                    let node = graph.node(unit.position)
+                    let center = MapData.center(x: node.x, y: node.y)
+                    let bounds = boardBounds(mapData)
+                    let x = boardSize.width / 2 + offset.width
+                        + (center.x - bounds.midX) * scale
+                    let y = boardSize.height / 2 + offset.height
+                        + (center.y - bounds.midY) * scale
+                    return CGPoint(
+                        x: min(max(x, 190),
+                               max(190, boardSize.width - 190)),
+                        y: min(max(y - 110, 70),
+                               max(70, boardSize.height - 70)))
+                }()
                 OriginalTurnBanner(
                     player: turnBannerPlayer,
                     isLocal: turnBannerPlayer == localPlayerID,
                     startedAt: turnBannerStartedAt)
-                    .position(x: boardSize.width / 2, y: 92)
+                    .position(bannerPoint)
             }
             // 분기 화살표(원본 OBS 1117, 6방향)
             branchArrows(boardSize: boardSize)
@@ -2579,6 +2730,27 @@ struct BoardView: View {
         }
     }
 
+    private func eventMember(
+        _ highlight: HighlightState) -> Chessman? {
+        guard let engine = presentationEngine,
+              engine.players.indices.contains(highlight.player)
+        else { return nil }
+        let player = engine.players[highlight.player]
+        let unit = player.units.first { $0.id == highlight.unitID }
+            ?? player.activeUnit
+        return unit.members.first
+    }
+
+    private var hasEventWindow: Bool {
+        guard let highlight, let label = bannerText else {
+            return false
+        }
+        return highlight.kind == .ability
+            || label.contains("감옥")
+            || label.contains("DOA")
+            || label.contains("사느냐")
+    }
+
     // 감옥/DOA/어빌리티 원본 창. highlight 라벨로 구분한다.
     @ViewBuilder
     private func eventWindowOverlay() -> some View {
@@ -2587,19 +2759,36 @@ struct BoardView: View {
                 let tick = Int(timeline.date.timeIntervalSince(highlight.start) * 30)
                 ZStack {
                     if highlight.kind == .ability {
-                        // winAbility.spr #0 제단 + OBS 1118
-                        DiceResourceImage(entry: "IMG/winAbility.spr", frame: 0)
+                        // winAbility.spr 제단 프레임 0~5를
+                        // OBS 1118 66틱에 맞춰 넘기고 빛을
+                        // 겹친다. 제단 위 체스맨은 발동 말
+                        // 원본 스프라이트(대기 앞)를 쓴다.
+                        DiceResourceImage(
+                            entry: "IMG/winAbility.spr",
+                            frame: min(5, tick / 11))
                             .frame(width: 330, height: 284)
+                        if let member = eventMember(highlight),
+                           let frame = store.chessmanFrame(
+                               member, frameIndex: 0) {
+                            Image(uiImage: frame.image)
+                                .resizable()
+                                .interpolation(.none)
+                                .frame(
+                                    width: CGFloat(frame.width),
+                                    height: CGFloat(frame.height))
+                                .offset(y: -40)
+                        }
                         let animations = store.effectAnimations(effectID: 1118)
                         let frame = animations.first?.frameIndex(atTick: min(65, tick), loop: false) ?? 0
                         OriginalOBSImage(objectID: 1118, frame: frame)
                             .blendMode(.screen)
                             .offset(y: -30)
                     } else if label.contains("감옥") {
+                        // 이벤트 창은 winJail 단독이다.
+                        // OBS 1174는 보드 말 위 우리 그림이라
+                        // 겹치면 두 번 겹쳐 보인다.
                         DiceResourceImage(entry: "IMG/winJail.spr", frame: 0)
                             .frame(width: 136, height: 219)
-                        OriginalOBSImage(objectID: 1174, frame: 0)
-                            .offset(y: 18)
                     } else if label.contains("DOA") || label.contains("사느냐") {
                         DiceResourceImage(entry: "IMG/winDoa.spr", frame: 0)
                             .frame(width: 363, height: 133)
@@ -2680,6 +2869,9 @@ struct BoardView: View {
                             crop: CGRect(x: 128, y: 0,
                                          width: 64, height: 18))
                             .frame(width: 96, height: 27)
+                            .hitArea(width: 110, height: 56,
+                                     layoutWidth: 96,
+                                     layoutHeight: 27)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("확인")
@@ -2691,6 +2883,9 @@ struct BoardView: View {
                             crop: CGRect(x: 128, y: 18,
                                          width: 64, height: 18))
                             .frame(width: 96, height: 27)
+                            .hitArea(width: 110, height: 56,
+                                     layoutWidth: 96,
+                                     layoutHeight: 27)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("취소")
@@ -2914,9 +3109,13 @@ struct BoardView: View {
                         Button("파티 바꾸기") { showingPartySelection = true }
                             .buttonStyle(.bordered)
                     }
-                    if isRoomGame, room.isHost, !room.isConnected,
+                    if isRoomGame, room.isHost,
                        !isAnimating, engine.winner == nil,
-                       engine.currentPlayer == 1,
+                       let current = engine.currentPlayer,
+                       current >= 1,
+                       current < (roomSetup?.humanCount ?? 2),
+                       room.disconnectedHumanSlots.contains(current)
+                           || !room.isConnected,
                        let action = engine.computerAction() {
                         Button("컴퓨터가 대신 진행") { apply(action) }
                             .buttonStyle(.bordered)
@@ -3333,12 +3532,16 @@ struct BoardView: View {
                 } label: {
                     DiceResourceImage(entry: "IMG/minipanel.spr", frame: showingChessmanInfo ? 0 : 1)
                         .frame(width: 75, height: 20)
+                        .hitArea(width: 80, height: 44,
+                                 layoutWidth: 75, layoutHeight: 20)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("미니맵")
                 Button { showingChessmanInfo.toggle() } label: {
                     DiceResourceImage(entry: "IMG/minipanel.spr", frame: showingChessmanInfo ? 3 : 2)
                         .frame(width: 75, height: 20)
+                        .hitArea(width: 80, height: 44,
+                                 layoutWidth: 75, layoutHeight: 20)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("체스맨정보")
@@ -3372,7 +3575,8 @@ struct BoardView: View {
             VStack(spacing: 6) {
                 Button { toggleOverview() } label: {
                     Color.clear.frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
+                        .hitArea(width: 44, height: 44,
+                                 layoutWidth: 28, layoutHeight: 28)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(overviewMode ? "말 보기" : "전체 보기")
@@ -3382,7 +3586,8 @@ struct BoardView: View {
                     focusCurrentPawn(resetScale: true, animated: true)
                 } label: {
                     Color.clear.frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
+                        .hitArea(width: 44, height: 44,
+                                 layoutWidth: 28, layoutHeight: 28)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("현재 말로 돌아가기")
@@ -3553,19 +3758,48 @@ struct BoardView: View {
     @ViewBuilder
     private func winOverlay(winner: Int) -> some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
-            let tick = Int(timeline.date.timeIntervalSinceReferenceDate * 30)
+            // 등장 시점부터 161틱을 처음부터 재생한다.
+            // 절대 시각 위상으로 시작하면 마지막 프레임
+            // 근처에서 멈춘 그림이 된다.
+            let started = winOverlayStartedAt ?? timeline.date
+            let tick = min(160, max(0, Int(
+                timeline.date.timeIntervalSince(started) * 30)))
             ZStack {
                 Color.black.opacity(0.25)
                 VStack(spacing: 8) {
-                    if winner == localPlayerID {
-                        let animations = store.effectAnimations(effectID: 1169)
-                        let frame = animations.first?.frameIndex(atTick: min(160, tick), loop: false) ?? 40
-                        ZStack {
-                            OriginalOBSImage(objectID: 1179, frame: tick % 20)
-                                .blendMode(.screen)
-                                .opacity(0.8)
-                            OriginalOBSImage(objectID: 1169, frame: frame)
+                    // GOAL은 승자가 누구든 보여주고,
+                    // YOU WIN/LOSE만 로컬 기준으로 가른다.
+                    let animations = store.effectAnimations(effectID: 1169)
+                    let frame = animations.first?.frameIndex(atTick: tick, loop: false) ?? 40
+                    ZStack {
+                        // 효과 1179 스폰은 원본 레코드
+                        // (시작 틱/길이/dx/dy) 그대로 겹친다.
+                        ForEach(Array((animations.first?.effects ?? [])
+                            .enumerated()), id: \.offset) { _, step in
+                            if tick >= step.start,
+                               tick < step.start + step.duration {
+                                let effectAnimations = store
+                                    .effectAnimations(effectID: step.effectID)
+                                let slot = effectAnimations.indices
+                                    .contains(step.variant)
+                                    ? step.variant : 0
+                                let effectFrame = effectAnimations
+                                    .indices.contains(slot)
+                                    ? (effectAnimations[slot]
+                                        .frameIndex(
+                                            atTick: tick - step.start,
+                                            loop: false) ?? 0)
+                                    : 0
+                                OriginalOBSImage(
+                                    objectID: step.effectID,
+                                    frame: effectFrame)
+                                    .blendMode(.screen)
+                                    .opacity(0.8)
+                                    .offset(x: CGFloat(step.dx),
+                                            y: CGFloat(step.dy))
+                            }
                         }
+                        OriginalOBSImage(objectID: 1169, frame: frame)
                     }
                     OriginalOBSImage(objectID: 1182,
                                      frame: winner == localPlayerID ? 0 : 1)
@@ -3602,6 +3836,30 @@ struct BoardView: View {
                         .padding(10)
                         .background(.black.opacity(0.45),
                                     in: RoundedRectangle(cornerRadius: 8))
+                    }
+                }
+            }
+            .onAppear {
+                if winOverlayWinner != winner {
+                    winOverlayWinner = winner
+                    winOverlayStartedAt = Date()
+                    // OBS 1169 소리 이벤트(2157 GOAL,
+                    // 2166 스폰)를 틱에 맞춰 재생한다.
+                    let animations = store
+                        .effectAnimations(effectID: 1169)
+                    for sound in animations.first?.sounds ?? [] {
+                        let delay = Double(sound.start) / 30.0
+                        if delay <= 0.01 {
+                            store.audio.playSoundID(sound.soundID)
+                        } else {
+                            Task { @MainActor in
+                                try? await Task.sleep(
+                                    nanoseconds: UInt64(
+                                        delay * 1_000_000_000))
+                                store.audio.playSoundID(
+                                    sound.soundID)
+                            }
+                        }
                     }
                 }
             }
@@ -4138,7 +4396,7 @@ struct BoardView: View {
                   applyAuthoritative(action, broadcast: true)
             else {
                 if room.isHost, let engine {
-                    room.sendSnapshot(engine: engine)
+                    room.sendSnapshot(engine: engine, toSlot: 1)
                 }
                 processPendingRoomMessages()
                 return
@@ -4151,9 +4409,7 @@ struct BoardView: View {
                   applyAuthoritative(action, broadcast: true)
             else {
                 if room.isHost, let engine {
-                    room.sendSnapshot(
-                        engine: engine,
-                        toSlot: room.lastSnapshotRequestSlot)
+                    room.sendSnapshot(engine: engine, toSlot: slot)
                 }
                 processPendingRoomMessages()
                 return
@@ -4180,7 +4436,7 @@ struct BoardView: View {
             if room.isHost, let engine {
                 room.sendSnapshot(
                     engine: engine,
-                    toSlot: room.lastSnapshotRequestSlot)
+                    toSlot: room.nextSnapshotRequestSlot())
             }
             processPendingRoomMessages()
             return
@@ -4234,17 +4490,18 @@ struct BoardView: View {
               case .awaitingRoll = engine.phase
         else { return }
         let unitID = engine.players[player].activeUnit.id
-        let key = "\(engine.turn)-\(player)-\(unitID)-\(engine.events.count)"
+        let key = "\(engine.turn)-\(player)-\(unitID)"
         guard announcedTurnKey != key else { return }
         announcedTurnKey = key
         turnBannerPlayer = player
+        turnBannerUnitID = unitID
         turnBannerStartedAt = Date()
         if player == localPlayerID {
             store.audio.playSoundID(2144)
         }
         let started = turnBannerStartedAt
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 1_150_000_000)
+            try? await Task.sleep(nanoseconds: 933_000_000) // 28틱
             if turnBannerStartedAt == started {
                 turnBannerPlayer = nil
             }
@@ -4667,12 +4924,18 @@ struct BoardView: View {
         battleScreen?.bonusValue = value
         battleScreen?.bonusAttribute = attribute
         battleScreen?.bonusStartedAt = Date()
-        store.audio.playSoundID(value > 0 ? 2133 : 2134)
+        // 양수만 원본 소리 2133이 확정이다. 음수에
+        // 2134(주사위 변환 소리)를 쓰던 것은 근거가 없어 뺐다.
+        if value > 0 { store.audio.playSoundID(2133) }
         let current = side == 0
             ? (battleScreen?.attackCountUp ?? 0)
             : (battleScreen?.defenseCountUp ?? 0)
         await countUpBattleTotal(
             side: side, to: Int(current.rounded()) + value)
+        // OBS 1133은 31틱(약 1.03초) 애니메이션이다.
+        // 카운트업 0.18초 뒤 바로 지우면 프레임 8
+        // 부근에서 사라지므로 나머지를 채운다.
+        await wait(max(0, 31.0 / 30.0 - 0.18))
         battleScreen?.bonusStartedAt = nil
         battleScreen?.bonusSide = nil
         battleScreen?.bonusValue = nil
@@ -4916,9 +5179,18 @@ struct BoardView: View {
         let duration: Double = {
             switch presentation.kind {
             case .win: return 1.6
-            case .ability: return 1.1
+            // OBS 1118이 66틱(2.2초)이라 중간에 끊지 않는다.
+            case .ability: return 2.2
             case .joinPrompt, .join, .decline, .branch: return 0.15
-            default: return 0.45
+            default:
+                // 감옥/DOA 원본 창은 0.45초 번쩍임으로
+                // 끝나지 않게 1초 보여준다.
+                if presentation.label.contains("감옥")
+                    || presentation.label.contains("DOA")
+                    || presentation.label.contains("사느냐") {
+                    return 1.0
+                }
+                return 0.45
             }
         }()
         bannerText = presentation.label
@@ -5616,22 +5888,30 @@ struct BoardView: View {
         if bonus != 0, let started = battle.bonusStartedAt {
             let progress = min(1, max(0,
                 now.timeIntervalSince(started)
-                / max(0.1, 0.65 * playbackSpeed)))
+                / max(0.1, (31.0 / 30.0) * playbackSpeed)))
             ZStack {
-                // 지력 지원 +1~+6: 원본 OBS 1133 스프라이트 0~5,
-                // 소리 2133. 음수/그 외는 스프라이트 6, 소리 2134.
-                let sprite = bonus > 0 ? min(5, bonus - 1) : 6
-                let animations = store.effectAnimations(effectID: 1133)
-                let tick = Int(progress * 30)
-                let frame = animations.indices.contains(sprite)
-                    ? (animations[sprite].frameIndex(atTick: tick, loop: false) ?? 18)
-                    : 18
-                OriginalOBSImage(objectID: 1133, sprite: sprite, frame: frame)
-                    .blendMode(.screen)
-                    .opacity(0.35 + 0.65 * progress)
-                OriginalBonusNumber(value: bonus)
-                    .offset(y: 26 * (1 - progress))
-                    .opacity(0.3 + 0.7 * progress)
+                // 지력 지원 +1~+6은 원본 OBS 1133 그림
+                // 자체가 숫자라 그 위에 숫자를 또 겹치지
+                // 않는다(중복 표시 제거). 7 이상/음수는
+                // 1133에 그림이 없어 OBS 1167 숫자만 쓴다.
+                if (1...6).contains(bonus) {
+                    let sprite = bonus - 1
+                    let animations = store
+                        .effectAnimations(effectID: 1133)
+                    let tick = Int(progress * 30)
+                    let frame = animations.indices.contains(sprite)
+                        ? (animations[sprite].frameIndex(
+                            atTick: tick, loop: false) ?? 18)
+                        : 18
+                    OriginalOBSImage(
+                        objectID: 1133, sprite: sprite, frame: frame)
+                        .blendMode(.screen)
+                        .opacity(0.35 + 0.65 * progress)
+                } else {
+                    OriginalBonusNumber(value: bonus)
+                        .offset(y: 26 * (1 - progress))
+                        .opacity(0.3 + 0.7 * progress)
+                }
             }
         }
     }
@@ -7007,6 +7287,7 @@ struct BoardView: View {
             let x: Int
             let y: Int
             let frame: SpriteFrame
+            var scale: CGFloat = 1
         }
         // 격파된 배치 몬스터는 보드에서 사라진다. 엔진에
         // owner -1 키퍼로 남아 있는 칸만 그린다.
@@ -7064,14 +7345,55 @@ struct BoardView: View {
                                     x: object.x, y: object.y,
                                     frame: frame))
         }
+        // 소환 키퍼와 왕폭탄도 오브젝트와 같은 깊이
+        // 정렬에 넣는다. 말 뒤에 무조건 최상위로 그리면
+        // 앞줄 말이 뒤줄 키퍼에 가려진다.
+        if let engine, let graph {
+            let tick = Int(now.timeIntervalSinceReferenceDate * 30)
+            for keeper in engine.keepers where keeper.owner >= 0 {
+                guard graph.contains(keeper.position) else { continue }
+                let node = graph.node(keeper.position)
+                guard visibleRect.contains(
+                    MapData.center(x: node.x, y: node.y))
+                else { continue }
+                let objectID = keeper.resolvedObjectID
+                    ?? store.chessman(named: keeper.name)
+                        .flatMap { Int($0.obsID) }
+                guard let objectID else { continue }
+                let animations = store.effectAnimations(
+                    effectID: objectID)
+                let index = animations.indices.contains(2)
+                    ? (animations[2].frameIndex(
+                        atTick: tick, loop: true) ?? 0) : 0
+                guard let frame = store.objectFrame(
+                    objectID: objectID, frameIndex: index)
+                else { continue }
+                objectItems.append(Item(
+                    depth: node.x + node.y, x: node.x, y: node.y,
+                    frame: frame))
+            }
+            for bomb in engine.bombs {
+                guard graph.contains(bomb.position) else { continue }
+                let node = graph.node(bomb.position)
+                guard visibleRect.contains(
+                    MapData.center(x: node.x, y: node.y))
+                else { continue }
+                guard let frame = store.objectFrame(
+                    objectID: 1146, frameIndex: tick % 4)
+                else { continue }
+                objectItems.append(Item(
+                    depth: node.x + node.y, x: node.x, y: node.y,
+                    frame: frame, scale: 0.6))
+            }
+        }
         func drawItem(_ item: Item,
                       in context: inout GraphicsContext) {
             let center = MapData.center(x: item.x, y: item.y)
             let rect = CGRect(
-                x: center.x + CGFloat(item.frame.anchorX),
-                y: center.y + CGFloat(item.frame.anchorY),
-                width: CGFloat(item.frame.width),
-                height: CGFloat(item.frame.height))
+                x: center.x + CGFloat(item.frame.anchorX) * item.scale,
+                y: center.y + CGFloat(item.frame.anchorY) * item.scale,
+                width: CGFloat(item.frame.width) * item.scale,
+                height: CGFloat(item.frame.height) * item.scale)
             context.draw(Image(uiImage: item.frame.image), in: rect)
         }
         // 바닥 타일은 깊이순으로 전부 먼저 그린다. 타일끼리의
@@ -7097,74 +7419,6 @@ struct BoardView: View {
         // 합류한 파티는 멤버 전원을 나란히 그린다. 리더만
         // 그리면 파티 맺으면 둘이 안 움직이는 것처럼 보인다.
         if let engine, let graph {
-            // 강조 연출은 원본 효과만 쓴다. 어빌리티/승리/카드/타일은
-            // OBS 1118(슬롯 0, 66틱, 소리 2126), 능력치 변화는
-            // OBS 1134 라벨을 겹친다. 직접 그린 링은 원본에 없다.
-            if let highlight,
-               [.ability, .win, .card, .tile].contains(highlight.kind) {
-                let elapsed = now.timeIntervalSince(highlight.start)
-                let tick = Int(elapsed * 30)
-                // 코드 호출형 효과 OBS(종류2 스폰으로 안
-                // 불리는 57개 중 타일/카드 대응이 그림으로
-                // 확인되는 것). 대응은 추정, ID/틱은 원본이다.
-                let labelForEffect = bannerText ?? ""
-                let effectID: Int = {
-                    if labelForEffect.contains("상자") { return 1147 }
-                    if labelForEffect.contains("비둘기") { return 1155 }
-                    if labelForEffect.contains("클로버") || labelForEffect.contains("4리프") { return 1142 }
-                    if labelForEffect.contains("저주") { return 1149 }
-                    if labelForEffect.contains("워프") || labelForEffect.contains("텔레포트") { return 1127 }
-                    if labelForEffect.contains("운석") || labelForEffect.contains("아마게돈") { return 1121 }
-                    if labelForEffect.contains("3칸") { return 1131 }
-                    if labelForEffect.contains("4칸") { return 1176 }
-                    if labelForEffect.contains("창") { return 1160 }
-                    return 1118
-                }()
-                let animations = store.effectAnimations(effectID: effectID)
-                let frameIndex = animations.first?.frameIndex(
-                    atTick: tick, loop: false) ?? 0
-                if let frame = store.objectFrame(
-                    objectID: effectID, frameIndex: frameIndex) {
-                    var effect = context
-                    effect.blendMode = .screen
-                    effect.draw(
-                        Image(uiImage: frame.image),
-                        in: CGRect(
-                            x: highlight.center.x + CGFloat(frame.anchorX),
-                            y: highlight.center.y - 60 + CGFloat(frame.anchorY),
-                            width: CGFloat(frame.width),
-                            height: CGFloat(frame.height)))
-                }
-                // OBS 1134: 0 ATTACK DICE,1 ATTACK,2 MOVE DICE,
-                // 3 MOVE,4 INT,5 DEFENSE DICE,6 DEFENSE (추정 대응)
-                let label = bannerText ?? ""
-                let statSlot: Int? = {
-                    if label.contains("공격 주사위") { return 0 }
-                    if label.contains("공격") { return 1 }
-                    if label.contains("이동 주사위") { return 2 }
-                    if label.contains("이동") { return 3 }
-                    if label.contains("지력") { return 4 }
-                    if label.contains("방어 주사위") { return 5 }
-                    if label.contains("방어") { return 6 }
-                    return nil
-                }()
-                if let statSlot {
-                    let statAnimations = store.effectAnimations(effectID: 1134)
-                    let statFrame = statAnimations.indices.contains(statSlot)
-                        ? (statAnimations[statSlot].frameIndex(atTick: tick, loop: false) ?? 0) : 0
-                    if let frame = store.objectFrame(
-                        objectID: 1134, sprite: statSlot,
-                        frameIndex: statFrame) {
-                        context.draw(
-                            Image(uiImage: frame.image),
-                            in: CGRect(
-                                x: highlight.center.x + CGFloat(frame.anchorX),
-                                y: highlight.center.y - 110 + CGFloat(frame.anchorY),
-                                width: CGFloat(frame.width),
-                                height: CGFloat(frame.height)))
-                    }
-                }
-            }
             // 말 배치: 발밑 원점(프레임 앵커의 반대 지점)이
             // 타일 중심과 정확히 겹친다. 혼자 있는 말은 오프셋이
             // 없고, 같은 칸에 여럿이 있을 때만 중심을 기준으로
@@ -7256,8 +7510,13 @@ struct BoardView: View {
             }
             // 밖의 말은 프레임 디코딩도 하지 않는다
             // (애니메이션 비용을 보이는 말로 제한).
-            for pawn in pawns.sorted(by: { $0.footY < $1.footY }) {
-                drawObjects(upToFootY: pawn.footY, in: &context)
+            for pawn in pawns.sorted(by: {
+                $0.footY + cellOffset(for: $0).y
+                    < $1.footY + cellOffset(for: $1).y
+            }) {
+                drawObjects(
+                    upToFootY: pawn.footY + cellOffset(for: pawn).y,
+                    in: &context)
                 // 전투 중에는 전투 중인 말을 보드 타일 위에
                 // 중복으로 남기지 않는다.
                 if let battle = effectiveBattleScreen,
@@ -7361,6 +7620,74 @@ struct BoardView: View {
             }
             drawObjects(upToFootY: .greatestFiniteMagnitude,
                         in: &context)
+            // 강조 연출은 원본 효과만 쓴다. 어빌리티/승리/카드/타일은
+            // OBS 1118(슬롯 0, 66틱, 소리 2126), 능력치 변화는
+            // OBS 1134 라벨을 겹친다. 직접 그린 링은 원본에 없다.
+            if let highlight,
+               [.ability, .win, .card, .tile].contains(highlight.kind) {
+                let elapsed = now.timeIntervalSince(highlight.start)
+                let tick = Int(elapsed * 30)
+                // 코드 호출형 효과 OBS(종류2 스폰으로 안
+                // 불리는 57개 중 타일/카드 대응이 그림으로
+                // 확인되는 것). 대응은 추정, ID/틱은 원본이다.
+                let labelForEffect = bannerText ?? ""
+                let effectID: Int = {
+                    if labelForEffect.contains("상자") { return 1147 }
+                    if labelForEffect.contains("비둘기") { return 1155 }
+                    if labelForEffect.contains("클로버") || labelForEffect.contains("4리프") { return 1142 }
+                    if labelForEffect.contains("저주") { return 1149 }
+                    if labelForEffect.contains("워프") || labelForEffect.contains("텔레포트") { return 1127 }
+                    if labelForEffect.contains("운석") || labelForEffect.contains("아마게돈") { return 1121 }
+                    if labelForEffect.contains("3칸") { return 1131 }
+                    if labelForEffect.contains("4칸") { return 1176 }
+                    if labelForEffect.contains("창") { return 1160 }
+                    return 1118
+                }()
+                let animations = store.effectAnimations(effectID: effectID)
+                let frameIndex = animations.first?.frameIndex(
+                    atTick: tick, loop: false) ?? 0
+                if let frame = store.objectFrame(
+                    objectID: effectID, frameIndex: frameIndex) {
+                    var effect = context
+                    effect.blendMode = .screen
+                    effect.draw(
+                        Image(uiImage: frame.image),
+                        in: CGRect(
+                            x: highlight.center.x + CGFloat(frame.anchorX),
+                            y: highlight.center.y - 60 + CGFloat(frame.anchorY),
+                            width: CGFloat(frame.width),
+                            height: CGFloat(frame.height)))
+                }
+                // OBS 1134: 0 ATTACK DICE,1 ATTACK,2 MOVE DICE,
+                // 3 MOVE,4 INT,5 DEFENSE DICE,6 DEFENSE (추정 대응)
+                let label = bannerText ?? ""
+                let statSlot: Int? = {
+                    if label.contains("공격 주사위") { return 0 }
+                    if label.contains("공격") { return 1 }
+                    if label.contains("이동 주사위") { return 2 }
+                    if label.contains("이동") { return 3 }
+                    if label.contains("지력") { return 4 }
+                    if label.contains("방어 주사위") { return 5 }
+                    if label.contains("방어") { return 6 }
+                    return nil
+                }()
+                if let statSlot {
+                    let statAnimations = store.effectAnimations(effectID: 1134)
+                    let statFrame = statAnimations.indices.contains(statSlot)
+                        ? (statAnimations[statSlot].frameIndex(atTick: tick, loop: false) ?? 0) : 0
+                    if let frame = store.objectFrame(
+                        objectID: 1134, sprite: statSlot,
+                        frameIndex: statFrame) {
+                        context.draw(
+                            Image(uiImage: frame.image),
+                            in: CGRect(
+                                x: highlight.center.x + CGFloat(frame.anchorX),
+                                y: highlight.center.y - 110 + CGFloat(frame.anchorY),
+                                width: CGFloat(frame.width),
+                                height: CGFloat(frame.height)))
+                    }
+                }
+            }
             // 텔레포트 구체(원본 OBS 1162, DMO 게이트웨이
             // 197개): 31프레임 슬롯 0 애니메이션을 30틱/초로
             // 돌리고 반투명하게 말 위에 겹친다. 첫 프레임만
@@ -7395,53 +7722,6 @@ struct BoardView: View {
                         y: center.y + CGFloat(frame.anchorY),
                         width: CGFloat(frame.width),
                         height: CGFloat(frame.height)))
-            }
-            for keeper in (presentationEngine ?? engine).keepers
-            where keeper.owner >= 0 {
-                // 소환 키퍼도 원본 OBS 스프라이트로 그린다.
-                let node = graph.node(keeper.position)
-                let center = MapData.center(x: node.x, y: node.y)
-                let objectID = keeper.resolvedObjectID
-                    ?? store.chessman(named: keeper.name)
-                        .flatMap { Int($0.obsID) }
-                if let objectID {
-                    let animations = store.effectAnimations(effectID: objectID)
-                    let tick = Int(now.timeIntervalSinceReferenceDate * 30)
-                    let index = animations.indices.contains(2)
-                        ? (animations[2].frameIndex(atTick: tick, loop: true) ?? 0) : 0
-                    if let frame = store.objectFrame(
-                        objectID: objectID, frameIndex: index) {
-                        context.draw(
-                            Image(uiImage: frame.image),
-                            in: CGRect(
-                                x: center.x + CGFloat(frame.anchorX),
-                                y: center.y + CGFloat(frame.anchorY),
-                                width: CGFloat(frame.width),
-                                height: CGFloat(frame.height)))
-                        continue
-                    }
-                }
-                context.draw(
-                    Text(keeper.name)
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundColor(.white),
-                    at: CGPoint(x: center.x, y: center.y - 36))
-            }
-            for bomb in (presentationEngine ?? engine).bombs {
-                // 왕폭탄: 원본 해골 폭탄 OBS 1146 슬롯 0.
-                let node = graph.node(bomb.position)
-                let center = MapData.center(x: node.x, y: node.y)
-                let tick = Int(now.timeIntervalSinceReferenceDate * 30)
-                if let frame = store.objectFrame(
-                    objectID: 1146, frameIndex: tick % 4) {
-                    context.draw(
-                        Image(uiImage: frame.image),
-                        in: CGRect(
-                            x: center.x + CGFloat(frame.anchorX) * 0.6,
-                            y: center.y + CGFloat(frame.anchorY) * 0.6,
-                            width: CGFloat(frame.width) * 0.6,
-                            height: CGFloat(frame.height) * 0.6))
-                }
             }
             // 왕폭탄 폭발: 원본 OBS 1152(41틱, 소리 2148)
             if let highlight, highlight.kind == .tile,
@@ -7534,12 +7814,18 @@ struct AudioToggleButtons: View {
         } label: {
             Image(systemName: audio.soundEnabled
                 ? "speaker.wave.2.fill" : "speaker.slash.fill")
+                .frame(width: 24, height: 24)
+                .hitArea(width: 48, height: 48,
+                         layoutWidth: 24, layoutHeight: 24)
         }
         Button {
             audio.bgmEnabled.toggle()
         } label: {
             Image(systemName: audio.bgmEnabled
                 ? "music.note" : "music.note.slash")
+                .frame(width: 24, height: 24)
+                .hitArea(width: 48, height: 48,
+                         layoutWidth: 24, layoutHeight: 24)
         }
     }
 }

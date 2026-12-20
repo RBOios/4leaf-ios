@@ -539,7 +539,7 @@ enum GameAction: Codable, Equatable {
 enum SoundCue: String, Codable, Equatable {
     case dice, move, branch, joinPrompt, join, declineJoin
     case battle, card, tile, warp, jail, blessing, curse
-    case ability, win, lose
+    case ability, win, lose, goal
 }
 
 // 말 하나. 체스맨 1~3명이 합류한 파티가 한 말로 움직인다.
@@ -664,6 +664,9 @@ struct PlayerState: Identifiable, Codable {
     var peaceTurns: Int = 0 // 구버전 저장 호환용, 이제 쓰지 않는다
     var armageddonTurns: Int = 0 // 구버전 저장 호환용, 이제 쓰지 않는다
     var cardUsedThisTurn: Bool = false
+    // 어빌리티는 턴당 한 번만 발동한다(원본 제한 미확정이라
+    // 채택한 규칙). 구버전 저장에는 없어 옵셔널이다.
+    var abilityUsedThisTurn: Bool? = nil
     // 팀플레이 팀 번호(0부터). nil이면 노멀(팀 없음)이다.
     // 구버전 저장에는 없어 옵셔널로 둔다.
     var team: Int? = nil
@@ -1503,6 +1506,7 @@ struct GameEngine {
 
     func canUseAbility(player: Int, unit: Int, member: Chessman) -> Bool {
         guard case .awaitingRoll(let current) = phase, current == player,
+              players[player].abilityUsedThisTurn != true,
               players[player].gaugeFull(member: member),
               players[player].units.indices.contains(unit),
               players[player].units[unit].members.contains(member),
@@ -1574,6 +1578,12 @@ struct GameEngine {
             if let action = computerCardAction(player: player) {
                 return action
             }
+            // 카드/어빌리티를 건 말과 실제로 굴리는 말이
+            // 달라지지 않게, 쓴 턴에는 그 말을 굴린다.
+            if players[player].cardUsedThisTurn
+                || players[player].abilityUsedThisTurn == true {
+                return .roll(unit: players[player].activeUnitIndex)
+            }
             // 목표에 가장 가까운 말을 움직인다. 감옥 말은 다른
             // 말이 있으면 피하고, 동률이면 합류한 말을 우선한다.
             let best = players[player].units.indices.min {
@@ -1628,7 +1638,7 @@ struct GameEngine {
         let unitOrder = players[player].units.indices.sorted {
             let jailedA = players[player].units[$0].jailedTurns > 0
             let jailedB = players[player].units[$1].jailedTurns > 0
-            if jailedA != jailedB { return jailedA }
+            if jailedA != jailedB { return jailedB }
             return (goalDistances[players[player].units[$0].position] ?? Int.max)
                 < (goalDistances[players[player].units[$1].position] ?? Int.max)
         }
@@ -1651,7 +1661,40 @@ struct GameEngine {
                      .keeper, .peace, .gaugeMinus50, .armageddon:
                     return .useAbility(memberID: member.id, unit: unit,
                                        parameter: 0)
-                case .selfDestruct, .curseTile, .keeperC, .ggg:
+                case .selfDestruct:
+                    // 상대가 골에 가깝고 내가 뒤처졌을 때만
+                    // 다음 전투 자폭을 무장한다.
+                    let opponentAhead = players.indices.contains {
+                        $0 != player && !sameTeam($0, player)
+                            && players[$0].units.contains {
+                                (goalDistances[$0.position] ?? Int.max)
+                                    < distance - 6
+                            }
+                    }
+                    if opponentAhead {
+                        return .useAbility(
+                            memberID: member.id, unit: unit,
+                            parameter: 0)
+                    }
+                    continue
+                case .curseTile, .keeperC:
+                    // 뒤에서 쫓아오는 상대가 있을 때만 길목에 쓴다.
+                    let opponentBehind = players.indices.contains {
+                        $0 != player && !sameTeam($0, player)
+                            && players[$0].units.contains {
+                                let other = goalDistances[$0.position]
+                                    ?? Int.max
+                                return other > distance
+                                    && other <= distance + 15
+                            }
+                    }
+                    if opponentBehind {
+                        return .useAbility(
+                            memberID: member.id, unit: unit,
+                            parameter: 0)
+                    }
+                    continue
+                case .ggg:
                     continue
                 }
             }
@@ -1662,7 +1705,10 @@ struct GameEngine {
     private func computerCardAction(player: Int) -> GameAction? {
         guard !players[player].cardUsedThisTurn else { return nil }
         let unit = players[player].units.indices.min {
-            (goalDistances[players[player].units[$0].position] ?? Int.max)
+            let jailedA = players[player].units[$0].jailedTurns > 0
+            let jailedB = players[player].units[$1].jailedTurns > 0
+            if jailedA != jailedB { return jailedB }
+            return (goalDistances[players[player].units[$0].position] ?? Int.max)
                 < (goalDistances[players[player].units[$1].position] ?? Int.max)
         } ?? 0
         let distance = goalDistances[players[player].units[unit].position]
@@ -1804,6 +1850,26 @@ struct GameEngine {
                let card = cards.first(where: { $0.effect == .change }) {
                 return .battleCard(cardID: card.id)
             }
+            // 자폭 카드는 굴리기 전 제출이라 여기서 판단한다.
+            // 상대 플레이어가 골에 가깝고 내 말이 멀 때만 쓴다.
+            // 키퍼전/팀전 동료전에서는 쓰지 않는다.
+            if let defender = context.defenderPlayer,
+               !sameTeam(defender, player),
+               let card = cards.first(where: {
+                   $0.effect == .selfDestruct
+               }) {
+                let opponent = isAttacker ? defender : context.attacker
+                let opponentDistance = players[opponent].units
+                    .map { goalDistances[$0.position] ?? Int.max }
+                    .min() ?? Int.max
+                let myDistance = myUnit.map {
+                    goalDistances[$0.position] ?? Int.max
+                } ?? Int.max
+                if opponentDistance <= 6,
+                   myDistance >= opponentDistance + 8 {
+                    return .battleCard(cardID: card.id)
+                }
+            }
             if let card = cards.first(where: {
                 $0.effect == .oddCurse || $0.effect == .evenCurse
             }) {
@@ -1822,11 +1888,6 @@ struct GameEngine {
                 if let card = cards.first(where: {
                     $0.effect == .oddCurse || $0.effect == .evenCurse
                 }) {
-                    return .battleCard(cardID: card.id)
-                }
-                // 크게 지고 상대가 골에 가까우면 자폭으로 같이 돌아간다.
-                if theirs - mine >= 7,
-                   let card = cards.first(where: { $0.effect == .selfDestruct }) {
                     return .battleCard(cardID: card.id)
                 }
             }
@@ -3537,7 +3598,7 @@ struct GameEngine {
                     resume = 0
                 }
                 keepers.removeAll { $0.id == keeperID }
-                log("키퍼 \(context.keeperName ?? "") 격파", sound: .win)
+                log("키퍼 \(context.keeperName ?? "") 격파") // 격파 전용 소리는 원본에서 확인되지 않아 무음
             } else if let defender = context.defenderPlayer {
                 battleLoserContinuation = nil
                 setActiveUnit(player: defender, unitID: context.defenderUnitID)
@@ -3947,6 +4008,7 @@ struct GameEngine {
         var gauges = players[player].memberGauges ?? [:]
         gauges[memberID] = 0
         players[player].memberGauges = gauges
+        players[player].abilityUsedThisTurn = true
         declinedJoins = []
         log("\(member.name) 어빌리티 발동: \(ability.displayName)",
             sound: .ability,
@@ -4107,6 +4169,7 @@ struct GameEngine {
     // 세므로 1턴 효과는 다음 자기 턴 시작에 사라진다.
     private mutating func beginTurn(player: Int) {
         players[player].cardUsedThisTurn = false
+        players[player].abilityUsedThisTurn = false
         for unit in players[player].units.indices {
             players[player].units[unit].effects = players[player].units[unit]
                 .effects.compactMap { effect in
@@ -4125,11 +4188,11 @@ struct GameEngine {
         // 승리한 것으로 본다(원본 승패 판정 추정).
         if let team = players[winner].team {
             log("\(name(winner)) GOAL 도달, 팀 \(team + 1) 승리",
-                sound: .win,
+                sound: .goal,
                 presentation: present(.win, player: winner,
                                       label: "팀 \(team + 1) 승리!"))
         } else {
-            log("\(name(winner)) GOAL 도달, 승리", sound: .win,
+            log("\(name(winner)) GOAL 도달, 승리", sound: .goal,
                 presentation: present(.win, player: winner, label: "승리!"))
         }
     }
@@ -4315,6 +4378,7 @@ extension GameEngine: Codable {
         case battleResumeChargesGauge, branchChargesGauge
         case branchTeleport, skipEncounterKey
         case battleLoserContinuation, consecutiveWarpCount
+        case skipStartEncounterOnce
     }
 
     init(from decoder: Decoder) throws {
@@ -4359,8 +4423,9 @@ extension GameEngine: Codable {
             [Continuation].self, forKey: .battleLoserContinuation)
         consecutiveWarpCount = try container.decodeIfPresent(
             Int.self, forKey: .consecutiveWarpCount)
+        skipStartEncounterOnce = try container.decodeIfPresent(
+            Bool.self, forKey: .skipStartEncounterOnce) ?? false
         goalDistances = graph.goalDistances()
-        skipStartEncounterOnce = false
     }
 
     func encode(to encoder: Encoder) throws {
@@ -4406,6 +4471,9 @@ extension GameEngine: Codable {
         try container.encodeIfPresent(
             consecutiveWarpCount,
             forKey: .consecutiveWarpCount)
+        try container.encode(
+            skipStartEncounterOnce,
+            forKey: .skipStartEncounterOnce)
     }
 }
 
@@ -4439,7 +4507,16 @@ struct GameSaveSnapshot: Codable {
         guard (2...8).contains(players.count) else {
             return "인원수가 범위를 벗어났어"
         }
-        guard engine.turn >= 1 else { return "턴 정보가 깨졌어" }
+        guard (1...100_000).contains(engine.turn) else {
+            return "턴 정보가 깨졌어"
+        }
+        guard (0...10_000).contains(budget) else {
+            return "소환 수치 정보가 깨졌어"
+        }
+        guard engine.events.count <= 200_000,
+              engine.actionLog.count <= 200_000 else {
+            return "기록이 너무 커"
+        }
         // 팀 배정은 전부 없거나(노멀), 전원 배정되고 팀이
         // 둘 이상이어야 한다(팀플레이).
         let teams = players.compactMap(\.team)
@@ -4458,14 +4535,30 @@ struct GameSaveSnapshot: Codable {
             guard (0...100).contains(player.abilityGauge) else {
                 return "게이지 정보가 깨졌어"
             }
-            guard player.roster.count <= PartyRules.maxRoster else {
+            guard (1...PartyRules.maxRoster)
+                    .contains(player.roster.count),
+                  player.cards.count <= 5,
+                  player.units.count <= PartyRules.maxRoster
+            else {
                 return "파티 인원이 범위를 벗어났어"
+            }
+            if let gauges = player.memberGauges {
+                guard gauges.values.allSatisfy({
+                    (0...10_000).contains($0)
+                }) else { return "게이지 정보가 깨졌어" }
             }
             for unit in player.units {
                 guard (1...PartyRules.maxPartySize).contains(unit.members.count)
                 else { return "합류 상태가 깨졌어" }
                 guard currentGraph.contains(unit.position),
-                      unit.history.allSatisfy({ currentGraph.contains($0) })
+                      unit.history.count <= 10_000,
+                      unit.history.allSatisfy({ currentGraph.contains($0) }),
+                      (0...10).contains(unit.jailedTurns),
+                      (-1...1).contains(unit.nextRollBias),
+                      unit.effects.count <= 64,
+                      unit.permanentDicePenalty.values.allSatisfy({
+                          (0...10).contains($0)
+                      })
                 else { return "말 위치가 맵 범위를 벗어났어" }
                 for member in unit.members {
                     guard chessmanIDs.contains(member.id) else {
@@ -4495,11 +4588,28 @@ struct GameSaveSnapshot: Codable {
             else { return "왕폭탄 정보가 깨졌어" }
         }
         switch engine.phase {
-        case .awaitingRoll(let player), .awaitingJoin(let player, _),
-             .awaitingBattle(let player, _):
+        case .awaitingRoll(let player), .awaitingJoin(let player, _):
             guard players.indices.contains(player) else {
                 return "차례 정보가 깨졌어"
             }
+        case .awaitingBattle(let player, let context):
+            guard players.indices.contains(player),
+                  players.indices.contains(context.attacker),
+                  players.indices.contains(context.decisionPlayer),
+                  context.defenderPlayer.map({
+                      players.indices.contains($0)
+                  }) ?? true,
+                  context.attackRolls.count <= 12,
+                  context.defenseRolls.count <= 12,
+                  context.attackRolls.allSatisfy({
+                      (1...6).contains($0)
+                  }),
+                  context.defenseRolls.allSatisfy({
+                      (1...6).contains($0)
+                  }),
+                  (-100...200).contains(context.attackTotal),
+                  (-100...200).contains(context.defenseTotal)
+            else { return "전투 정보가 깨졌어" }
         case .awaitingBranch(let player, let unit, let options, _):
             guard players.indices.contains(player),
                   players[player].units.indices.contains(unit),

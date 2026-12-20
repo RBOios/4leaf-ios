@@ -118,18 +118,19 @@ final class SoundManager: NSObject, ObservableObject {
     // 체스맨 ID로 고정해 같은 체스맨은 항상 같은
     // 소리가 난다. 근거와 미확정은 RULES.md 참고.
     func playAttack(attribute: ChessmanAttribute?, seed: Int) {
+        // 확정 용도가 있는 소리(2141=OBS 1141, 2135=OBS 1114
+        // 상태 효과, 2159=고렘 공격, 2178/2181/2191/2195=
+        // 후기 공격 효과)를 다른 체스맨에게 빌려 쓰지 않는다.
+        // OBS 소리 이벤트에서 참조되지 않은 2137/2163만
+        // 폴백으로 남기고, 나머지는 무음이다.
         let entries: [String]
         switch attribute {
-        case .sword:
-            entries = ["SND/2141.snd"]
-        case .wand:
-            entries = ["SND/2135.snd", "SND2/2178.snd", "SND3/2195.snd"]
         case .cup:
-            entries = ["SND/2137.snd", "SND/2159.snd"]
+            entries = ["SND/2137.snd"]
         case .disk:
             entries = ["SND/2163.snd"]
-        case .some(.none), nil:
-            entries = ["SND2/2181.snd", "SND3/2191.snd"]
+        case .sword, .wand, .some(.none), nil:
+            entries = []
         }
         if !entries.isEmpty {
             playEntry(entries[abs(seed) % entries.count], volume: 0.85)
@@ -212,14 +213,15 @@ final class SoundManager: NSObject, ObservableObject {
         case .blessing: return "SND/0001.snd"
         case .curse: return "SND/0059.snd"
         case .ability: return "SND/2126.snd"
-        case .win: return "SND/2157.snd" // OBS 1169 GOAL 소리
+        case .goal: return nil // 2157/2166은 GOAL 오버레이가 OBS 1169 소리 이벤트로 재생한다
+        case .win: return nil // 구버전 저장 호환용. 키퍼 격파에 GOAL 소리가 나지 않게 분리했다
         case .lose: return "SND/2124.snd" // OBS 1112 패배 섬광 소리
         }
     }
 
     private static func effectVolume(for cue: SoundCue) -> Float {
         switch cue {
-        case .blessing, .win, .ability, .lose: return 0.55
+        case .blessing, .goal, .ability, .lose: return 0.55
         case .battle, .join, .warp: return 0.8
         case .dice: return 1.0
         default: return 0.9

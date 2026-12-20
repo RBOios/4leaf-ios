@@ -558,7 +558,7 @@ def test_battle_facing():
         # 빌드 #49: 바닥 타일은 전부 먼저 그리고, 오브젝트만
         # 말 발밑 y 기준으로 섞는다(발판 가림/깜빡임 방지).
         assert "for item in tileItems.sorted" in swift
-        assert "drawObjects(upToFootY: pawn.footY" in swift
+        assert "upToFootY: pawn.footY + cellOffset(for: pawn).y" in swift
         assert "footY: center.y" in swift
         assert "drawItems(upToDepth:" not in swift
         # 지력 지원 속성 아이콘(원본 Attribute.gif 행).
