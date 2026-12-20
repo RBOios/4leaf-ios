@@ -2494,6 +2494,15 @@ struct BoardView: View {
                effectiveBattleScreen == nil {
                 comboDialog(prompt: prompt)
             }
+            // 상대(원격/컴퓨터) 합류 결정 중에는 원본처럼
+            // 확인창 대신 "결정중" 표시만 띄운다.
+            if !isAnimating, let engine,
+               case .awaitingJoin(let player, let prompt)
+                = engine.phase,
+               engine.remoteJoining || player != localPlayerID,
+               effectiveBattleScreen == nil {
+                comboDecidingDialog(prompt: prompt)
+            }
             if let winner = engine?.winner, !isAnimating,
                effectiveBattleScreen == nil {
                 winOverlay(winner: winner)
@@ -2693,6 +2702,36 @@ struct BoardView: View {
         }
         .frame(width: 380, height: 143)
         .shadow(color: .black.opacity(0.5), radius: 10)
+    }
+
+    // 상대 합류 결정 중 표시. 원본 문자열 "콤비로 진행
+    // 결정중" / "파티로 진행 결정중..."을 같은 dialog.bmp
+    // 틀에 버튼 없이 띄운다.
+    @ViewBuilder
+    private func comboDecidingDialog(prompt: JoinPrompt) -> some View {
+        let names = prompt.orderedNames
+        ZStack {
+            DiceResourceImage(entry: "IMG/dialog.bmp")
+                .scaledToFill()
+                .frame(width: 380, height: 143)
+            VStack(spacing: 6) {
+                Text(names.joined(separator: " - "))
+                    .font(.system(size: 20, weight: .heavy))
+                    .foregroundStyle(.black)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                Text(names.count >= 3
+                     ? "파티로 진행 결정중..."
+                     : "콤비로 진행 결정중")
+                    .font(.system(size: 20, weight: .heavy))
+                    .foregroundStyle(.black)
+            }
+            .padding(.top, 22)
+            .frame(width: 360)
+        }
+        .frame(width: 380, height: 143)
+        .shadow(color: .black.opacity(0.5), radius: 10)
+        .allowsHitTesting(false)
     }
 
     @ViewBuilder

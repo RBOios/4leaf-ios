@@ -1204,6 +1204,16 @@ struct GameEngine {
         }
     }
 
+    // 원격 플레이어의 합류(콤비/파티) 결정 대기 여부.
+    // 원본은 내 말이 걸린 합류만 확인창이 뜨고 상대 말이면
+    // "콤비로 진행 결정중"이 뜬다(Dice.dll 합류 문자열).
+    // UI가 확인창과 결정중 표시를 가르는 데 쓴다.
+    var remoteJoining: Bool {
+        guard case .awaitingJoin(let player, _) = phase,
+              players.indices.contains(player) else { return false }
+        return players[player].kind == .remote
+    }
+
     var winner: Int? {
         if case .finished(let winner) = phase { return winner }
         return nil
