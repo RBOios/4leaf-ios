@@ -682,6 +682,32 @@ def test_ability_slot_upper_body_and_glow_sound_support():
     assert "countUpBattleTotal" in bonus
 
 
+def test_glow_pose_and_effect_together_saladin():
+    # 슬롯 13은 포즈+효과 선행 연출이다. 효과만 대기
+    # 자세(슬롯 1) 위에 얹으면 살라딘(CHR 87, OBS 1070,
+    # 슬롯 13 총 51틱 프레임 33 유지, 효과 1124 변이 0
+    # 시작 3틱/길이 50틱)이 공격 이펙트만 먼저 나온
+    # 것처럼 보인다. 참가자/서포트/키퍼 모두 빛 단계에
+    # 슬롯 13 프레임을 효과와 같은 틱으로 재생한다.
+    app = _swift_source("FourLeafApp.swift")
+    if app is None:
+        return
+    frame_fn = app.split("private func battleFrameIndex")[1].split(
+        "private func battleCardHand")[0]
+    assert "isGlowTarget" in frame_fn
+    assert "battle.glowMemberID == member.id" in frame_fn
+    assert "animations[13].frameIndex" in frame_fn
+    assert "battleGlowProgress" in frame_fn
+    # 빛 포즈 판정이 공격/대기보다 먼저 온다.
+    assert frame_fn.index("isGlowTarget") < frame_fn.index(
+        "battle.attackingSide == side")
+    keeper = app.split("private func keeperFrameIndex")[1].split(
+        "private func battleChessmanSprite")[0]
+    assert "battle.glowSide == 1" in keeper
+    assert "animations[13].frameIndex" in keeper
+    assert "1124" in app and "프레임 33" in app
+
+
 if __name__ == "__main__":
     test_move_fade()
     test_facing()
@@ -704,5 +730,6 @@ if __name__ == "__main__":
     test_party_members_drawn_side_by_side_on_board()
     test_avatar_back_pillar_and_original_rules()
     test_ability_slot_upper_body_and_glow_sound_support()
+    test_glow_pose_and_effect_together_saladin()
     print("test_battle_walk: 전부 통과")
 

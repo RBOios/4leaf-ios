@@ -1749,8 +1749,11 @@ struct DiceOverlayState {
 // -> 내 주사위 -> 상대(컴퓨터/몬스터) 앞에 빛 -> 공격 연출
 // -> 상대 주사위 -> 합계 확정 -> 결과 표시 -> 보드 복귀.
 // 내 캐릭터가 없으면(컴퓨터끼리) 공격 측부터 같은 순서다.
-// 빛은 슬롯 13 효과 레코드(1099)를 캐릭터 앞에 먼저
-// 보여주는 것이다(SPRITE_DATA.md 근거).
+// 빛 단계는 슬롯 13 선행 연출이다. 슬롯 13 포즈
+// 프레임과 효과 레코드를 같은 틱으로 함께 재생한다.
+// 효과만 대기 자세(슬롯 1) 위에 얹으면 살라딘처럼
+// 긴 효과(1124, 50틱)가 공격 이펙트만 먼저 나온
+// 것처럼 보인다(SPRITE_DATA.md 근거).
 struct BattleScreenState {
     let attacker: Int
     let attackerUnitID: Int
@@ -4832,10 +4835,14 @@ struct BoardView: View {
         return animations[12].totalTicks
     }
 
-    // 전투 롤 빛은 슬롯 13에 붙은 원본 효과 레코드다.
-    // 전수 대조: 슬롯 13이 있는 체스맨 115명 중 88명에
-    // 효과 1099(변이 1이 84명)가 시작 3틱/길이 10틱으로
-    // 붙어 있고 dx/dy는 캐릭터마다 다르다. 1099 프레임은
+    // 전투 롤 빛은 슬롯 13 선행 연출의 효과 레코드다.
+    // 포즈 프레임은 battleFrameIndex/keeperFrameIndex가
+    // 같은 단계에서 슬롯 13으로 재생한다. 전수 대조:
+    // 슬롯 13이 있는 체스맨 115명 중 88명에 효과가
+    // 붙어 있고, 87명은 1099(시작 3틱/길이 10틱)이며
+    // 살라딘(CHR 87, OBS 1070)만 1124 변이 0이
+    // 시작 3틱/길이 50틱, 포즈는 프레임 33 유지다.
+    // dx/dy는 캐릭터마다 다르다. 1099 프레임은
     // 어두운 방사 가운데 가로 렌즈 빛이라 가산 합성하면
     // 참고 영상의 작은 반짝임만 남는다. 슬롯 14의
     // 1118은 어빌리티/승리 포즈용이라 전투 빛이 아니다.
@@ -4932,9 +4939,9 @@ struct BoardView: View {
         }
     }
 
-    // 빛 위치 보정. 슬롯 13 dx/dy는 슬롯 13 포즈용이라
-    // 표시 중인 슬롯 1 옆 대기 자세에 그대로 얹으면
-    // 캐릭마다 어긋난다(전수 대조, CHR 119명 중 슬롯 13
+    // 빛 위치 보정. 포즈는 슬롯 13으로 함께 재생하지만
+    // dx/dy를 그대로 얹으면 일부 캐릭은 중심이 얼굴/
+    // 머리 위에 온다(전수 대조, CHR 119명 중 슬롯 13
     // 효과 88명). 효과 그림 1099와 시작/길이 틱은 원본
     // 그대로 두고 중심만 원본 프레임 경계에서 도출한다.
     // 세로: 중심이 슬롯 13/슬롯 1 어느 윗변보다도
@@ -5215,7 +5222,9 @@ struct BoardView: View {
                battle, side: side,
                memberID: battle.glowMemberID) {
             // 슬롯 13 효과 레코드를 시작 틱부터 길이만큼
-            // 원본 dx/dy와 배율 그대로 재생한다. 가산
+            // 재생한다. 포즈 프레임도 같은 틱으로 슬롯 13을
+            // 재생하므로 효과만 먼저 나온 것처럼 보이지
+            // 않는다. 가산
             // 합성이라 어두운 방사는 사라지고 가로 렌즈
             // 빛만 캐릭터 앞에 남는다(참고 영상 대조).
             let total = Double(step.start + step.duration)
@@ -5324,6 +5333,20 @@ struct BoardView: View {
         let animations = store.effectAnimations(
             effectID: objectID)
         let tick = Int(now.timeIntervalSinceReferenceDate * 30)
+        // 빛 단계에서는 효과만 얹지 않고 슬롯 13 포즈를
+        // 효과와 같은 틱으로 함께 재생한다(선행 연출).
+        if battle.glowSide == 1, battle.glowMemberID == nil,
+           animations.indices.contains(13),
+           animations[13].isUsable,
+           let progress = battleGlowProgress(
+               battle, side: 1, now: now) {
+            let at = Int(progress * battle.glowDuration
+                         / max(0.01, playbackSpeed) * 30.0)
+            if let frame = animations[13].frameIndex(
+                atTick: at, loop: false) {
+                return frame
+            }
+        }
         if battle.deathSide == 1 {
             for slot in [7, 6, 8]
             where animations.indices.contains(slot)
@@ -5435,6 +5458,28 @@ struct BoardView: View {
                     atTick: tick, loop: false) {
                     return frame
                 }
+            }
+        }
+        // 빛 단계에서는 슬롯 13 포즈를 효과와 같은 틱으로
+        // 함께 재생한다. 참가자뿐 아니라 지력 서포트도
+        // 같은 경로다. 효과만 대기 자세 위에 얹으면
+        // 살라딘 1124(50틱)가 공격 이펙트만 먼저 나온
+        // 것처럼 보이고, 포즈 프레임 33에서 공격 슬롯
+        // 12(프레임 33에서 시작)로 이어져야 한 동작이다.
+        let isGlowTarget = battle.glowSide == side
+            && (battle.glowMemberID == member.id
+                || (battle.glowMemberID == nil
+                    && isParticipant))
+        if isGlowTarget,
+           animations.indices.contains(13),
+           animations[13].isUsable,
+           let progress = battleGlowProgress(
+               battle, side: side, now: now) {
+            let at = Int(progress * battle.glowDuration
+                         / max(0.01, playbackSpeed) * 30.0)
+            if let frame = animations[13].frameIndex(
+                atTick: at, loop: false) {
+                return frame
             }
         }
         // 공격 중이면 공격 슬롯 12를 연출 시간에 비례 재생,
