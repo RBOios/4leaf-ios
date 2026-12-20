@@ -602,3 +602,17 @@ dice.pak 안 원본 OBS에 있고 앱이 직접 쓴다.
   반투명해지지 않는다. opacity 0.45를 제거했다.
 - dice.pak 재포장 없음: 846항목, 24,028,706바이트,
   MD5 a6fb1896256485eaa648582e22144e27 그대로다.
+
+## 전투 ROLL 눌림 색 (2026-12-20, 빌드 #57 접수)
+
+- 전투 ROLL `IMG/eventRoll1.spr` 16프레임은 전부 같은
+  채도라 눌린/비활성 전용 흐린 프레임이 없다
+  (battle-original-party-dice.png,
+  battle-roll-original.png, video4 전투 프레임).
+- 눌렀을 때 흐려지는 것은 SwiftUI 기본 버튼 스타일의
+  눌림 흐림이므로, 전투 ROLL은 눌림 상태를 반영하지
+  않는 UndimmedButtonStyle을 쓰고 축소(scaleEffect
+  0.92)를 제거했다. 비활성은 .disabled 대신
+  allowsHitTesting으로 입력만 막아 색이 그대로다.
+- dice.pak 재포장 없음: 846항목, 24,028,706바이트,
+  MD5 a6fb1896256485eaa648582e22144e27 그대로다.

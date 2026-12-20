@@ -1438,6 +1438,19 @@ struct OriginalTurnBanner: View {
 // 보라색 원형 roll.spr(158x100x4)는 어느 쪽도 아니라 쓰지 않는다.
 // 굴릴 수 있을 때 프레임 애니메이션을 재생하고, 아니면 가장
 // 큰 프레임(#7)으로 멈춘다. 두 자원 모두 기존 dice.pak에 있다.
+//
+// 원본 eventRoll1.spr 16프레임은 전부 같은 채도라 눌린/비활성
+// 전용 흐린 프레임이 없다. SwiftUI 기본 버튼 스타일(.plain
+// 포함)은 누르는 동안 라벨을 흐리게 하고, .disabled도 흐리게
+// 만들 수 있어 원본과 달라진다. 그래서 전투 ROLL은 눌림
+// 상태(configuration.isPressed)를 전혀 반영하지 않는 스타일을
+// 쓰고, 비활성은 .disabled 대신 입력 차단으로만 처리한다.
+struct UndimmedButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+    }
+}
+
 struct RollButtonImage: View {
     enum Kind { case map, battle }
     @EnvironmentObject private var store: ArchiveStore
@@ -6248,16 +6261,18 @@ struct BoardView: View {
             return player == localPlayerID
         }()
         Button {
-            battleRollPressed()
+            if canRoll {
+                battleRollPressed()
+            }
         } label: {
-            // 원본 전투 ROLL(eventRoll1.spr)은 비활성
-            // 때도 반투명해지지 않는다. 입력만 막고
-            // 투명도는 낮추지 않는다.
+            // 원본 전투 ROLL(eventRoll1.spr)은 눌렀을 때와
+            // 비활성 때 모두 색이 그대로다. 눌림 축소도,
+            // 투명도 감소도, 기본 버튼 스타일의 눌림 흐림도
+            // 적용하지 않는다. 입력만 막는다.
             RollButtonImage(kind: .battle, animated: canRoll)
-            .scaleEffect(battle.rollPressed ? 0.92 : 1)
         }
-        .buttonStyle(.plain)
-        .disabled(!canRoll)
+        .buttonStyle(UndimmedButtonStyle())
+        .allowsHitTesting(canRoll)
         .accessibilityLabel("전투 주사위 굴리기")
     }
 

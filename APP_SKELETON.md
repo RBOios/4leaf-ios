@@ -1285,3 +1285,26 @@ battle-light, battle-dice, video4/original-gameplay)를
   그림은 없다. dice.pak 재포장 없음: 846항목,
   24,028,706바이트,
   MD5 a6fb1896256485eaa648582e22144e27 그대로다.
+
+## 전투 ROLL 눌림 색 수정 (2026-12-20, 빌드 #57 접수)
+
+이 단계는 원본 주사위의 잔영 BATTLE 화면 ROLL 버튼
+상태다. 원본 사진 `battle-original-party-dice.png`,
+`battle-roll-original.png`와 참고 영상 6개(reference
+zip 분할, battle-death, dice-roll, battle-light,
+battle-dice, video4/original-gameplay)를 프레임 단위로
+다시 대조했고, 진짜 원본인 video4를 가장 무겁게 봤다.
+video4 전투 연출 중에도 분홍 ROLL은 불투명하게 남는다.
+
+- 원본 `IMG/eventRoll1.spr` 16프레임을 전수 디코딩해
+  확인했다. 전부 같은 채도라 눌린/비활성 전용 흐린
+  프레임이 없다. 흐려지는 원인은 SwiftUI 기본 버튼
+  스타일(.plain)의 눌림 흐림과 .disabled, 그리고
+  rollPressed 축소(scaleEffect 0.92)였다.
+- 전투 ROLL은 눌림 상태를 반영하지 않는
+  UndimmedButtonStyle을 쓰고, 축소를 제거했으며,
+  비활성은 .disabled 대신 allowsHitTesting으로 입력만
+  막는다. 눌러도 색과 크기가 그대로다.
+- 그림은 원본 자원 그대로다. dice.pak 재포장 없음:
+  846항목, 24,028,706바이트,
+  MD5 a6fb1896256485eaa648582e22144e27 그대로다.

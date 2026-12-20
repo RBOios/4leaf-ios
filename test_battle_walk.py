@@ -622,11 +622,26 @@ def test_win_lose_above_head_and_party_layout():
     assert "y: -10" not in app
     # 서포트도 메인과 같은 배율이다.
     assert "battleSpriteScale * 0.92" not in app
-    # 전투 ROLL은 비활성 때도 반투명해지지 않는다.
+    # 전투 ROLL은 눌렀을 때와 비활성 때 모두 색이 그대로다.
+    # 원본 eventRoll1.spr 16프레임은 전부 같은 채도라 흐린
+    # 프레임이 없고, SwiftUI 기본 버튼 스타일의 눌림 흐림과
+    # .disabled 흐림, 눌림 축소를 모두 제거해야 한다.
     roll = app.split("private func battleRollButton")[1].split(
         "// MARK: 카메라")[0]
     assert ".opacity" not in roll
     assert "0.45" not in roll
+    assert ".scaleEffect" not in roll
+    assert ".buttonStyle(.plain)" not in roll
+    assert ".disabled" not in roll
+    assert ".buttonStyle(UndimmedButtonStyle())" in roll
+    assert ".allowsHitTesting(canRoll)" in roll
+    assert "struct UndimmedButtonStyle: ButtonStyle" in app
+    style = app.split(
+        "struct UndimmedButtonStyle: ButtonStyle")[1].split(
+        "struct RollButtonImage")[0]
+    assert "configuration.label" in style
+    assert "isPressed" not in style
+    assert ".opacity" not in style
     # ABILITY 퍼센트 숫자는 보여주지 않는다.
     # 우측 하단 ABILITY 칸에 체스맨 이름은 없다.
     assert 'Text(member.name)' not in app.split('private var abilityPanel')[1].split('private func abilityMemberCell')[0] if 'private var abilityPanel' in app else True
