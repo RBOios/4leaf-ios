@@ -165,14 +165,13 @@ final class SoundManager: NSObject, ObservableObject {
 
     private static func effectEntry(for cue: SoundCue) -> String {
         switch cue {
-        // 맵 이동 주사위는 통통 튀면서 나오는 소리
-        // 3001이다(dice-roll.mp4 맵 롤 파형 상관
-        // 0.34/0.25, 사용자 확인). 전투 주사위 소리
-        // 2125(원본 주사위 OBS 슬롯 12 소리 이벤트)를
-        // 맵 롤에 쓰면 전투 소리로 들린다는 피드백
-        // (2026-12-20)으로 둘을 분리했다. 전투 쪽은
-        // playBattleDice()가 2125를 낸다.
-        case .dice: return "SND/3001.snd"
+        // 맵 이동 주사위는 통통 튀는 저역 클릭
+        // SND/3000이다(0.15초, 중심 주파수 약 710Hz).
+        // dice-roll.mp4와 전 SND 92개 파형 상관 대조에서
+        // 3000이 0.44로 가장 높았다. 기존 3001은 조용한
+        // 고역(중심 약 2598Hz)이라 전기 소리로 들렸고
+        // 카드 소리다. 전투 주사위 2125와도 분리한다.
+        case .dice: return "SND/3000.snd"
         case .move: return "SND/3000.snd"
         case .branch: return "SND/2171.snd"
         case .joinPrompt: return "SND/2160.snd"

@@ -308,13 +308,13 @@ def test_swift_source():
     assert "await wait(0.45)" in swift
     assert "battleAttackEffectView" in swift
     assert "battleEffectSteps" in swift
-    # 맵 주사위는 통통 튀는 3001, 전투 주사위는 원본
+    # 맵 주사위는 통통 튀는 3000, 전투 주사위는 원본
     # 주사위 OBS 1171/1223 슬롯 12 소리 이벤트 2125로
     # 분리한다. 전기 소리 0000은 쓰지 않는다.
     sound_path = os.path.join(os.path.dirname(swift_path),
                               "SoundManager.swift")
     sound = open(sound_path, encoding="utf-8").read()
-    assert 'case .dice: return "SND/3001.snd"' in sound
+    assert 'case .dice: return "SND/3000.snd"' in sound
     assert 'playEntry("SND/2125.snd"' in sound
     assert "playBattleDice()" in swift
     assert 'case .dice: return "SND/0000.snd"' not in sound
@@ -348,7 +348,7 @@ def test_swift_source():
     assert "keeperObjectID" in swift
     assert "mapKeepers: [KeeperState] = []" in engine
     assert "self.keepers = mapKeepers" in engine
-    assert "let spriteScale: CGFloat = 1.15 * pawn.scale" in swift
+    assert "memberCount > 1 ? 0.95 : 1.15" in swift
     assert "encounterCandidates" in engine
     assert "후퇴 중간 칸도 그냥 지나가지 않는다" in engine
     assert "to.x - from.x) * p" in swift

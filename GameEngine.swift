@@ -184,8 +184,8 @@ struct CardKind: Identifiable, Hashable, Codable {
         case .wing: return "전방 1~12칸 자유 이동"
         case .fourStep: return "전방/후방 1~4칸 자유 이동"
         case .duckFeet: return "제출해 두면 지고 있을 때 전투 무효화, 아니면 소모"
-        case .gaugePlus50: return "활성 체스맨 어빌리티 게이지 +50%"
-        case .gaugePlus25: return "활성 체스맨 어빌리티 게이지 +25%"
+        case .gaugePlus50: return "활성 말 어빌리티 게이지 +50% (합류 팀 전원)"
+        case .gaugePlus25: return "활성 말 어빌리티 게이지 +25% (합류 팀 전원)"
         case .armageddon: return "전원 주사위 수 올림 절반 (사용자 턴 종료 3회까지, 지력 제외)"
         case .dove: return "이 말은 5턴간 플레이어와 전투하지 않음 (Raider/Keeper 제외)"
         case .change: return "전투 양측 최종값을 뒤바꿈"
@@ -851,6 +851,10 @@ struct GameEngine {
     // 전투가 끝난 뒤 이어갈 처리. 전투 단계 동안 보관한다.
     private var battleContinuation: [Continuation] = []
     private var battleResumeMovement: Int? = nil
+    // 전투 뒤 남은 이동이 게이지를 채우는 일반 전진인지.
+    // 카드/어빌리티 이동은 채우지 않는다(원본 분석).
+    private var battleResumeChargesGauge: Bool? = nil
+    private var branchChargesGauge: Bool? = nil
     // 오리발 등으로 전투가 무효화되면 그 몬스터는 지나갈 수
     // 있다. 이동 재개 직후 시작 칸 조우를 한 번만 건너뛴다.
     private var skipStartEncounterOnce = false
@@ -915,7 +919,8 @@ struct GameEngine {
     }
 
     indirect enum Continuation {
-        case movement(player: Int, remainingSteps: Int)
+        case movement(player: Int, remainingSteps: Int,
+                      chargesGauge: Bool)
         // 한 칸 이동 뒤 폭탄/키퍼/강제 전투 판정. rest는 남은 처리다.
         case encounter(player: Int, rest: [Continuation])
         case afterWarp(player: Int)
@@ -1115,8 +1120,11 @@ struct GameEngine {
             players[player].activeUnitIndex = unit
             actionLog.append(action)
             moveStep(player: player, to: options[choice],
-                     continuation: [.movement(player: player,
-                                              remainingSteps: remaining - 1)])
+                     chargesGauge: branchChargesGauge ?? true,
+                     continuation: [.movement(
+                        player: player,
+                        remainingSteps: remaining - 1,
+                        chargesGauge: branchChargesGauge ?? true)])
         case .chooseJoin(let join):
             guard case .awaitingJoin(let player, let prompt) = phase else { return }
             actionLog.append(action)
@@ -1414,12 +1422,12 @@ struct GameEngine {
                 log("\(name(player)) 감옥 탈출 판정 성공 (\(a), \(b))",
                     sound: .dice,
                     presentation: present(.dice, player: player,
-                                          rolls: [a, b], label: "감옥 탈출 판정"))
+                                          rolls: [a, b], label: "감옥: 같은 눈이면 탈출"))
             } else {
                 players[player].jailedTurns -= 1
                 log("\(name(player)) 감옥에 갇혀 있음 (\(a), \(b)), 남은 \(players[player].jailedTurns)턴", sound: .jail,
                     presentation: present(.dice, player: player,
-                                          rolls: [a, b], label: "감옥 판정"))
+                                          rolls: [a, b], label: "감옥: 같은 눈이면 탈출"))
                 endTurn(after: player)
                 return
             }
@@ -1478,7 +1486,8 @@ struct GameEngine {
         return roll <= 15 ? (roll + 4) / 5 : 4
     }
 
-    private mutating func continueMovement(player: Int, remainingSteps: Int) {
+    private mutating func continueMovement(player: Int, remainingSteps: Int,
+                                           chargesGauge: Bool = true) {
         if winner != nil { return }
         if tile(at: players[player].position) == .goal {
             finish(winner: player)
@@ -1499,7 +1508,8 @@ struct GameEngine {
             encounterCheck(
                 player: player,
                 rest: [.movement(player: player,
-                                  remainingSteps: remainingSteps)])
+                                  remainingSteps: remainingSteps,
+                                  chargesGauge: chargesGauge)])
             return
         }
         let options = graph.successors(of: players[player].position)
@@ -1509,6 +1519,7 @@ struct GameEngine {
             return
         }
         if options.count > 1 {
+            branchChargesGauge = chargesGauge
             phase = .awaitingBranch(
                 player: player, unit: players[player].activeUnitIndex,
                 options: options, remainingSteps: remainingSteps)
@@ -1518,13 +1529,17 @@ struct GameEngine {
             return
         }
         moveStep(player: player, to: options[0],
-                 continuation: [.movement(player: player,
-                                          remainingSteps: remainingSteps - 1)])
+                 chargesGauge: chargesGauge,
+                 continuation: [.movement(
+                    player: player,
+                    remainingSteps: remainingSteps - 1,
+                    chargesGauge: chargesGauge)])
     }
 
     // 한 칸 이동하고, 그 칸에서 아군과 만나면 합류 선택을 묻는다.
     // 선택이 끝나면 continuation으로 남은 처리를 이어간다.
     private mutating func moveStep(player: Int, to ref: NodeRef,
+                                   chargesGauge: Bool = true,
                                    continuation: [Continuation]) {
         let from = players[player].position
         players[player].position = ref
@@ -1536,9 +1551,13 @@ struct GameEngine {
             presentation: present(.move, player: player,
                                   from: from, to: ref))
         players[player].history.append(ref)
-        // 이동 1칸마다 팀 전원 게이지 원시값 +1(0xe090).
-        chargeTeam(player: player,
-                   unit: players[player].activeUnit, raw: 1)
+        // 게이지 +1/칸은 일반 전진 이동뿐이다. 카드 이동과
+        // 후퇴는 차지 않는다(원본 분석). 전진 타일은 일반
+        // 전진으로 충전한다(Dice.dll flag=0 호출).
+        if chargesGauge {
+            chargeTeam(player: player,
+                       unit: players[player].activeUnit, raw: 1)
+        }
         // 설치한 칸을 떠나면 왕폭탄 설치 직후 예외를 푼다.
         for index in bombs.indices
         where bombs[index].justInstalledBy == player
@@ -1654,9 +1673,10 @@ struct GameEngine {
         guard let first = continuation.first else { return }
         let rest = Array(continuation.dropFirst())
         switch first {
-        case .movement(let player, let remaining):
+        case .movement(let player, let remaining, let charges):
             // 이동 프레임은 항상 단독으로 쌓인다(rest는 비어 있다).
-            continueMovement(player: player, remainingSteps: remaining)
+            continueMovement(player: player, remainingSteps: remaining,
+                             chargesGauge: charges)
         case .encounter(let player, let rest):
             encounterCheck(player: player, rest: rest)
         case .afterWarp(let player):
@@ -1694,7 +1714,8 @@ struct GameEngine {
                   hasCellEncounter(player: player) {
             encounterCheck(
                 player: player,
-                rest: [.movement(player: player, remainingSteps: 0)])
+                rest: [.movement(player: player, remainingSteps: 0,
+                                  chargesGauge: true)])
             return
         }
         var tile = tile(at: players[player].position)
@@ -1785,8 +1806,9 @@ struct GameEngine {
                 drawCards(player: player, count: 1)
             }
         case .blessing:
-            drawCards(player: player, count: Self.maxCards - players[player].cards.count)
-            log("\(name(player)) 신의 축복으로 카드 보충", sound: .blessing,
+            // 신의축복은 손패가 정확히 5장이 되게 채운다.
+            drawCards(player: player, count: Self.maxCards)
+            log("\(name(player)) 신의 축복으로 카드 5장 보충", sound: .blessing,
                 presentation: present(.tile, player: player,
                                       label: "신의 축복"))
         case .curse:
@@ -1862,9 +1884,9 @@ struct GameEngine {
             let a = rng.int(in: 2...6)
             let b = rng.die(sides: 6)
             let diff = b - a
-            log("\(name(player)) DOA 판정 (\(a), \(b))", sound: .tile,
+            log("\(name(player)) DOA 판정: 오른쪽이 높으면 실패 (\(a), \(b))", sound: .tile,
                 presentation: present(.tile, player: player,
-                                      label: "DOA 판정"))
+                                      label: "DOA: 오른쪽이 높으면 실패"))
             if diff >= 3 {
                 returnToStart(player: player,
                               continuation: [.afterLandMerge(player: player)])
@@ -1997,7 +2019,9 @@ struct GameEngine {
         }
         if checkBomb(player: player) { return }
         let remaining: Int? = {
-            if case .movement(_, let steps) = rest.first { return steps }
+            if case .movement(_, let steps, _) = rest.first {
+                return steps
+            }
             return nil
         }()
         if let keeper = keepers.first(where: {
@@ -2068,6 +2092,11 @@ struct GameEngine {
                                       resumeMovement: Int?) {
         battleContinuation = continuation
         battleResumeMovement = resumeMovement
+        if case .movement(_, _, let charges) = continuation.first {
+            battleResumeChargesGauge = charges
+        } else {
+            battleResumeChargesGauge = nil
+        }
         let context = BattleContext(
             attacker: attacker,
             attackerUnitID: players[attacker].activeUnit.id,
@@ -2486,7 +2515,24 @@ struct GameEngine {
         }
 
         if context.attackTotal == context.defenseTotal {
-            log("전투 동점, 다시 굴림", sound: .battle)
+            // 흑태자/철가면/데미안은 동점 재대결 특수 대사가
+            // 있다(원본 Dice.dll 문자열). 그 외는 일반 동점이다.
+            let specialNames = ["흑태자", "철가면", "데미안"]
+            let participants = players[attacker].activeUnit.members
+                + (context.defenderPlayer.map {
+                    players[$0].units.first {
+                        $0.id == context.defenderUnitID
+                    }?.members ?? []
+                } ?? [])
+            if let special = participants.first(where: { member in
+                specialNames.contains { member.name.contains($0) }
+            }) {
+                log("\(special.name): 이렇게 싸우다간 승부가 안 나겠소, "
+                    + "어빌리티를 쓰지 않고 상대해 드리지요",
+                    sound: .battle)
+            } else {
+                log("전투 동점, 다시 굴림", sound: .battle)
+            }
             context.attackerValkyrie = false
             context.defenderValkyrie = false
             context.stage = .preRoll
@@ -2531,7 +2577,9 @@ struct GameEngine {
             encounterCheck(
                 player: attacker,
                 rest: resume.map {
-                    [.movement(player: attacker, remainingSteps: $0)]
+                    [.movement(player: attacker, remainingSteps: $0,
+                               chargesGauge:
+                                   battleResumeChargesGauge ?? true)]
                 } ?? continuation)
         } else {
             setActiveUnit(player: attacker, unitID: context.attackerUnitID)
@@ -2549,8 +2597,10 @@ struct GameEngine {
             if resumeMovement > 0 {
                 // 무효화된 전투의 상대는 지나갈 수 있다(오리발).
                 skipStartEncounterOnce = true
-                continueMovement(player: attacker,
-                                 remainingSteps: resumeMovement)
+                continueMovement(
+                    player: attacker,
+                    remainingSteps: resumeMovement,
+                    chargesGauge: battleResumeChargesGauge ?? true)
             } else {
                 // 착지 전투 무효화면 그 적은 한 번 지나가고
                 // 타일 효과만 처리한다(land 재조우 방지).
@@ -2761,11 +2811,12 @@ struct GameEngine {
             presentation: present(.card, player: player, label: card.name))
         switch card.effect {
         case .gaugePlus25, .gaugePlus50:
-            // 양수는 활성 체스맨 1명만 충전된다(0xf230).
+            // 양수는 활성 말(+0xa0)의 +0x70이라 합류 팀이면
+            // 멤버 전원에게 퍼진다(원본 분석).
             let amount = card.effect == .gaugePlus25 ? 25 : 50
-            addGaugePercent(player: player,
-                            member: players[player].leader,
-                            percent: amount)
+            chargeTeamPercent(player: player,
+                              unit: players[player].activeUnit,
+                              percent: amount)
         case .gaugeMinus25, .gaugeMinus50:
             // 음수는 상대 전 플레이어의 모든 체스맨에 적용된다.
             let amount = card.effect == .gaugeMinus25 ? 25 : 50
@@ -2803,11 +2854,15 @@ struct GameEngine {
         case .keeperA, .keeperB, .keeperC:
             summonKeeper(player: player, effect: card.effect)
         case .wing:
-            // 이동 카드는 그 턴의 이동을 대신한다.
-            continueMovement(player: player, remainingSteps: parameter)
+            // 이동 카드는 그 턴의 이동을 대신하고 게이지는
+            // 차지 않는다(원본 분석).
+            continueMovement(player: player, remainingSteps: parameter,
+                             chargesGauge: false)
         case .fourStep:
             if parameter > 0 {
-                continueMovement(player: player, remainingSteps: parameter)
+                continueMovement(player: player,
+                                 remainingSteps: parameter,
+                                 chargesGauge: false)
             } else {
                 retreat(player: player, steps: -parameter,
                         continuation: [.afterLandMerge(player: player)])
@@ -2981,10 +3036,12 @@ struct GameEngine {
                 .permanentDicePenalty[memberID, default: 0] += 1
             log("\(member.name) 순간이동 \(steps)칸, 공/방 주사위 각 -1 지속",
                 sound: .warp)
-            continueMovement(player: player, remainingSteps: steps)
+            continueMovement(player: player, remainingSteps: steps,
+                             chargesGauge: false)
         case .freeWarp, .exWarp:
             log("\(member.name) \(parameter)칸 자유 이동", sound: .warp)
-            continueMovement(player: player, remainingSteps: parameter)
+            continueMovement(player: player, remainingSteps: parameter,
+                             chargesGauge: false)
         case .gaugeMinus50:
             for other in players.indices where other != player {
                 for member in players[other].roster {
@@ -3136,7 +3193,7 @@ extension UnitState: Codable {
 
 extension GameEngine.Continuation: Codable {
     private enum CodingKeys: String, CodingKey {
-        case kind, player, remainingSteps, rest
+        case kind, player, remainingSteps, rest, chargesGauge
     }
 
     init(from decoder: Decoder) throws {
@@ -3148,7 +3205,9 @@ extension GameEngine.Continuation: Codable {
             self = .movement(
                 player: player,
                 remainingSteps: try container.decode(
-                    Int.self, forKey: .remainingSteps))
+                    Int.self, forKey: .remainingSteps),
+                chargesGauge: try container.decodeIfPresent(
+                    Bool.self, forKey: .chargesGauge) ?? true)
         case "encounter":
             self = .encounter(
                 player: player,
@@ -3177,10 +3236,11 @@ extension GameEngine.Continuation: Codable {
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         switch self {
-        case .movement(let player, let remainingSteps):
+        case .movement(let player, let remainingSteps, let charges):
             try container.encode("movement", forKey: .kind)
             try container.encode(player, forKey: .player)
             try container.encode(remainingSteps, forKey: .remainingSteps)
+            try container.encode(charges, forKey: .chargesGauge)
         case .encounter(let player, let rest):
             try container.encode("encounter", forKey: .kind)
             try container.encode(player, forKey: .player)
@@ -3212,6 +3272,7 @@ extension GameEngine: Codable {
         case battleContinuation, battleResumeMovement, rng
         case tileOverrides, pendingContinuation, declinedJoins
         case armageddonTurnsLeft, armageddonUser
+        case battleResumeChargesGauge, branchChargesGauge
     }
 
     init(from decoder: Decoder) throws {
@@ -3244,6 +3305,10 @@ extension GameEngine: Codable {
             Int.self, forKey: .armageddonTurnsLeft)
         armageddonUser = try container.decodeIfPresent(
             Int.self, forKey: .armageddonUser)
+        battleResumeChargesGauge = try container.decodeIfPresent(
+            Bool.self, forKey: .battleResumeChargesGauge)
+        branchChargesGauge = try container.decodeIfPresent(
+            Bool.self, forKey: .branchChargesGauge)
         goalDistances = graph.goalDistances()
         skipStartEncounterOnce = false
     }
@@ -3273,6 +3338,11 @@ extension GameEngine: Codable {
             armageddonTurnsLeft, forKey: .armageddonTurnsLeft)
         try container.encodeIfPresent(
             armageddonUser, forKey: .armageddonUser)
+        try container.encodeIfPresent(
+            battleResumeChargesGauge,
+            forKey: .battleResumeChargesGauge)
+        try container.encodeIfPresent(
+            branchChargesGauge, forKey: .branchChargesGauge)
     }
 }
 

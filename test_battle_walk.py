@@ -465,13 +465,13 @@ def _swift_source(name):
 
 
 def test_map_and_battle_dice_sounds_split():
-    # 맵 주사위는 통통 튀는 3001, 전투 주사위는 원본
+    # 맵 주사위는 통통 튀는 3000, 전투 주사위는 원본
     # 주사위 OBS 슬롯 12 소리 이벤트 2125로 분리한다.
     sound = _swift_source("SoundManager.swift")
     app = _swift_source("FourLeafApp.swift")
     if sound is None or app is None:
         return
-    assert 'case .dice: return "SND/3001.snd"' in sound
+    assert 'case .dice: return "SND/3000.snd"' in sound
     assert 'playEntry("SND/2125.snd"' in sound
     assert "store.audio.playBattleDice()" in app
     # 맵 playDice는 .dice 큐를 쓴다.
@@ -479,14 +479,17 @@ def test_map_and_battle_dice_sounds_split():
 
 
 def test_glow_is_opening_only_and_always_present():
-    # 빛은 첫 효과 레코드의 여는 틱만 보여주고 공격
-    # 이펙트 전체는 공격 모션에서 한 번만 재생한다.
-    # 효과 없는 체스맨은 원본 1118 여는 프레임 폴백.
+    # 빛은 공격 이펙트와 분리된 원본 반짝임 OBS 1118만
+    # 따로 보여준다. 공격 이펙트는 공격 모션에서 한 번만
+    # 재생한다. 1118 여는 프레임은 작아 0~28틱까지 재생한다.
     app = _swift_source("FourLeafApp.swift")
     if app is None:
         return
-    assert "localTick: Int(progress * 2)" in app
-    assert "effectID: 1118" in app
+    glow = app.split("private func battleGlowView")[1].split(
+        "private func battleAttackEffectView")[0]
+    assert "effectID: 1118" in glow
+    assert "localTick: Int(progress * 28)" in glow
+    assert "battleEffectSteps" not in glow
     assert "battleAttackEffectView" in app
 
 
@@ -500,7 +503,8 @@ def test_win_lose_above_head_and_party_layout():
     assert "CGPoint(x: 18 * inward, y: 6)" in app
     assert "y: -10" in app
     # ABILITY 퍼센트 숫자는 보여주지 않는다.
-    assert 'Text(member.name)' in app
+    # 우측 하단 ABILITY 칸에 체스맨 이름은 없다.
+    assert 'Text(member.name)' not in app
     assert 'gauge)%"' not in app
 
 
@@ -576,6 +580,36 @@ def test_attack_sounds_from_original_obs_events():
     assert 2158 in slot12_sounds(1084)
     assert 2159 in slot12_sounds(1088)
 
+def test_party_members_drawn_side_by_side_on_board():
+    app = _swift_source("FourLeafApp.swift")
+    if app is None:
+        return
+    assert "pawn.unit.members.enumerated().reversed()" in app
+    assert "memberCount - 1" in app
+    assert 'Text("\\(pawn.unit.members.count)")' not in app
+
+
+def test_avatar_back_pillar_and_original_rules():
+    app = _swift_source("FourLeafApp.swift")
+    engine = _swift_source("GameEngine.swift")
+    if app is None or engine is None:
+        return
+    # avatarBack은 열 전체 기둥 배경이다.
+    assert app.count('entry: "IMG/avatarBack.bmp"') == 1
+    assert "frame(width: 96, height: boardHeight)" in app
+    # 게이지는 일반 전진만, 카드 이동은 차지 않는다.
+    assert "chargesGauge: false" in engine
+    assert "if chargesGauge" in engine
+    # 신의축복 정확히 5장, 감옥/DOA 문구 구분.
+    assert "drawCards(player: player, count: Self.maxCards)" in engine
+    assert "감옥: 같은 눈이면 탈출" in engine
+    assert "DOA: 오른쪽이 높으면 실패" in engine
+    # 흑태자/철가면/데미안 동점 특수 대사, 자동 롤 없음.
+    for name in ("흑태자", "철가면", "데미안"):
+        assert name in engine and name in app
+    assert "자동 롤" not in app
+
+
 if __name__ == "__main__":
     test_move_fade()
     test_facing()
@@ -595,5 +629,7 @@ if __name__ == "__main__":
     test_glow_is_opening_only_and_always_present()
     test_win_lose_above_head_and_party_layout()
     test_attack_sounds_from_original_obs_events()
+    test_party_members_drawn_side_by_side_on_board()
+    test_avatar_back_pillar_and_original_rules()
     print("test_battle_walk: 전부 통과")
 

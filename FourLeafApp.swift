@@ -2386,14 +2386,26 @@ struct BoardView: View {
                                  side: Int,
                                  boardHeight: CGFloat) -> some View {
         let players = engine.players.filter { $0.id % 2 == side }
-        VStack(spacing: 0) {
-            ForEach(players) { player in
-                playerCard(engine, player: player,
-                           height: boardHeight / 4)
+        // 원본 avatarBack.bmp(96x96)는 파란 그라데이션
+        // 기둥 텍스처다. 카드마다 늘이지 않고 열 전체
+        // 아래까지 깔아, 아바타 밑 부분이 참고 사진
+        // avatar-panel.png처럼 파란 기둥으로 이어진다.
+        ZStack(alignment: .top) {
+            DiceTheme.panelDark
+            DiceResourceImage(entry: "IMG/avatarBack.bmp")
+                .scaledToFill()
+                .frame(width: 96, height: boardHeight)
+                .clipped()
+            VStack(spacing: 0) {
+                ForEach(players) { player in
+                    playerCard(engine, player: player,
+                               height: boardHeight / 4)
+                }
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
         }
         .frame(width: 96, height: boardHeight)
+        .clipped()
     }
 
     // 내 아바타는 파티 선택에서 고른 것, 컴퓨터/상대는 서로
@@ -2415,10 +2427,8 @@ struct BoardView: View {
         let isCurrent = engine.currentPlayer == player.id
             || engine.winner == player.id
         ZStack(alignment: .topLeading) {
-            DiceTheme.panelDark.opacity(0.92)
-            DiceResourceImage(entry: "IMG/avatarBack.bmp")
-                .scaledToFill()
-                .opacity(0.85)
+            // 배경 기둥은 열 전체(playerSidePanel)가 깐다.
+            Color.clear
             // 양옆 패널은 체스맨이 아니라 플레이어 아바타다.
             // 아바타 자원이 없는 구버전 pak에서는 리더 초상,
             // 그다음 OBS 스프라이트로 폴백한다.
@@ -2428,17 +2438,17 @@ struct BoardView: View {
                     Image(uiImage: avatar)
                         .resizable()
                         .interpolation(.none)
-                        .scaledToFill()
+                        .scaledToFit()
                 } else if let portrait = store.chessmanPortrait(player.leader) {
                     Image(uiImage: portrait)
                         .resizable()
                         .interpolation(.none)
-                        .scaledToFill()
+                        .scaledToFit()
                 } else if let frame = store.chessmanFrame(player.leader) {
                     Image(uiImage: frame.image)
                         .resizable()
                         .interpolation(.none)
-                        .scaledToFill()
+                        .scaledToFit()
                 } else {
                     Rectangle().fill(DiceTheme.panel)
                 }
@@ -2828,11 +2838,8 @@ struct BoardView: View {
                         }
                         .frame(width: 92, height: 16)
                         .clipped()
-                        Text(member.name)
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(gauge >= 100
-                                             ? DiceTheme.pink : .white)
-                            .lineLimit(1)
+                        // 우측 하단 ABILITY 칸에는 체스맨
+                        // 이름을 보여주지 않는다(사용자 지시).
                     }
                 }
             }
@@ -3569,12 +3576,19 @@ struct BoardView: View {
             if skipRequested { return }
             diceOverlay?.rollingIndex = index
             diceOverlay?.startedAt = Date()
-            store.audio.play(.dice)
-            for _ in 0..<11 {
-                if skipRequested { return }
-                diceOverlay?.displayed[index] = Int.random(
-                    in: 1...max(2, presentation.sides))
-                await wait(0.07)
+            // 통통 튀는 소리(SND/3000 저역 클릭)는 착지
+            // 순간마다 낸다. 궤적 착지는 진행도
+            // 0.42/0.68/0.86/1.0(diceRollTransform)이다.
+            // 고역 3001을 쓰면 전기 소리로 들린다.
+            for bounceWait in [0.40, 0.25, 0.17, 0.13] {
+                let slices = max(1, Int(bounceWait / 0.07))
+                for _ in 0..<slices {
+                    if skipRequested { return }
+                    diceOverlay?.displayed[index] = Int.random(
+                        in: 1...max(2, presentation.sides))
+                    await wait(bounceWait / Double(slices))
+                }
+                store.audio.play(.dice)
             }
             diceOverlay?.displayed[index] = presentation.rolls[index]
             await wait(0.3)
@@ -4315,9 +4329,26 @@ struct BoardView: View {
             store.audio.play(.lose)
             await wait(1.15)
         } else {
-            battle.resultText = special ?? "동점! 다시 굴리기"
-            battleScreen = battle
-            await wait(0.7)
+            // 흑태자/철가면/데미안 동점은 특수 대사를
+            // 길게 보여주고 재대결한다(원본 Dice.dll).
+            let specialNames = ["흑태자", "철가면", "데미안"]
+            let members = [0, 1].flatMap {
+                battleUnit(battle, side: $0)?.members ?? []
+            }
+            if let member = members.first(where: { member in
+                specialNames.contains { member.name.contains($0) }
+            }) {
+                battle.resultText = special
+                    ?? "\(member.name): 이렇게 싸우다간 승부가 "
+                    + "안 나겠소, 어빌리티를 쓰지 않고 "
+                    + "상대해 드리지요"
+                battleScreen = battle
+                await wait(1.6)
+            } else {
+                battle.resultText = special ?? "동점! 다시 굴리기"
+                battleScreen = battle
+                await wait(0.7)
+            }
         }
         battleScreen = nil
         selectedBattleCardID = nil
@@ -4857,21 +4888,17 @@ struct BoardView: View {
         }
         if let progress = battleGlowProgress(battle, side: side,
                                              now: now) {
-            // 빛은 공격 이펙트 전체가 아니다. 첫 효과
-            // 레코드의 여는 틱(0~2)만 캐릭터 앞에 작게
-            // 보여주고, 공격 모션에서 이펙트 전체를 한
-            // 번만 재생한다. 빛 단계에서 이펙트 전체를
-            // 재생하면 칼 휘두르는 연출이 두 번 나온다
-            // (2026-12-20 피드백). 효과 레코드가 없는
-            // 체스맨(나탈리/네리샤/레드헤드/고렘 등)과
-            // 배치 몬스터는 원본 반짝임 효과 OBS 1118의
-            // 여는 프레임을 작게 써서 모든 체스맨에게
-            // 빛이 적용되게 한다. 직접 그리지 않는다.
-            let firstStep = battleEffectSteps(
-                battle, side: side, member: glowMember).first
-            let step = firstStep ?? SpriteAnimation.EffectStep(
-                start: 0, duration: 15, effectID: 1118,
-                variant: 0, dx: 0, dy: -55)
+            // 빛은 공격 이펙트와 분리된 원본 반짝임
+            // OBS 1118(슬롯 0, 66틱)만 따로 보여준다.
+            // 공격 슬롯 12 첫 효과 레코드를 빛 단계에서
+            // 재생하면 칼 휘두르는 이펙트가 공격 모션에서
+            // 또 나와 두 번 보인다(사용자 피드백).
+            // 1118은 프레임 0이 28x27로 작아 여는 틱만
+            // 쓰면 안 보인다. 진행도에 비례해 0~28틱까지
+            // 재생해 캐릭터 앞에서 커졌다 사라지게 한다.
+            let step = SpriteAnimation.EffectStep(
+                start: 0, duration: 66, effectID: 1118,
+                variant: 0, dx: -28, dy: -48)
             let offset = (glowMember
                 ?? battleParticipant(battle, side: side))
                 .map {
@@ -4881,9 +4908,9 @@ struct BoardView: View {
             ZStack {
                 battleEffectImage(
                     step: step,
-                    localTick: Int(progress * 2),
+                    localTick: Int(progress * 28),
                     side: side, offset: offset,
-                    scaleOverride: firstStep == nil ? 0.5 : nil)
+                    scaleOverride: 0.55)
             }
             .frame(width: 220, height: 170)
             .allowsHitTesting(false)
@@ -5728,7 +5755,8 @@ struct BoardView: View {
         }
 
         // 플레이어 말 표시. 플레이어마다 다른 색 링과 번호 배지.
-        // 합류한 파티는 리더 스프라이트에 인원수를 붙여 보여준다.
+        // 합류한 파티는 멤버 전원을 나란히 그린다. 리더만
+        // 그리면 파티 맺으면 둘이 안 움직이는 것처럼 보인다.
         if let engine, let graph {
             // 강조 링(합류/전투/카드/어빌리티/승리)
             if let highlight {
@@ -5862,37 +5890,56 @@ struct BoardView: View {
                 context.fill(
                     Path(ellipseIn: shadowRect),
                     with: .color(.black.opacity(0.32)))
-                let selection = pawnFrameSelection(
-                    leader: pawn.unit.leader, key: pawn.key,
-                    isMoving: pawn.isMoving, now: now,
-                    walkTime: pawn.walkTime,
-                    defaultFacing: nodeFacing(pawn.displayRef) ?? 2)
-                if let frame = store.chessmanFrame(
-                    pawn.unit.leader, frameIndex: selection.frame) {
-                    // 원본 OBS 프레임은 높이 편차가 커서(대기/
-                    // 이동 슬롯 중앙값 74, 프레임마다 다름)
-                    // 표시 높이를 고정하면 프레임마다 배율이
-                    // 바뀌어 체스맨이 깜빡인다. 원본처럼 고정
-                    // 배율로 그리고 앵커도 같은 배율을 적용해
-                    // 발밑 원점이 foot에 정확히 오게 한다.
-                    let spriteScale: CGFloat = 1.15 * pawn.scale
-                    let height = CGFloat(frame.height) * spriteScale
-                    let width = CGFloat(frame.width) * spriteScale
-                    let scaleX = spriteScale
-                    let scaleY = spriteScale
+                // 파티 멤버 전원을 발밑 중심 기준 나란히
+                // 그린다. 이동 중에도 전원이 같은 방향으로
+                // 걷는다. 뒤 멤버부터 그려 앞 멤버가 가리지
+                // 않게 한다.
+                let memberCount = pawn.unit.members.count
+                for (memberIndex, member) in
+                    pawn.unit.members.enumerated().reversed() {
+                    let memberFoot = CGPoint(
+                        x: foot.x + (CGFloat(memberIndex)
+                            - CGFloat(memberCount - 1) / 2) * 36,
+                        y: foot.y + (memberIndex % 2 == 0
+                            ? 0 : -8))
+                    let selection = pawnFrameSelection(
+                        leader: member, key: pawn.key,
+                        isMoving: pawn.isMoving, now: now,
+                        walkTime: pawn.walkTime,
+                        defaultFacing: nodeFacing(
+                            pawn.displayRef) ?? 2)
+                    guard let frame = store.chessmanFrame(
+                        member, frameIndex: selection.frame)
+                    else { continue }
+                    // 원본 OBS 고정 배율로 그리고 앵커도 같은
+                    // 배율을 적용해 발밑 원점이 memberFoot에
+                    // 정확히 오게 한다. 파티일 때는 조금 줄여
+                    // 타일(145px) 안에 나란히 들어간다.
+                    let spriteScale: CGFloat =
+                        (memberCount > 1 ? 0.95 : 1.15)
+                        * pawn.scale
+                    let height = CGFloat(frame.height)
+                        * spriteScale
+                    let width = CGFloat(frame.width)
+                        * spriteScale
                     let rect = CGRect(
-                        x: foot.x + CGFloat(frame.anchorX) * scaleX,
-                        y: foot.y + CGFloat(frame.anchorY) * scaleY,
+                        x: memberFoot.x
+                            + CGFloat(frame.anchorX) * spriteScale,
+                        y: memberFoot.y
+                            + CGFloat(frame.anchorY) * spriteScale,
                         width: width, height: height)
                     if selection.flip {
                         var flipped = context
-                        flipped.translateBy(x: foot.x * 2, y: 0)
+                        flipped.translateBy(
+                            x: memberFoot.x * 2, y: 0)
                         flipped.scaleBy(x: -1, y: 1)
-                        flipped.draw(Image(uiImage: frame.image),
-                                     in: rect)
+                        flipped.draw(
+                            Image(uiImage: frame.image),
+                            in: rect)
                     } else {
-                        context.draw(Image(uiImage: frame.image),
-                                     in: rect)
+                        context.draw(
+                            Image(uiImage: frame.image),
+                            in: rect)
                     }
                 }
                 context.stroke(
@@ -5917,13 +5964,6 @@ struct BoardView: View {
                             .foregroundColor(.white),
                         at: CGPoint(x: badgeRect.midX,
                                     y: badgeRect.midY))
-                }
-                if pawn.unit.members.count > 1 {
-                    context.draw(
-                        Text("\(pawn.unit.members.count)")
-                            .font(.system(size: 26, weight: .bold))
-                            .foregroundColor(.white),
-                        at: CGPoint(x: foot.x + 26, y: foot.y - 76))
                 }
             }
             for keeper in engine.keepers where keeper.owner >= 0 {
