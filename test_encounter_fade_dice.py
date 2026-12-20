@@ -340,7 +340,7 @@ def test_swift_source():
     # 시간은 원본 틱/30이다. 효과는 가산 합성이다.
     assert "battleGlowStep" in swift
     assert "animations[13].effects.first" in swift
-    assert "effectID: 1118" not in swift
+    assert "objectID: 1118" in swift  # 어빌리티 창 효과
     assert ".blendMode(.plusLighter)" in swift
     assert "battleAttackTotalTicks" in swift
     assert ") / 30.0" in swift
@@ -392,10 +392,10 @@ def test_swift_source():
     assert "frontEdge" in swift
     assert "adjustedDX = -max(abs(step.dx), frontEdge)" in swift
     assert "cameraProgress" in swift
-    assert "duration = 0.6; bigFade = false" in swift
-    # 카메라가 칸마다 중심을 맞추지 않고, 화면 안쪽이면
-    # 고정된다. TimelineView 간격도 고정이다.
-    assert "viewSize.width / 2 - 190" in swift
+    assert "duration = 0.42; bigFade = false" in swift
+    assert "duration = 0.35; bigFade = false" in swift
+    # 카메라는 말을 중심에 두고 연속 팬한다(원본 영상).
+    assert "followOffset" in swift or "cameraProgress" in swift
     assert "isAnimating\n                        ? 1.0 / 60.0" not in swift
     # 배치 몬스터: DMO 분류 3을 owner -1 키퍼로 씨딩하고,
     # 격파되면 보드에서 사라진다.

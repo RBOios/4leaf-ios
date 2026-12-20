@@ -118,10 +118,168 @@ def test_sync_rules():
     assert guest.log == host.log and guest.seq == host.seq
 
 
+def test_hardening_surface():
+    swift = read("Multiplayer.swift")
+    for symbol in (
+        # 방 만들기 필드(원본 CEdit/D1CBack/D1Lobby)
+        "RoomVisibility", "RoomGameStyle", "teamAssignments",
+        "hasPassword", "mapCategory", "title", "CEdit.gif",
+        "D1CBack.gif", "D1Lobby.gif",
+        # 검증
+        "RoomSnapshotValidator", "validationError", "sanitized",
+        "cleanedRoster", "maxEnvelopeBytes",
+        # 전송 복구/중복 방지/하트비트
+        "needsAck", "pendingAcks", "seenMessageIDSet",
+        "retryOverdueSends", "retryPendingSends", "heartbeatStale",
+        "case ack", "case ping", "case pong", "messageID",
+        # 정원/재연결 식별/암호화
+        "shouldAcceptInvitation", "reservedGuestToken",
+        "knownGuestToken", "playerToken", "roomID",
+        "encryptionPreference: .required", "RoomJoinContext",
+        "RoomLimits", "cleanedName",
+    ):
+        assert symbol in swift, symbol
+    assert "encryptionPreference: .optional" not in swift
+    # 패스워드는 광고/설정으로 전파하지 않는다.
+    assert '"pw": settings.hasPassword' in swift
+    assert "hostPassword" not in swift.split("private func discoveryInfo()")[1].split("private func startAdvertiser")[0]
+
+
+def cleaned(text, limit):
+    return "".join(c for c in text if ord(c) >= 32).strip()[:limit]
+
+
+def test_limits_and_settings_model():
+    assert cleaned("  " + "가" * 30, 16) == "가" * 16
+    assert cleaned("안녕\x00하세요", 200) == "안녕하세요"
+    # 인원/예산/분류/팀 접기 규칙 재현
+    def sanitize(player_count, budget, category, style, teams):
+        player_count = min(8, max(2, player_count))
+        budget = budget if budget in (400, 500, 600) else 500
+        category = min(2, max(0, category))
+        teams = [min(3, max(-1, x)) for x in teams[:player_count]]
+        while len(teams) < player_count:
+            teams.append(len(teams) % 2 if style == "team" else -1)
+        if style == "normal":
+            teams = [-1] * player_count
+        return player_count, budget, category, teams
+    assert sanitize(99, 123, 9, "normal", [0, 1]) == (8, 500, 2, [-1] * 8)
+    assert sanitize(4, 400, 1, "team", [0, 1]) == (4, 400, 1, [0, 1, 0, 1])
+    assert sanitize(1, 600, -1, "team", []) == (2, 600, 0, [0, 1])
+
+
+def test_setup_and_snapshot_validation_model():
+    def setup_error(parties, names, budget=500, map_id=10):
+        if not 2 <= len(parties) <= 8:
+            return "count"
+        if len(names) != len(parties):
+            return "names"
+        if budget not in (400, 500, 600) or map_id <= 0:
+            return "budget/map"
+        seen = set()
+        for party in parties:
+            if not 1 <= len(party) <= 4:
+                return "roster"
+            for cid in party:
+                if cid <= 0 or cid in seen:
+                    return "dup"
+                seen.add(cid)
+        return None
+    assert setup_error([[1], [2]], ["a", "b"]) is None
+    assert setup_error([[1], [1]], ["a", "b"]) == "dup"
+    assert setup_error([[1]], ["a"]) == "count"
+    assert setup_error([[1, 2, 3, 4, 5], [6]], ["a", "b"]) == "roster"
+    assert setup_error([[1], [2]], ["a"]) == "names"
+    # 스냅샷: 체크섬/인원/인덱스 범위 중 하나라도 깨지면 거절
+    def snapshot_error(seq, checksum, actual, players, active):
+        if seq < 0 or checksum != actual:
+            return "checksum"
+        if not 2 <= players <= 8:
+            return "count"
+        if not 0 <= active < 1:  # 말 1개 기준 activeUnitIndex
+            return "index"
+        return None
+    assert snapshot_error(3, "abc", "abc", 2, 0) is None
+    assert snapshot_error(3, "abc", "xyz", 2, 0) == "checksum"
+    assert snapshot_error(3, "abc", "abc", 9, 0) == "count"
+    assert snapshot_error(3, "abc", "abc", 2, 5) == "index"
+
+
+class InvitationGate:
+    """호스트 초대 판정 재현: 정원/예약/패스워드/재연결 토큰."""
+
+    def __init__(self, in_game=False, password="", private=False):
+        self.occupied = False
+        self.reserved = None
+        self.known_guest = None
+        self.in_game = in_game
+        self.password = password
+        self.private = private
+
+    def accept(self, token, password=""):
+        if self.occupied or self.reserved is not None:
+            return False
+        if token == "host-token":
+            return False
+        if self.private or self.password:
+            if not self.password or password != self.password:
+                return False
+        if self.in_game and token != self.known_guest:
+            return False
+        self.reserved = token
+        self.known_guest = token
+        return True
+
+
+def test_invitation_gate_model():
+    gate = InvitationGate()
+    assert gate.accept("guest-a")
+    # 동시 초대: 세 번째 기기는 예약 때문에 거절된다.
+    assert not gate.accept("guest-b")
+    gate.occupied = True
+    gate.reserved = None
+    assert not gate.accept("guest-b")
+    # 비공개 방 패스워드
+    gate = InvitationGate(password="1234", private=True)
+    assert not gate.accept("guest-a", password="0000")
+    assert gate.accept("guest-a", password="1234")
+    # 시작 뒤에는 끊겼던 그 게스트만
+    gate = InvitationGate(in_game=True)
+    gate.known_guest = "guest-a"
+    assert not gate.accept("guest-b")
+    assert gate.accept("guest-a")
+    # 같은 기기 토큰 거절
+    assert not InvitationGate().accept("host-token")
+
+
+def test_ack_dedupe_retry_model():
+    seen = set()
+    processed = []
+
+    def receive(message_id, needs_ack=True):
+        if message_id in seen:
+            return "ack-only" if needs_ack else "drop"
+        seen.add(message_id)
+        processed.append(message_id)
+        return "ack" if needs_ack else "ok"
+
+    assert receive("m1") == "ack"
+    assert receive("m1") == "ack-only"  # 재전송은 두 번 처리 안 함
+    assert processed == ["m1"]
+    # 재전송 간격 1,2,4,8,16초, 최대 5회 뒤 실패 표시(버리지 않음)
+    waits = [2 ** min(attempt, 4) for attempt in range(5)]
+    assert waits == [1, 2, 4, 8, 16]
+
+
 def main():
     test_project_config()
     test_protocol_surface()
     test_sync_rules()
+    test_hardening_surface()
+    test_limits_and_settings_model()
+    test_setup_and_snapshot_validation_model()
+    test_invitation_gate_model()
+    test_ack_dedupe_retry_model()
     print("방 대전 프로토콜/설정 검증 통과")
 
 

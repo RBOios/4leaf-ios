@@ -59,7 +59,7 @@ def tick(remaining):
 
 def main():
     dice = Path(sys.argv[1] if len(sys.argv) > 1
-                else Path(__file__).parents[2] / "extracted/4LEAF/Dice")
+                else Path(__file__).parents[1] / "extracted/4LEAF/Dice")
 
     # 데이터 전수 대조
     crd = dict(read_pak(dice / "CRD.pak"))

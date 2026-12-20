@@ -159,8 +159,14 @@ def simulate_game(tiles, routes, dist, rng, player_count,
 
 
 def main():
-    dice = Path(sys.argv[1] if len(sys.argv) > 1
-                else Path(__file__).parents[2] / "extracted/4LEAF/Dice")
+    if len(sys.argv) > 1:
+        dice = Path(sys.argv[1])
+    else:
+        dice = next(
+            cand for cand in [
+                Path(__file__).parent.parent / "extracted/4LEAF/Dice",
+                Path(__file__).parents[2] / "extracted/4LEAF/Dice",
+            ] if cand.exists())
     games = int(sys.argv[2]) if len(sys.argv) > 2 else 200
     maps = parse_maplist((dice / "MapList.d1").read_bytes())
     pak = read_pak(dice / "DMP.pak")

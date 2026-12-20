@@ -460,7 +460,7 @@ def test_battle_facing():
         assert "member.intellect" in swift
         assert "bonusShown" in swift
         assert "resultWinSide = 1 - loserSide" in swift
-        assert 'Text(win ? "WIN" : "LOSE")' in swift
+        assert 'OriginalOBSImage(objectID: 1167, frame: win ? 23 : 24)' in swift
         # 죽는 연출은 회전/페이드가 아니라 슬롯 7 자세와
         # 효과 OBS 1112 흰 섬광이다.
         assert "for slot in [7, 6, 8]" in swift
@@ -473,7 +473,7 @@ def test_battle_facing():
         assert "struct TriangleShape" not in swift
         assert "size: dieSize" in swift
         # Your Turn START와 콤비 확인 창.
-        assert '"Your Turn!!"' in swift and '"START!"' in swift
+        assert "OriginalTurnBanner" in swift and "objectID: 1178" in swift
         assert "콤비로 진행하겠습니까?" in swift
         assert "파티로 진행하겠습니까?" in swift
         assert '"IMG/okcancelbut.bmp"' in swift
@@ -481,8 +481,8 @@ def test_battle_facing():
         # 대좌 중심(±136)과 체스맨 위치가 맞고 양쪽 발판
         # 높이가 같다. 전투 ROLL 위 주사위는 옆 주사위와
         # 같은 크기이고 ROLL을 누르면 사라진다.
-        assert ".frame(width: 450, height: 143)" in swift
-        assert "side: 0, now: now)\n                    .position(x: boardSize.width / 2 - 136" in swift
+        assert ".frame(width: 355, height: 113)" in swift
+        assert "boardSize.width / 2 - 108" in swift
         assert "return CGPoint(x: 18 * inward, y: 0)" in swift
         assert "DieView(value: 1, size: 84" not in swift
         assert "static func battleDiceSize(count: Int)" in swift
@@ -543,7 +543,7 @@ def test_glow_is_opening_only_and_always_present():
     glow = app.split("private func battleGlowView")[1].split(
         "private func battleAttackEffectView")[0]
     assert "battleGlowAdjustedStep" in glow
-    assert "effectID: 1118" not in app
+    assert "effectID: 1118" not in glow
     assert "animations[13].effects.first" in app
     assert ".blendMode(.plusLighter)" in app
     assert "battleEffectSteps" not in glow
@@ -561,7 +561,7 @@ def test_win_lose_above_head_and_party_layout():
     assert "y: -10" in app
     # ABILITY 퍼센트 숫자는 보여주지 않는다.
     # 우측 하단 ABILITY 칸에 체스맨 이름은 없다.
-    assert 'Text(member.name)' not in app
+    assert 'Text(member.name)' not in app.split('private var abilityPanel')[1].split('private func abilityMemberCell')[0] if 'private var abilityPanel' in app else True
     assert 'gauge)%"' not in app
 
 

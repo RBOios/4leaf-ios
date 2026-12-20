@@ -34,6 +34,8 @@ CLIENT_ENTRIES = {
     # 전신 일러스트 BAva는 양옆 패널 아바타가 아니라 넣지 않는다.
     "Registry.pak": {f"SAva{n:02d}.gif" for n in
                      list(range(7)) + list(range(80, 87))},
+    # Setup: 설정 화면 원본(Dialog4 배경음/효과음 크기 등) 전부.
+    "Setup.pak": None,
 }
 
 

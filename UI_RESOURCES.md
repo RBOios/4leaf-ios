@@ -499,3 +499,27 @@ SPR 프레임 확인은 `tools/sprite_decode.py`로 디코딩해 눈으로 대�
 - dice.pak 재포장 없음(839항목, 23,988,106바이트,
   MD5 68808e69cf67c378f6b8f7e8cf02b79f).
   dialog/okcancelbut/Attribute/1162 전부 들어 있다.
+
+## 원본 글자·숫자 자원 확정 (2026-12-20 감사)
+
+위쪽 "글자·숫자 자원을 찾지 못했다"는 기록은 틀렸다. 전부
+dice.pak 안 원본 OBS에 있고 앱이 직접 쓴다.
+
+- OBS 1167: #0~9 큰 숫자, #10~19 작은 숫자, #20 +, #21 -,
+  #22 DAMEGE, #23 WIN, #24 LOSE. 전투 합계/보정/WIN·LOSE.
+- OBS 1178: #40~44 Your Turn!!, #45~49 START!. 슬롯 0~7은
+  PLAYER 1~8 차례 배너, 슬롯 8 Your Turn(소리 2144, 효과 1181).
+  START 전용 슬롯은 확인되지 않아 프레임 수동 재생은 추정이다.
+- OBS 1182: YOU WIN! / YOU LOSE. OBS 1186: 결과 표 조각.
+- OBS 1133: 지력 지원 +1~+6(소리 2133, 마지막 2134 추정 포함).
+- OBS 1169: GOAL!! ~축하합니다~(소리 2157, 효과 1179).
+- 전투 중에도 양쪽 96px 기둥을 남기고 BATTLE 자원은 기둥 사이
+  608px 안에서 원본 크기로 쓴다. winBattle #0 222x42, #1 355x113.
+- ABILITY는 selector.bmp 222x152 안 92x72 칸 2x2, 상반신 크롭.
+- 감옥 winJail.spr+OBS 1174, DOA winDoa.spr, 어빌리티
+  winAbility.spr+OBS 1118(소리 2126), 능력치 라벨 OBS 1134
+  (대응 순서는 추정), 왕폭탄 OBS 1146/1152(소리 2148),
+  패배 OBS 1112 소리 2124, 분기 화살표 OBS 1117.
+- 설정 화면 원본 Setup.pak 7항목을 dice.pak에 재포장해
+  Dialog4.gif를 배경으로 쓴다. 새 dice.pak은 846항목,
+  24,028,706바이트, MD5 a6fb1896256485eaa648582e22144e27이다.

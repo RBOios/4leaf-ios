@@ -27,10 +27,22 @@ final class SoundManager: NSObject, ObservableObject {
             }
         }
     }
+    // 원본 Dice.ini: musicVolume 5, soundVolume 8 (0~10 추정).
+    // 설정 화면에서 조절하고 UserDefaults에 남긴다.
+    @Published var musicVolume: Double {
+        didSet {
+            UserDefaults.standard.set(musicVolume, forKey: "musicVolume")
+            bgmPlayer?.volume = Float(max(0, min(10, musicVolume)) / 10 * 0.9)
+        }
+    }
+    @Published var soundVolume: Double {
+        didSet { UserDefaults.standard.set(soundVolume, forKey: "soundVolume") }
+    }
 
     private var archive: DiceArchive?
     private var effectPlayers: [AVAudioPlayer] = []
     private var effectDataCache: [String: Data] = [:]
+    private var failedEffectEntries: Set<String> = []
     private var bgmPlayer: AVAudioPlayer?
     private var bgmDataCache: [String: Data] = [:]
     // 캐시된 BGM 중 MP3 렌더링본인 항목. 전투곡 반복 시작점은
@@ -46,12 +58,18 @@ final class SoundManager: NSObject, ObservableObject {
         let defaults = UserDefaults.standard
         soundEnabled = defaults.object(forKey: "soundOn") as? Bool ?? true
         bgmEnabled = defaults.object(forKey: "musicOn") as? Bool ?? true
+        musicVolume = defaults.object(forKey: "musicVolume") as? Double ?? 5
+        soundVolume = defaults.object(forKey: "soundVolume") as? Double ?? 8
         super.init()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(handleInterruption(_:)),
+            name: AVAudioSession.interruptionNotification, object: nil)
     }
 
     func setArchive(_ archive: DiceArchive?) {
         self.archive = archive
         effectDataCache = [:]
+        failedEffectEntries = []
         bgmDataCache = [:]
         bgmMP3Entries = []
         stopBGM()
@@ -70,8 +88,8 @@ final class SoundManager: NSObject, ObservableObject {
     // MARK: 효과음
 
     func play(_ cue: SoundCue) {
-        playEntry(Self.effectEntry(for: cue),
-                  volume: Self.effectVolume(for: cue))
+        guard let entry = Self.effectEntry(for: cue) else { return }
+        playEntry(entry, volume: Self.effectVolume(for: cue))
     }
 
     // 전투 공격 효과음은 원본 OBS 종류 1 소리 이벤트를
@@ -103,17 +121,19 @@ final class SoundManager: NSObject, ObservableObject {
         let entries: [String]
         switch attribute {
         case .sword:
-            entries = ["SND/2144.snd", "SND/2121.snd", "SND/2141.snd"]
+            entries = ["SND/2141.snd"]
         case .wand:
             entries = ["SND/2135.snd", "SND2/2178.snd", "SND3/2195.snd"]
         case .cup:
-            entries = ["SND/2148.snd", "SND/2137.snd", "SND/2159.snd"]
+            entries = ["SND/2137.snd", "SND/2159.snd"]
         case .disk:
-            entries = ["SND/2131.snd", "SND/2163.snd", "SND/2124.snd"]
+            entries = ["SND/2163.snd"]
         case .some(.none), nil:
-            entries = ["SND/2132.snd", "SND2/2181.snd", "SND3/2191.snd"]
+            entries = ["SND2/2181.snd", "SND3/2191.snd"]
         }
-        playEntry(entries[abs(seed) % entries.count], volume: 0.85)
+        if !entries.isEmpty {
+            playEntry(entries[abs(seed) % entries.count], volume: 0.85)
+        }
     }
 
     // 전투 주사위 소리. 원본 주사위 OBS 1171/1223
@@ -124,21 +144,24 @@ final class SoundManager: NSObject, ObservableObject {
     }
 
     private func playEntry(_ entry: String, volume: Float) {
-        guard soundEnabled, let archive else { return }
+        guard soundEnabled, let archive,
+              !failedEffectEntries.contains(entry) else { return }
         let data: Data
         if let cached = effectDataCache[entry] {
             data = cached
         } else if let raw = try? archive.entryData(entry),
                   let wav = WavConverter.playableWav(from: raw) {
+            if effectDataCache.count >= 64 { effectDataCache.removeAll() }
             effectDataCache[entry] = wav
             data = wav
         } else {
+            failedEffectEntries.insert(entry)
             return
         }
         configureSession()
         effectPlayers.removeAll { !$0.isPlaying }
         guard let player = try? AVAudioPlayer(data: data) else { return }
-        player.volume = volume
+        player.volume = volume * Float(max(0, min(10, soundVolume)) / 8)
         player.prepareToPlay()
         player.play()
         effectPlayers.append(player)
@@ -163,7 +186,7 @@ final class SoundManager: NSObject, ObservableObject {
         }
     }
 
-    private static func effectEntry(for cue: SoundCue) -> String {
+    private static func effectEntry(for cue: SoundCue) -> String? {
         switch cue {
         // 맵 이동 주사위는 통통 튀는 저역 클릭
         // SND/3000이다(0.15초, 중심 주파수 약 710Hz).
@@ -178,9 +201,9 @@ final class SoundManager: NSObject, ObservableObject {
         // 구버전 저장/이벤트 호환용으로만 남긴다.
         case .move: return "SND/3000.snd"
         case .branch: return "SND/2171.snd"
-        case .joinPrompt: return "SND/2160.snd"
+        case .joinPrompt: return nil // 2160은 효과 OBS 소리라 합류 프롬프트가 아니다
         case .join: return "SND/1878.snd"
-        case .declineJoin: return "SND/2164.snd"
+        case .declineJoin: return nil // 2164는 리치 공격 소리다
         case .battle: return "SND/1841.snd"
         case .card: return "SND/3001.snd"
         case .tile: return "SND/0059.snd"
@@ -189,8 +212,8 @@ final class SoundManager: NSObject, ObservableObject {
         case .blessing: return "SND/0001.snd"
         case .curse: return "SND/0059.snd"
         case .ability: return "SND/2126.snd"
-        case .win: return "SND/0001.snd"
-        case .lose: return "SND/2128.snd"
+        case .win: return "SND/2157.snd" // OBS 1169 GOAL 소리
+        case .lose: return "SND/2124.snd" // OBS 1112 패배 섬광 소리
         }
     }
 
@@ -290,7 +313,7 @@ final class SoundManager: NSObject, ObservableObject {
             player.numberOfLoops = -1
             player.delegate = nil
         }
-        player.volume = 0.5
+        player.volume = Float(max(0, min(10, musicVolume)) / 10 * 0.9)
         player.prepareToPlay()
         player.play()
         bgmPlayer = player
@@ -310,6 +333,19 @@ final class SoundManager: NSObject, ObservableObject {
         player.currentTime = loopStart
         player.prepareToPlay()
         player.play()
+    }
+
+    @objc private func handleInterruption(_ notification: Notification) {
+        guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        if type == .ended {
+            sessionConfigured = false
+            configureSession()
+            if bgmEnabled, let currentBGM {
+                playingBGMEntry = nil
+                playBGM(entry: currentBGM)
+            }
+        }
     }
 
     private func stopBGM() {
