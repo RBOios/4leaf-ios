@@ -151,10 +151,14 @@ def test_swift_sources():
         "SaveStore.delete(slot: saveSlot)",
         "options: [.atomic]",
         "resumeSlot = slot",
-        ".navigationDestination(item: $resumeSlot)",
+        # navigationDestination(item:)은 iOS 17+ 전용이라
+        # 배포 대상 iOS 16에서는 isPresented 판을 쓴다.
+        ".navigationDestination(\n                isPresented: Binding(",
         ".padding(.leading, 102)",
     ]:
         assert needle in app, f"앱에 없음: {needle}"
+    assert ".navigationDestination(item:" not in app, \
+        "iOS 17 전용 navigationDestination(item:) 사용"
     print("Swift 소스 정적 확인: 직렬화/슬롯/인원 설정 선언 존재")
 
 

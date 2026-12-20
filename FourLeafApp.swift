@@ -2689,8 +2689,15 @@ struct ContentView: View {
                 }
             }
             .onAppear { saveRefresh += 1 }
-            .navigationDestination(item: $resumeSlot) { slot in
-                if let snapshot = SaveStore.load(slot: slot).snapshot,
+            // item: 판 내비게이션은 iOS 17+ 전용이라
+            // 배포 대상 iOS 16에서는 isPresented 판을 쓴다.
+            // 뒤로 돌아오면 resumeSlot을 비워 다시 누를 수 있게 한다.
+            .navigationDestination(
+                isPresented: Binding(
+                    get: { resumeSlot != nil },
+                    set: { if !$0 { resumeSlot = nil } })) {
+                if let slot = resumeSlot,
+                   let snapshot = SaveStore.load(slot: slot).snapshot,
                    let info = store.maps.first(
                        where: { $0.id == snapshot.mapID }) {
                     BoardView(info: info, resumeSlot: slot)
