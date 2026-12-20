@@ -32,8 +32,8 @@ def move_style(kind):
     if kind == "returnToStart":
         return (1.1, True)
     if kind == "retreat":
-        return (0.4, False)
-    return (0.45, False)
+        return (0.55, False)
+    return (0.6, False)
 
 
 def _smooth(t):
@@ -42,20 +42,36 @@ def _smooth(t):
 
 
 def move_state(progress, big=False):
-    """Swift MoveSegment.moveState 미러: (중심 벡터 비율, 불투명도)."""
+    """Swift MoveSegment.moveState 미러: (중심 벡터 비율, 불투명도).
+
+    일반 이동은 끝자락(38%)까지 걸어가 사라지고 다음
+    말판 끝자락(62%)에 나타나 중심까지 걷는다.
+    """
     p = min(1, max(0, progress))
     if big:
         if p < 0.5:
             return 0.0, 1 - _smooth(p * 2)
         return 1.0, _smooth((p - 0.5) * 2)
-    return _smooth(p), 1
+    edge = 0.38
+    if p < 0.35:
+        return edge * (p / 0.35), 1
+    if p < 0.5:
+        return edge, 1 - _smooth((p - 0.35) / 0.15)
+    if p < 0.65:
+        return 1 - edge, _smooth((p - 0.5) / 0.15)
+    return (1 - edge) + edge * ((p - 0.65) / 0.35), 1
 
 def test_move_fade():
-    # 일반 이동: 사라지지 않고 연속으로 걷는다.
+    # 일반 이동: 끝자락까지 걷고 사라졌다 다음 말판
+    # 끝자락에 나타나 중심까지 걷는다.
     assert move_state(0) == (0.0, 1)
     assert move_state(1) == (1.0, 1)
-    assert abs(move_state(0.5)[0] - 0.5) < 1e-9
-    assert all(move_state(i / 100)[1] == 1 for i in range(101))
+    assert abs(move_state(0.35)[0] - 0.38) < 1e-9
+    assert move_state(0.5) == (0.62, 0)
+    assert abs(move_state(0.65)[0] - 0.62) < 1e-9
+    assert move_state(0.2)[1] == 1 and move_state(0.8)[1] == 1
+    assert 0 < move_state(0.425)[1] < 1
+    assert 0 < move_state(0.575)[1] < 1
     fracs = [move_state(p / 100)[0] for p in range(101)]
     assert all(a <= b for a, b in zip(fracs, fracs[1:]))
     # 큰 페이드(워프/귀환)는 중심에서 사라져 중심에 나타난다.
@@ -64,10 +80,22 @@ def test_move_fade():
     assert move_state(1, big=True) == (1.0, 1)
     for kind in ("move", "retreat"):
         duration, big = move_style(kind)
-        assert not big and 0 < duration <= 0.45
+        assert not big and 0 < duration <= 0.6
     for kind in ("warp", "returnToStart"):
         duration, big = move_style(kind)
         assert big and duration >= 0.9
+
+def test_battle_timing_original_ticks():
+    # 원본 틱 속도 30틱/초: 공격은 슬롯 12 총 틱,
+    # 전투 주사위는 슬롯 12의 32틱, 빛은 슬롯 13
+    # 효과 시작 3틱 + 길이 10틱이다.
+    assert max(27, 64) / 30 > 2.1  # 크리스티앙2 공격
+    assert max(27, 27) / 30 == 0.9  # 전형 공격
+    assert abs(32 / 30 - 1.0667) < 0.001
+    assert abs(13 / 30 - 0.4333) < 0.001
+    # 이동 한 칸은 이동 슬롯 18틱과 같은 0.6초다.
+    assert move_style("move")[0] == 18 / 30
+
 
 def facing_from_node_direction(direction):
     """Swift facing(nodeDirection:) 미러."""
@@ -429,7 +457,7 @@ def test_battle_facing():
         # 죽는 연출은 회전/페이드가 아니라 슬롯 7 자세와
         # 효과 OBS 1112 흰 섬광이다.
         assert "for slot in [7, 6, 8]" in swift
-        assert "effectID: 1112" in swift
+        assert "battleDeathStep" in swift
         assert "78 * p * p" not in swift
         # 이동 주사위: 삼각(4면체 1223)/사각(6면체 1171)
         # 원본 OBS 구분과 큰 주사위가 보드 위를 튀는 궤적.
@@ -479,16 +507,18 @@ def test_map_and_battle_dice_sounds_split():
 
 
 def test_glow_is_opening_only_and_always_present():
-    # 빛은 공격 이펙트와 분리된 원본 반짝임 OBS 1118만
-    # 따로 보여준다. 공격 이펙트는 공격 모션에서 한 번만
-    # 재생한다. 1118 여는 프레임은 작아 0~28틱까지 재생한다.
+    # 빛은 슬롯 13 효과 레코드(1099 변이 1, dx/dy 포함)를
+    # 가산 합성으로 보여준다. 슬롯 14의 1118은
+    # 어빌리티/승리 포즈용이라 전투 빛이 아니다.
     app = _swift_source("FourLeafApp.swift")
     if app is None:
         return
     glow = app.split("private func battleGlowView")[1].split(
         "private func battleAttackEffectView")[0]
-    assert "effectID: 1118" in glow
-    assert "localTick: Int(progress * 28)" in glow
+    assert "battleGlowStep" in glow
+    assert "effectID: 1118" not in app
+    assert "animations[13].effects.first" in app
+    assert ".blendMode(.plusLighter)" in app
     assert "battleEffectSteps" not in glow
     assert "battleAttackEffectView" in app
 

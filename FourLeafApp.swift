@@ -1639,10 +1639,10 @@ struct MoveSegment {
     let to: CGPoint
     let start: Date
     let duration: Double
-    // 원작 이동(참고 영상 프레임 대조): 말은 사라지지
-    // 않고 중심에서 다음 말판 중심까지 연속으로 걷는다.
-    // 칸마다 투명도를 내리면 깜빡여 보인다(빌드 #34
-    // 피드백). fade가 false인 구간은 카메라 이동 전용이다.
+    // 원작 이동(사용자 설명 + 참고 영상 프레임 대조):
+    // 말판 중심에서 끝자락까지 걸어가 사라지고, 다음
+    // 말판 끝자락에 나타나 중심까지 걸어온다. fade가
+    // false인 구간은 카메라 이동 전용이다.
     var fade: Bool = false
     // 워프/시작 귀환은 중심에서 더 길고 크게 사라졌다
     // 나타난다(끝자락 걷기 없음).
@@ -1656,10 +1656,12 @@ struct MoveSegment {
     }
 
     // 진행도 -> (발밑 위치, 불투명도).
-    // 일반 이동/후퇴는 불투명도 1을 유지하고 중심에서
-    // 중심까지 연속으로 걷는다. 말판 경계에서도 사라지지
-    // 않는다. 큰 페이드(워프/귀환)만 중심에서 사라져
-    // 다음 중심에 나타난다.
+    // 일반 이동/후퇴: 중심 -> 끝자락(벡터 38%) 걷기
+    // 35%, 끝자락에서 사라짐 15%, 다음 말판 끝자락
+    // (62%)에 나타남 15%, 중심까지 걷기 35%다. 사라짐과
+    // 나타남은 smoothstep이라 칸마다 깜빡이지 않는다.
+    // 큰 페이드(워프/귀환)만 중심에서 사라져 다음
+    // 중심에 나타난다.
     func moveState(progress: CGFloat)
         -> (center: CGPoint, opacity: CGFloat) {
         let p = min(1, max(0, progress))
@@ -1669,11 +1671,31 @@ struct MoveSegment {
             }
             return (to, Self.smooth((p - 0.5) * 2))
         }
-        // 칸마다 smoothstep으로 멈췄다 출발하면 동작이
-        // 불안정해 보인다. 일반 이동은 일정 속도로 걷는다.
+        guard fade else {
+            return (CGPoint(
+                x: from.x + (to.x - from.x) * p,
+                y: from.y + (to.y - from.y) * p), 1)
+        }
+        let edge: CGFloat = 0.38
+        let fraction: CGFloat
+        let opacity: CGFloat
+        if p < 0.35 {
+            fraction = edge * (p / 0.35)
+            opacity = 1
+        } else if p < 0.5 {
+            fraction = edge
+            opacity = 1 - Self.smooth((p - 0.35) / 0.15)
+        } else if p < 0.65 {
+            fraction = 1 - edge
+            opacity = Self.smooth((p - 0.5) / 0.15)
+        } else {
+            fraction = (1 - edge)
+                + edge * ((p - 0.65) / 0.35)
+            opacity = 1
+        }
         return (CGPoint(
-            x: from.x + (to.x - from.x) * p,
-            y: from.y + (to.y - from.y) * p), 1)
+            x: from.x + (to.x - from.x) * fraction,
+            y: from.y + (to.y - from.y) * fraction), opacity)
     }
 
     // 카메라 이동 진행도. 이동과 같은 곡선으로 부드럽게
@@ -1721,7 +1743,7 @@ struct DiceOverlayState {
 // -> 내 주사위 -> 상대(컴퓨터/몬스터) 앞에 빛 -> 공격 연출
 // -> 상대 주사위 -> 합계 확정 -> 결과 표시 -> 보드 복귀.
 // 내 캐릭터가 없으면(컴퓨터끼리) 공격 측부터 같은 순서다.
-// 빛은 공격 슬롯 12의 종류 2 효과 OBS를 캐릭터 앞에 먼저
+// 빛은 슬롯 13 효과 레코드(1099)를 캐릭터 앞에 먼저
 // 보여주는 것이다(SPRITE_DATA.md 근거).
 struct BattleScreenState {
     let attacker: Int
@@ -1737,14 +1759,14 @@ struct BattleScreenState {
     var defenseTotal: Int? = nil
     var attackingSide: Int? = nil // 0 공격 측, 1 방어 측
     var attackStartedAt: Date? = nil
-    var attackDuration: Double = 0.75
+    var attackDuration: Double = 0.9
     // 공격 직전 빛 단계. 양쪽 진영 모두 같은 순서로 재생한다.
     var glowSide: Int? = nil
     // 빛을 보여줄 멤버. nil이면 직접 참가자, 값이 있으면
     // 지력 지원 파티원 앞에 빛이 나온다.
     var glowMemberID: Int? = nil
     var glowStartedAt: Date? = nil
-    var glowDuration: Double = 0.45
+    var glowDuration: Double = 13.0 / 30.0
     var rollingSide: Int? = nil
     var rollingStartedAt: Date? = nil
     // 지금 굴러가는 주사위 번호. 주사위는 한 번에 다 굴러가지
@@ -3648,17 +3670,27 @@ struct BoardView: View {
             battleScreen?.attackingSide = nil
             battleScreen?.glowSide = side
             battleScreen?.glowStartedAt = Date()
-            battleScreen?.glowDuration = 0.45 * playbackSpeed
-            await wait(0.45)
+            let glowRaw = battleGlowRawDuration(
+                battle, side: side)
+            battleScreen?.glowDuration = glowRaw * playbackSpeed
+            await wait(glowRaw)
             if skipRequested { return }
             battleScreen?.glowSide = nil
             battleScreen?.glowStartedAt = nil
-            // 공격 자세/연출 + 공격 효과음
+            // 공격 자세/연출 + 공격 효과음. 시간은 공격
+            // 슬롯 12 총 틱을 원본 틱 속도(30틱/초)로
+            // 나눈 값이다. 고정 0.75초로 압축하면 총
+            // 64틱(크리스티앙2) 같은 긴 공격이 원본보다
+            // 훨씬 빨라진다(빌드 #42 피드백).
             battleScreen?.attackingSide = side
             battleScreen?.attackStartedAt = Date()
-            battleScreen?.attackDuration = 0.75 * playbackSpeed
+            let attackRaw = max(
+                27.0, Double(battleAttackTotalTicks(
+                    battle, side: side))) / 30.0
+            battleScreen?.attackDuration
+                = attackRaw * playbackSpeed
             playBattleAttackSound(side: side)
-            await wait(0.75)
+            await wait(attackRaw)
             if skipRequested { return }
             // 주사위 굴러가기: 한 번에 다 굴러가지 않고 개별로
             // 하나씩 왼쪽에서 굴러 들어와 자기 칸에 멈춘다
@@ -3676,7 +3708,11 @@ struct BoardView: View {
                 // 전투 주사위는 2125, 맵 주사위는 통통
                 // 튀는 3001로 구분한다.
                 store.audio.playBattleDice()
-                for _ in 0..<8 {
+                // 원본 전투 주사위 슬롯 12는 32틱이라
+                // 30틱/초 기준 한 개에 약 1.07초다.
+                // 8번 x 0.07초로 줄이면 원본보다 빠르다
+                // (빌드 #42 피드백).
+                for _ in 0..<16 {
                     if skipRequested { return }
                     let face = Int.random(in: 1...6)
                     if side == 0 {
@@ -3684,7 +3720,7 @@ struct BoardView: View {
                     } else {
                         battleScreen?.defenseDice[dieIndex] = face
                     }
-                    await wait(0.07)
+                    await wait((32.0 / 30.0) / 16.0)
                 }
                 if side == 0 {
                     battleScreen?.attackDice[dieIndex]
@@ -3773,9 +3809,12 @@ struct BoardView: View {
                 battleScreen?.glowSide = side
                 battleScreen?.glowMemberID = support.member.id
                 battleScreen?.glowStartedAt = Date()
+                let glowRaw = battleGlowRawDuration(
+                    current, side: side,
+                    memberID: support.member.id)
                 battleScreen?.glowDuration
-                    = 0.45 * playbackSpeed
-                await wait(0.45)
+                    = glowRaw * playbackSpeed
+                await wait(glowRaw)
                 battleScreen?.glowSide = nil
                 battleScreen?.glowMemberID = nil
                 battleScreen?.glowStartedAt = nil
@@ -3903,8 +3942,9 @@ struct BoardView: View {
             dx: toCenter.x - fromCenter.x,
             dy: toCenter.y - fromCenter.y)
         displayPositions[key] = from
-        // 원작 이동: 사라지지 않고 중심에서 중심까지
-        // 연속으로 걷는다. 주사위 칸수만큼 칸마다 반복한다.
+        // 원작 이동: 끝자락까지 걸어가 사라지고 다음
+        // 말판 끝자락에 나타나 중심까지 걷는다. 한 칸
+        // 시간은 이동 슬롯 18틱 / 30틱·초 = 0.6초다.
         let duration: Double
         let bigFade: Bool
         switch presentation.kind {
@@ -3915,9 +3955,9 @@ struct BoardView: View {
             duration = 1.1; bigFade = true
             bannerText = presentation.label
         case .retreat:
-            duration = 0.4; bigFade = false
+            duration = 0.55; bigFade = false
         default:
-            duration = 0.45; bigFade = false
+            duration = 0.6; bigFade = false
         }
         let targetOffset = followTarget(for: toCenter) ?? offset
         // 연속 칸 이동은 이전 구간 종료 시각에 바로 이어
@@ -4711,6 +4751,70 @@ struct BoardView: View {
         return animations[12].totalTicks
     }
 
+    // 전투 롤 빛은 슬롯 13에 붙은 원본 효과 레코드다.
+    // 전수 대조: 슬롯 13이 있는 체스맨 115명 중 88명에
+    // 효과 1099(변이 1이 84명)가 시작 3틱/길이 10틱으로
+    // 붙어 있고 dx/dy는 캐릭터마다 다르다. 1099 프레임은
+    // 어두운 방사 가운데 가로 렌즈 빛이라 가산 합성하면
+    // 참고 영상의 작은 반짝임만 남는다. 슬롯 14의
+    // 1118은 어빌리티/승리 포즈용이라 전투 빛이 아니다.
+    private func battleGlowStep(
+        _ battle: BattleScreenState, side: Int,
+        memberID: Int? = nil
+    ) -> SpriteAnimation.EffectStep? {
+        let animations: [SpriteAnimation]
+        if let memberID,
+           let member = battleUnit(battle, side: side)?
+               .members.first(where: { $0.id == memberID }) {
+            animations = store.chessmanAnimations(member)
+        } else if let participant = battleParticipant(
+            battle, side: side) {
+            animations = store.chessmanAnimations(participant)
+        } else if side == 1, let objectID = battle.keeperObjectID {
+            animations = store.effectAnimations(effectID: objectID)
+        } else {
+            return nil
+        }
+        guard animations.indices.contains(13) else { return nil }
+        return animations[13].effects.first
+    }
+
+    // 빛 단계 시간(초). 효과 시작 틱 + 길이 틱을
+    // 원본 틱 속도 30틱/초로 나눈다. 레코드가 없으면
+    // 전형값 13틱(시작 3 + 길이 10)을 쓴다.
+    private func battleGlowRawDuration(
+        _ battle: BattleScreenState, side: Int,
+        memberID: Int? = nil
+    ) -> Double {
+        guard let step = battleGlowStep(
+            battle, side: side, memberID: memberID)
+        else { return 13.0 / 30.0 }
+        return Double(step.start + step.duration) / 30.0
+    }
+
+    // 패배 섬광도 슬롯 7(없으면 6/8)에 붙은 원본 효과
+    // 레코드(1112 변이 1)의 dx/dy를 그대로 쓴다.
+    private func battleDeathStep(
+        _ battle: BattleScreenState, side: Int
+    ) -> SpriteAnimation.EffectStep? {
+        let animations: [SpriteAnimation]
+        if let participant = battleParticipant(
+            battle, side: side) {
+            animations = store.chessmanAnimations(participant)
+        } else if side == 1, let objectID = battle.keeperObjectID {
+            animations = store.effectAnimations(effectID: objectID)
+        } else {
+            return nil
+        }
+        for slot in [7, 6, 8]
+        where animations.indices.contains(slot) {
+            if let step = animations[slot].effects.first {
+                return step
+            }
+        }
+        return nil
+    }
+
     // 효과 OBS 프레임 하나를 발밑 원점 + 원본 dx/dy에,
     // 프레임 앵커를 적용해 원본 배율로 그린다. 왼쪽 진영은
     // 캐릭터와 같은 기준으로 거울상이다.
@@ -4754,6 +4858,13 @@ struct BoardView: View {
                 .resizable()
                 .interpolation(.none)
                 .frame(width: width, height: height)
+                // 효과 OBS 프레임은 검은 배경 위에 밝은
+                // 부분만 빛나도록 만든 그림이다(1099의
+                // 어두운 방사, 1277의 검은 구체). 그대로
+                // 얹으면 검은 덩어리가 보여 원본과 완전히
+                // 달라진다. 가산 합성으로 검은 부분은
+                // 투명하게, 밝은 부분만 빛나게 한다.
+                .blendMode(.plusLighter)
                 .scaleEffect(x: side == 0 ? -1 : 1, y: 1)
                 .position(
                     x: side == 0
@@ -4769,16 +4880,16 @@ struct BoardView: View {
     ) -> some View {
         let progress = battleDeathProgress(battle, side: side,
                                            now: now)
-        if progress < 0.45 {
-            // 원본 패배 슬롯 7에 붙은 효과 OBS 1112 변이 1만
-            // 그린다. 그린 원/번짐은 쓰지 않는다.
-            let step = SpriteAnimation.EffectStep(
-                start: 0, duration: 15, effectID: 1112,
-                variant: 1, dx: -10, dy: -30)
+        if progress < 0.45,
+           let step = battleDeathStep(battle, side: side) {
+            // 원본 패배 슬롯 7에 붙은 효과 레코드
+            // (1112 변이 1, dx/dy 포함)만 그린다.
             ZStack {
                 battleEffectImage(
                     step: step,
-                    localTick: Int(progress / 0.45 * 14),
+                    localTick: Int(
+                        progress / 0.45
+                            * Double(max(1, step.duration - 1))),
                     side: side,
                     offset: battleParticipant(battle, side: side)
                         .map {
@@ -4802,8 +4913,10 @@ struct BoardView: View {
         guard battle.rollingSide == side,
               let started = battle.rollingStartedAt
         else { return nil }
+        // 굴러가는 시간은 원본 슬롯 12의 32틱/30틱·초.
+        // 그 뒤 정지 0.22초는 최종 눈으로 멈춰 있다.
         return min(1, now.timeIntervalSince(started)
-                   / max(0.1, 0.78 * playbackSpeed))
+                   / max(0.1, (32.0 / 30.0) * playbackSpeed))
     }
 
     @ViewBuilder
@@ -4887,33 +5000,32 @@ struct BoardView: View {
                 .first { $0.id == id }
         }
         if let progress = battleGlowProgress(battle, side: side,
-                                             now: now) {
-            // 빛은 공격 이펙트와 분리된 원본 반짝임
-            // OBS 1118(슬롯 0, 66틱)만 따로 보여준다.
-            // 공격 슬롯 12 첫 효과 레코드를 빛 단계에서
-            // 재생하면 칼 휘두르는 이펙트가 공격 모션에서
-            // 또 나와 두 번 보인다(사용자 피드백).
-            // 1118은 프레임 0이 28x27로 작아 여는 틱만
-            // 쓰면 안 보인다. 진행도에 비례해 0~28틱까지
-            // 재생해 캐릭터 앞에서 커졌다 사라지게 한다.
-            let step = SpriteAnimation.EffectStep(
-                start: 0, duration: 66, effectID: 1118,
-                variant: 0, dx: -28, dy: -48)
-            let offset = (glowMember
-                ?? battleParticipant(battle, side: side))
-                .map {
-                    battleMemberOffset(
-                        battle, side: side, member: $0)
-                } ?? .zero
-            ZStack {
-                battleEffectImage(
-                    step: step,
-                    localTick: Int(progress * 28),
-                    side: side, offset: offset,
-                    scaleOverride: 0.55)
+                                             now: now),
+           let step = battleGlowStep(
+               battle, side: side,
+               memberID: battle.glowMemberID) {
+            // 슬롯 13 효과 레코드를 시작 틱부터 길이만큼
+            // 원본 dx/dy와 배율 그대로 재생한다. 가산
+            // 합성이라 어두운 방사는 사라지고 가로 렌즈
+            // 빛만 캐릭터 앞에 남는다(참고 영상 대조).
+            let total = Double(step.start + step.duration)
+            let localTick = Int(progress * total) - step.start
+            if localTick >= 0, localTick < step.duration {
+                let offset = (glowMember
+                    ?? battleParticipant(battle, side: side))
+                    .map {
+                        battleMemberOffset(
+                            battle, side: side, member: $0)
+                    } ?? .zero
+                ZStack {
+                    battleEffectImage(
+                        step: step,
+                        localTick: localTick,
+                        side: side, offset: offset)
+                }
+                .frame(width: 220, height: 170)
+                .allowsHitTesting(false)
             }
-            .frame(width: 220, height: 170)
-            .allowsHitTesting(false)
         }
     }
 
@@ -5789,8 +5901,8 @@ struct BoardView: View {
             // 말 배치: 발밑 원점(프레임 앵커의 반대 지점)이
             // 타일 중심과 정확히 겹친다. 혼자 있는 말은 오프셋이
             // 없고, 같은 칸에 여럿이 있을 때만 중심을 기준으로
-            // 대칭으로 편다. 이동 중인 말은 사라지지 않고
-            // 중심에서 중심까지 연속으로 걷는다.
+            // 대칭으로 편다. 이동 중인 말은 끝자락까지
+            // 걸어가 사라지고 다음 말판 끝자락에 나타난다.
             struct PawnDraw {
                 let key: PawnKey
                 let playerID: Int
@@ -5817,7 +5929,7 @@ struct BoardView: View {
                        segment.fade {
                         isMoving = true
                         let raw = segment.progress(at: now)
-                        // 사라지지 않고 연속으로 걷는다.
+                        // 끝자락 페이드 이동 상태다.
                         let state = segment.moveState(
                             progress: raw)
                         center = state.center

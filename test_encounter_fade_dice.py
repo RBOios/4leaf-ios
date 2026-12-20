@@ -8,9 +8,9 @@
 - 시작 칸에서는 한쪽이 출발했거나 돌아온 말이어도
   전투를 걸지 않는다(빌드 #35 피드백). 원본 DMO 배치
   몬스터 501개 중 시작 칸 배치는 0개다.
-- 일반 이동은 사라지지 않고 중심에서 중심까지 연속으로
-  걷는다(불투명도 1). 칸마다 투명도를 내리면 깜빡인다.
-  워프/귀환만 중심 큰 페이드다.
+- 일반 이동은 말판 끝자락까지 걸어가 사라지고 다음
+  말판 끝자락에 나타나 중심까지 걷는다. 워프/귀환만
+  중심 큰 페이드다.
 - 말판에 배치된 적: DMO 보조값은 CHR 번호이고 분류 3
   몬스터(슬라임 등)가 경로 칸에 배치돼 있다. 엔진은
   owner -1 키퍼로 씨딩해 그 칸에서 전투해야 지나간다.
@@ -40,10 +40,18 @@ def smooth(t):
 def move_state(p):
     """Swift MoveSegment.moveState 미러. (위치 비율, 불투명도).
 
-    사라지지 않고 중심에서 중심까지 연속으로 걷는다.
+    끝자락(38%)까지 걷고 사라졌다 다음 말판 끝자락
+    (62%)에 나타나 중심까지 걷는다.
     """
     p = min(1, max(0, p))
-    return smooth(p), 1.0
+    edge = 0.38
+    if p < 0.35:
+        return edge * (p / 0.35), 1.0
+    if p < 0.5:
+        return edge, 1 - smooth((p - 0.35) / 0.15)
+    if p < 0.65:
+        return 1 - edge, smooth((p - 0.5) / 0.15)
+    return (1 - edge) + edge * ((p - 0.65) / 0.35), 1.0
 
 def dice_transform(progress, index):
     """Swift diceRollTransform 미러."""
@@ -208,17 +216,24 @@ def test_start_encounter():
 
 
 def test_fade_continuity():
-    # 사라지지 않고 연속으로 걷는다. 불투명도는 항상 1이라
-    # 칸마다 깜빡이지 않는다.
+    # 끝자락에서 사라지고 다음 말판 끝자락에 나타난다.
+    # 위치는 단조롭게 앞으로만 가고, 불투명도는
+    # smoothstep이라 갑자기 튀지 않는다.
     assert move_state(0) == (0.0, 1.0)
     assert move_state(1) == (1.0, 1.0)
-    assert abs(move_state(0.5)[0] - 0.5) < 1e-9
+    assert abs(move_state(0.35)[0] - 0.38) < 1e-9
+    assert move_state(0.5) == (0.62, 0.0)
     prev_pos = 0.0
+    prev_op = 1.0
     for i in range(601):
         pos, op = move_state(i / 600)
-        assert op == 1.0, (i, op)
-        assert 0 <= pos - prev_pos < 0.01, (i, pos, prev_pos)
+        # 위치 점프는 불투명도 0인 순간에만 허용한다.
+        assert pos >= prev_pos
+        assert pos - prev_pos < 0.01 or op == 0.0, \
+            (i, pos, prev_pos, op)
+        assert abs(op - prev_op) < 0.02, (i, op, prev_op)
         prev_pos = pos
+        prev_op = op
 
 def test_dice_drop_bounce():
     for index in range(4):
@@ -304,8 +319,16 @@ def test_swift_source():
     assert "if let glowSide = battle.glowSide" in swift
     assert swift.index("glowSide = side") < \
         swift.index("attackingSide = side")
-    assert "glowDuration = 0.45 * playbackSpeed" in swift
-    assert "await wait(0.45)" in swift
+    # 빛은 슬롯 13 효과 레코드(1099), 공격/주사위
+    # 시간은 원본 틱/30이다. 효과는 가산 합성이다.
+    assert "battleGlowStep" in swift
+    assert "animations[13].effects.first" in swift
+    assert "effectID: 1118" not in swift
+    assert ".blendMode(.plusLighter)" in swift
+    assert "battleAttackTotalTicks" in swift
+    assert ") / 30.0" in swift
+    assert "(32.0 / 30.0) / 16.0" in swift
+    assert "(32.0 / 30.0) * playbackSpeed" in swift
     assert "battleAttackEffectView" in swift
     assert "battleEffectSteps" in swift
     # 맵 주사위는 통통 튀는 3000, 전투 주사위는 원본
@@ -330,10 +353,10 @@ def test_swift_source():
     assert "let baseX = 350 + 240 * travel" in swift
     assert "let baseY = 205 + 125 * travel" in swift
     assert "620 - 300 * travel" not in swift
-    # 일반 이동은 사라지지 않고 연속으로 걷는다.
-    assert "let edge: CGFloat = 0.5" not in swift
+    # 일반 이동은 끝자락 페이드다.
+    assert "let edge: CGFloat = 0.38" in swift
     assert "cameraProgress" in swift
-    assert "duration = 0.45; bigFade = false" in swift
+    assert "duration = 0.6; bigFade = false" in swift
     # 카메라가 칸마다 중심을 맞추지 않고, 화면 안쪽이면
     # 고정된다. TimelineView 간격도 고정이다.
     assert "viewSize.width / 2 - 190" in swift
