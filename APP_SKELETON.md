@@ -814,7 +814,7 @@ WIN/LOSE, 흰 섬광과 무릎 꿇은 자세를 재생한 뒤 보드로
 - `GameEngine.encounterCandidates`: 같은 칸 상대 말을
   전부 수집하고 강제 전투 후보를 먼저 판정한다.
   `encounterCheck`/`hasCellEncounter`/`battleAndEnd` 공용.
-- 후퇴는 중간 칸마다 조우 판정 후 남은 후퇴를 이어간다.
+- 후퇴는 중간 칸마다 조우 판정 후 남은 후퇴를 이어간다. 단 상대 체스맨과는 후퇴 경로/도착 칸에서 새 전투를 걸지 않는다(빌드 #83 실기기 피드백).
 - `returnToStart`는 hasLeftStart를 세운다.
 - `MoveSegment.moveState`: 경계 0.5, 걷기 0.34/페이드
   0.16/나타남 0.16/걷기 0.34, 일반 이동 0.9초, 후퇴 0.8초.

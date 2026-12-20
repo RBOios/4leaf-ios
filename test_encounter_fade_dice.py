@@ -446,7 +446,11 @@ def test_swift_source():
     assert "sameCell(players[player].position, graph.start) {\n            execute(rest)" not in engine
     # 착지/후퇴 도착 조우도 막는다.
     assert "타일 효과" in engine and "먼저 조우 판정" in engine
-    assert "후퇴 경로/도착 칸 조우를 판정" in engine
+    # 전투 패배 후퇴 착지에서는 상대 체스맨과 새 전투를
+    # 걸지 않는다(빌드 #83 실기기 피드백).
+    assert "retreating: Bool" in engine
+    assert "retreating: true" in engine
+    assert "후퇴로 상대 체스맨 칸에 착지해도" in engine
     # 보드/전투 배경 탭 건너뛰기는 없다. ROLL 탭이 함께 인식돼
     # 이동/빛/주사위 연출이 시작하자마자 건너뛰어지는 것을 막는다.
     assert swift.count("skipRequested = true") == 1
@@ -561,7 +565,7 @@ def test_swift_source():
     assert "side == 1 && memberCount > 1 ? 1 : 0" in swift
     assert "데미안이 앞자리" in swift
     assert "encounterCandidates" in engine
-    assert "중간 칸은 통과 판정" in engine
+    assert "상대 체스맨과는 후퇴" in engine
     assert "to.x - from.x) * p" in swift
     # 이동 주사위는 개별로 하나씩 튀어 나온다.
     assert "rollingIndex" in swift

@@ -1280,7 +1280,8 @@ struct GameEngine {
         // 개입 없이 착지 칸만 처리한다(분기 선택은 유지).
         case teleportMovement(player: Int, remainingSteps: Int)
         // 한 칸 이동 뒤 폭탄/키퍼/강제 전투 판정. rest는 남은 처리다.
-        case encounter(player: Int, rest: [Continuation])
+        case encounter(player: Int, rest: [Continuation],
+                       retreating: Bool)
         case afterWarp(player: Int)
         case afterLandMerge(player: Int)
         case battleAndEnd(player: Int)
@@ -1520,8 +1521,8 @@ struct GameEngine {
                     return "move:\(player):\(steps):\(charges)"
                 case .teleportMovement(let player, let steps):
                     return "teleport:\(player):\(steps)"
-                case .encounter(let player, let rest):
-                    return "enc:\(player):[\(continuationText(rest))]"
+                case .encounter(let player, let rest, let retreating):
+                    return "enc:\(player):\(retreating):[\(continuationText(rest))]"
                 case .afterWarp(let player):
                     return "warp:\(player)"
                 case .afterLandMerge(let player):
@@ -2842,7 +2843,8 @@ struct GameEngine {
         clearJustInstalledBomb(player: player, at: ref)
         // 합류 선택 뒤 폭탄/키퍼/강제 전투를 판정하고 남은 처리를 잇는다.
         attemptJoin(player: player,
-                    continuation: [.encounter(player: player, rest: continuation)])
+                    continuation: [.encounter(player: player, rest: continuation,
+                                          retreating: false)])
     }
 
     // MARK: 합류 선택
@@ -3054,8 +3056,9 @@ struct GameEngine {
         case .teleportMovement(let player, let remaining):
             teleportMovement(player: player, remainingSteps: remaining)
             execute(rest)
-        case .encounter(let player, let rest):
-            encounterCheck(player: player, rest: rest)
+        case .encounter(let player, let rest, let retreating):
+            encounterCheck(player: player, rest: rest,
+                           retreating: retreating)
         case .afterWarp(let player):
             // 워프 도착 칸도 착지 칸이다. 조우 판정과 도착
             // 타일 효과를 land가 다시 적용하되, 워프 자체는
@@ -3455,7 +3458,8 @@ struct GameEngine {
     // 싸움 타일/Raider/Keeper 강제 전투는 통과 중에도
     // 걸리고, 비둘기 효과 중 일반 상대는 착지해도 피한다.
     private mutating func encounterCheck(player: Int,
-                                         rest: [Continuation]) {
+                                         rest: [Continuation],
+                                         retreating: Bool = false) {
         pendingStepGaugeCharge = nil
         if winner != nil { return }
         if tile(at: players[player].position) == .goal {
@@ -3511,6 +3515,13 @@ struct GameEngine {
                     || (!players[player].activeUnit.hasPeace
                         && !$0.unit.hasPeace)
             }
+        // 전투 패배 후퇴로 상대 체스맨 칸에 착지해도 새
+        // 전투를 걸지 않는다(빌드 #83 실기기 피드백).
+        // 배치 몬스터/키퍼/왕폭탄 판정은 위에서 그대로 한다.
+        if retreating {
+            execute(rest)
+            return
+        }
         if tile(at: players[player].position) == .arena,
            let opponent = arenaCandidates.first(where: { $0.forced })
             ?? arenaCandidates.first {
@@ -4473,7 +4484,8 @@ struct GameEngine {
                 retreatLoser(
                     player: defender, diff: diff,
                     continuation: [.encounter(player: attacker,
-                                              rest: continuation)])
+                                              rest: continuation,
+                                              retreating: false)])
                 return
             }
             battleLoserContinuation = nil
@@ -4612,11 +4624,11 @@ struct GameEngine {
     private mutating func retreat(player: Int, steps: Int,
                                   continuation: [Continuation]) {
         // 후진도 한 칸씩 거슬러 가며, 지나가는 칸마다 합류를
-        // 묻고 조우를 판정한다. 착지 전투에서 진 방어 측이
-        // 후퇴할 때도 마찬가지다: 후퇴 경로/도착 칸의 배치
-        // 몬스터·키퍼·왕폭탄·상대 말을 건너뛰지 않는다.
-        // 중간 칸은 통과 판정(배치 몬스터/키퍼/폭탄/강제
-        // 전투만), 도착 칸은 착지 판정(일반 상대 포함)이다.
+        // 묻고 조우를 판정한다. 단 상대 체스맨과는 후퇴
+        // 경로/도착 칸에서 새 전투를 걸지 않는다(빌드 #83
+        // 실기기 피드백: 몬스터전 패배 후 2칸 후진 착지에서
+        // CPU와 전투가 발생). 배치 몬스터·키퍼·왕폭탄
+        // 판정은 그대로 한다.
         // 조우에서 이기면 남은 후퇴를 이어가고, 지면 새
         // 후퇴 뒤 원래 처리(공격 측 재조우/원래 턴 종료)로
         // 이어진다(encounterCheck의 loserContinuation).
@@ -4642,7 +4654,8 @@ struct GameEngine {
             // 실행하므로 여기서 따로 건너뛰지 않는다.
             attemptJoin(
                 player: player,
-                continuation: [.encounter(player: player, rest: rest)])
+                continuation: [.encounter(player: player, rest: rest,
+                                          retreating: true)])
             return
         }
         players[player].position = players[player].history.last ?? graph.start
@@ -4651,7 +4664,8 @@ struct GameEngine {
         attemptJoin(
             player: player,
             continuation: [.encounter(player: player,
-                                      rest: continuation)])
+                                      rest: continuation,
+                                      retreating: true)])
     }
 
     private mutating func returnToStart(player: Int,
@@ -5206,7 +5220,7 @@ extension UnitState: Codable {
 
 extension GameEngine.Continuation: Codable {
     private enum CodingKeys: String, CodingKey {
-        case kind, player, remainingSteps, rest, chargesGauge
+        case kind, player, remainingSteps, rest, chargesGauge, retreating
     }
 
     init(from decoder: Decoder) throws {
@@ -5230,7 +5244,9 @@ extension GameEngine.Continuation: Codable {
             self = .encounter(
                 player: player,
                 rest: try container.decode(
-                    [GameEngine.Continuation].self, forKey: .rest))
+                    [GameEngine.Continuation].self, forKey: .rest),
+                retreating: try container.decodeIfPresent(
+                    Bool.self, forKey: .retreating) ?? false)
         case "afterWarp":
             self = .afterWarp(player: player)
         case "afterLandMerge":
@@ -5263,10 +5279,11 @@ extension GameEngine.Continuation: Codable {
             try container.encode("teleportMovement", forKey: .kind)
             try container.encode(player, forKey: .player)
             try container.encode(remainingSteps, forKey: .remainingSteps)
-        case .encounter(let player, let rest):
+        case .encounter(let player, let rest, let retreating):
             try container.encode("encounter", forKey: .kind)
             try container.encode(player, forKey: .player)
             try container.encode(rest, forKey: .rest)
+            try container.encode(retreating, forKey: .retreating)
         case .afterWarp(let player):
             try container.encode("afterWarp", forKey: .kind)
             try container.encode(player, forKey: .player)
@@ -5549,7 +5566,7 @@ struct GameSaveSnapshot: Codable {
                      .retreat(let player, let steps):
                     if !players.indices.contains(player)
                         || !(0...100).contains(steps) { return true }
-                case .encounter(let player, let rest):
+                case .encounter(let player, let rest, _):
                     if !players.indices.contains(player)
                         || continuationError(rest, depth: depth + 1) {
                         return true
