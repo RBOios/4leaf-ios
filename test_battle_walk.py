@@ -479,11 +479,18 @@ def test_battle_facing():
         assert '"IMG/okcancelbut.bmp"' in swift
         assert 'joined(separator: " - ")' in swift
         # 대좌 중심(±136)과 체스맨 위치가 맞고 양쪽 발판
-        # 높이가 같다. 전투 ROLL 위 큰 주사위가 돈다.
+        # 높이가 같다. 전투 ROLL 위 주사위는 옆 주사위와
+        # 같은 크기이고 ROLL을 누르면 사라진다.
         assert ".frame(width: 450, height: 143)" in swift
         assert "side: 0, now: now)\n                    .position(x: boardSize.width / 2 - 136" in swift
         assert "return CGPoint(x: 18 * inward, y: 0)" in swift
-        assert "DieView(value: 1, size: 84" in swift
+        assert "DieView(value: 1, size: 84" not in swift
+        assert "static func battleDiceSize(count: Int)" in swift
+        assert "let size = Self.battleDiceSize(count: values.count)" in swift
+        assert "count: max(battle.attackDice.count," in swift
+        assert "if !battle.rollPressed," in swift
+        assert "isAwaitingBattle(engine)," in swift
+        assert "battle.rollingSide == nil {" in swift
         # 지력 지원 속성 아이콘(원본 Attribute.gif 행).
         assert '"Gif/Attribute.gif"' in swift
         assert "bonusAttribute" in swift

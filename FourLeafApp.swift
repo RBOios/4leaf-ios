@@ -3159,13 +3159,20 @@ struct BoardView: View {
         return (0, -(size + 8) * CGFloat(1 - eased), 0, 1, 1)
     }
 
+    // 전투 양쪽 주사위와 ROLL 위 주사위는 같은 크기를 쓴다.
+    // 원본 영상(video4)과 battle-roll-big-dice.png에서
+    // ROLL 위 주사위는 옆 자리표시 주사위와 같은 크기다.
+    // 기존 84는 옆 주사위(48)보다 훨씬 크게 나왔다.
+    static func battleDiceSize(count: Int) -> CGFloat {
+        count <= 4 ? 48 : count <= 6 ? 42 : 34
+    }
+
     @ViewBuilder
     private func diceGrid(_ values: [Int],
                           rollingProgress: Double? = nil,
                           rollingIndex: Int? = nil) -> some View {
         // 주사위는 원본 1171.obs 평면 눈/슬롯 12 프레임을 쓴다.
-        let size: CGFloat = values.count <= 4 ? 48
-            : values.count <= 6 ? 42 : 34
+        let size = Self.battleDiceSize(count: values.count)
         let columns = Array(
             repeating: GridItem(.fixed(size), spacing: 6),
             count: max(1, min(3, values.count)))
@@ -4762,32 +4769,32 @@ struct BoardView: View {
                 // 왼쪽 카드 손패
                 battleCardHand(battle, engine: engine)
                     .position(x: 52, y: 250)
-                // 전투 ROLL 위 큰 주사위. 원본 영상(video4)과
-                // battle-roll-dice.png: ROLL을 누르기 전부터
-                // 분홍 ROLL 위에 큰 주사위가 돌아가고,
-                // 굴리는 동안에도 그 자리에서 돈다.
+                // 전투 ROLL 위 주사위. 원본 영상(video4)과
+                // battle-roll-big-dice.png: ROLL을 누르기
+                // 전에는 옆 주사위와 같은 크기로 분홍 ROLL
+                // 위에 돌아가고, ROLL을 누르면 사라진다.
+                // 빛/공격/양쪽 주사위 연출 중에도 다시
+                // 나타나지 않는다. 다음 ROLL을 기다리는
+                // 단계(awaitingBattle)에서만 다시 보인다.
                 // 그림은 원본 OBS 1171 슬롯 12다.
-                if battle.resultWinSide == nil,
+                if !battle.rollPressed,
+                   isAwaitingBattle(engine),
+                   battle.resultWinSide == nil,
                    battle.attackingSide == nil,
-                   battle.glowSide == nil {
-                    let rollProgress: Double = {
-                        if let started = battle.rollingStartedAt,
-                           battle.rollingSide != nil {
-                            return min(1, now
-                                .timeIntervalSince(started)
-                                / max(0.1, (32.0 / 30.0)
-                                      * playbackSpeed))
-                        }
-                        return Double(Int(now
-                            .timeIntervalSinceReferenceDate
-                            * 30) % 32) / 32
-                    }()
-                    DieView(value: 1, size: 84,
+                   battle.glowSide == nil,
+                   battle.rollingSide == nil {
+                    let size = Self.battleDiceSize(
+                        count: max(battle.attackDice.count,
+                                   battle.defenseDice.count))
+                    let rollProgress = Double(Int(now
+                        .timeIntervalSinceReferenceDate
+                        * 30) % 32) / 32
+                    DieView(value: 1, size: size,
                             rollProgress: rollProgress,
                             battleRoll: true)
                         .shadow(color: .black.opacity(0.4),
                                 radius: 6, y: 8)
-                        .position(x: boardSize.width / 2, y: 292)
+                        .position(x: boardSize.width / 2, y: 305)
                         .allowsHitTesting(false)
                 }
                 // 지력 지원 속성 아이콘. 원본 영상(video4
