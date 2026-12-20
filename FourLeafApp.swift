@@ -5227,7 +5227,7 @@ struct BoardView: View {
                     .position(x: boardSize.width / 2 - 108, y: 118)
                 battleBonusView(battle, side: 1, now: now)
                     .position(x: boardSize.width / 2 + 108, y: 118)
-                // 대좌 위 체스맨 (합류 멤버는 뒤에 작게)
+                // 대좌 위 체스맨 (파티 전원 발판 안에 모임)
                 battleChessmen(battle, side: 0, now: now)
                     .position(x: boardSize.width / 2 - 108, y: 187)
                 battleChessmen(battle, side: 1, now: now)
@@ -5439,10 +5439,12 @@ struct BoardView: View {
     // 피드백: 발판 위에 올라가 있지 않다).
     private var battleFoot: CGPoint { CGPoint(x: 110, y: 76) }
 
-    // 파티 멤버 자리(참고 사진 battle-party-two.png):
-    // 앞이 메인(참가자), 뒤가 서포트다. 메인은 VS 쪽
-    // 앞(y 아래)에 서서 공격 모션을 취하고, 서포트는
-    // 바깥쪽 뒤(y 위)에 서서 지력으로 숫자만 올려준다.
+    // 파티 멤버 자리(battle-party-three-original.png,
+    // video4 전투, battle-death 2명 파티): 2명·3명 모두
+    // 전원이 같은 발판 위에 가까이 모여 선다. 메인은
+    // VS 쪽 앞, 서포트는 바깥쪽·약간 뒤이며 발밑 높이는
+    // 거의 같다. 기존 서포트 -30/-78, y -10은 세 번째
+    // 멤버가 발판 밖 일렬로 나가고 뒤로 떠 보였다.
     // 발밑은 전부 대좌 윗면(battleFoot) 기준이다.
     private func battleMemberOffset(
         _ battle: BattleScreenState, side: Int,
@@ -5452,17 +5454,24 @@ struct BoardView: View {
               unit.members.count > 1 else { return .zero }
         let participant = side == 1 ? 1 : 0
         let inward: CGFloat = side == 0 ? 1 : -1
-        if unit.members[participant].id == member.id {
-            return CGPoint(x: 18 * inward, y: 0)
-        }
         let supports = unit.members.enumerated()
             .filter { $0.offset != participant }
             .map(\.element)
+        if unit.members[participant].id == member.id {
+            // 2명은 ±18, 3명은 메인을 VS 쪽으로 조금 더
+            // 보내 서포트 둘까지 발판 안에 모은다.
+            let x: CGFloat = supports.count > 1 ? 28 : 18
+            return CGPoint(x: x * inward, y: 2)
+        }
         let order = supports.firstIndex {
             $0.id == member.id
         } ?? 0
-        return CGPoint(
-            x: (-30 - 48 * CGFloat(order)) * inward, y: -10)
+        // 2명: 서포트 -18. 3명: -2, -32로 간격 30씩
+        // 겹치게 모아 가장 바깥 멤버도 발판 안에 둔다.
+        let x: CGFloat = supports.count > 1
+            ? -2 - 30 * CGFloat(order) : -18
+        return CGPoint(x: x * inward,
+                       y: -2 - 2 * CGFloat(order))
     }
     private var battleSpriteScale: CGFloat { 1.0 }
 
@@ -5818,12 +5827,12 @@ struct BoardView: View {
                 // 메인이 앞에 선다.
                 ForEach(Array(unit.members.enumerated()
                         .sorted {
-                            let participantID = battleParticipant(
-                                battle, side: side)?.id
-                            return ($0.element.id == participantID
-                                    ? 1 : 0)
-                                < ($1.element.id == participantID
-                                   ? 1 : 0)
+                            battleMemberOffset(
+                                battle, side: side,
+                                member: $0.element).y
+                                < battleMemberOffset(
+                                    battle, side: side,
+                                    member: $1.element).y
                         }),
                         id: \.offset) { _, member in
                     let isParticipant = battleParticipant(
@@ -5901,22 +5910,13 @@ struct BoardView: View {
                         battleMemberOffset(
                             battle, side: side, member: $0)
                     } ?? .zero
-                // 서포트는 본체가 0.92배로 서므로
-                // 빛도 같은 배율로 줄인다. 참가자
-                // 배율로 그리면 빛만 머리 위로
-                // 솟는다.
-                let isSupport = glowMember != nil
-                    && glowMember?.id
-                        != battleParticipant(
-                            battle, side: side)?.id
+                // 서포트도 메인과 같은 배율로 서므로
+                // 빛도 같은 배율로 그린다.
                 ZStack {
                     battleEffectImage(
                         step: step,
                         localTick: localTick,
-                        side: side, offset: offset,
-                        scaleOverride: isSupport
-                            ? battleSpriteScale * 0.92
-                            : nil)
+                        side: side, offset: offset)
                 }
                 .frame(width: 220, height: 170)
                 .allowsHitTesting(false)
@@ -6060,8 +6060,9 @@ struct BoardView: View {
             // 크기가 튄다. 원본 OBS 고정 배율로 그리고 발밑
             // 원점을 대좌 윗면(battleFoot)에 맞춘다. 캐릭이
             // 발판 아래에 있던 원인이다(빌드 #37 피드백).
-            let scale = isParticipant
-                ? battleSpriteScale : battleSpriteScale * 0.92
+            // 원본은 서포트도 메인과 크기 차이가
+            // 뚜렷하지 않다. 전원 같은 배율로 그린다.
+            let scale = battleSpriteScale
             let width = CGFloat(frame.width) * scale
             let height = CGFloat(frame.height) * scale
             let foot = battleFoot
@@ -6242,10 +6243,10 @@ struct BoardView: View {
         Button {
             battleRollPressed()
         } label: {
+            // 원본 전투 ROLL(eventRoll1.spr)은 비활성
+            // 때도 반투명해지지 않는다. 입력만 막고
+            // 투명도는 낮추지 않는다.
             RollButtonImage(kind: .battle, animated: canRoll)
-            .opacity(canRoll || battle.rollPressed
-                     || battle.attackingSide != nil
-                     || battle.rollingSide != nil ? 1 : 0.45)
             .scaleEffect(battle.rollPressed ? 0.92 : 1)
         }
         .buttonStyle(.plain)

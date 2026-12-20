@@ -515,7 +515,7 @@ def test_battle_facing():
         # 같은 크기이고 ROLL을 누르면 사라진다.
         assert ".frame(width: 355, height: 113)" in swift
         assert "boardSize.width / 2 - 108" in swift
-        assert "return CGPoint(x: 18 * inward, y: 0)" in swift
+        assert "supports.count > 1 ? 28 : 18" in swift
         assert "DieView(value: 1, size: 84" not in swift
         assert "static func battleDiceSize(count: Int)" in swift
         assert "let size = Self.battleDiceSize(count: values.count)" in swift
@@ -609,9 +609,21 @@ def test_win_lose_above_head_and_party_layout():
         return
     # WIN/LOSE는 머리 위(y 108), 앞 메인 위치에 맞춘다.
     assert "y: 108" in app
-    # 앞 메인 y +6, 뒤 서포트 y -10.
-    assert "CGPoint(x: 18 * inward, y: 0)" in app
-    assert "y: -10" in app
+    # 2명·3명 전원 발판 안에 모인다. 메인 VS 쪽 앞,
+    # 서포트 바깥쪽·약간 뒤, 발밑 높이 거의 동일.
+    assert "supports.count > 1 ? 28 : 18" in app
+    assert "return CGPoint(x: x * inward, y: 2)" in app
+    assert "? -2 - 30 * CGFloat(order) : -18" in app
+    assert "y: -2 - 2 * CGFloat(order)" in app
+    assert "-30 - 48 * CGFloat(order)" not in app
+    assert "y: -10" not in app
+    # 서포트도 메인과 같은 배율이다.
+    assert "battleSpriteScale * 0.92" not in app
+    # 전투 ROLL은 비활성 때도 반투명해지지 않는다.
+    roll = app.split("private func battleRollButton")[1].split(
+        "// MARK: 카메라")[0]
+    assert ".opacity" not in roll
+    assert "0.45" not in roll
     # ABILITY 퍼센트 숫자는 보여주지 않는다.
     # 우측 하단 ABILITY 칸에 체스맨 이름은 없다.
     assert 'Text(member.name)' not in app.split('private var abilityPanel')[1].split('private func abilityMemberCell')[0] if 'private var abilityPanel' in app else True
@@ -744,10 +756,10 @@ def test_ability_slot_upper_body_and_glow_sound_support():
     # 빛 중심은 머리 위/얼굴로 안 올라간다. 슬롯 13/1
     # 윗변+24 하한 결합, 앞방향 통일, 앞쪽 경계까지
     # 밀어 몸 앞 빈 공간에 둔다(흑태자 dx -3 -> -30).
-    # 서포트 빛은 본체와 같은 0.92배다.
+    # 서포트 빛도 본체와 같은 배율이다.
     assert "max(poseFrame.anchorY, displayFrame.anchorY) + 24" in app
     assert "adjustedDX = -max(abs(step.dx), frontEdge)" in app
-    assert "battleSpriteScale * 0.92" in app
+    assert "battleSpriteScale * 0.92" not in app
     # 서포트 +@는 빛 뒤 멈춤 없이 올라가며 더해진다.
     bonus = app.split("private func playBattleBonus")[1].split(
         "private func countUpBattleTotal")[0]
