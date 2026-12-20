@@ -519,10 +519,13 @@ def test_battle_facing():
         assert "DieView(value: 1, size: 84" not in swift
         assert "static func battleDiceSize(count: Int)" in swift
         assert "let size = Self.battleDiceSize(count: values.count)" in swift
-        # 전투 주사위 첫 줄은 발판 아래변(288.5)에 근접한
-        # 윗변 294에 고정한다. 4개 이상은 아래로 늘어난다.
+        # 전투 주사위 첫 줄은 발판 녹색 받침선 아래변
+        # (241.5)에 근접한 윗변 245에 고정한다. 검은
+        # 다리는 주사위 뒤에 가려지고, 4개 이상은
+        # 첫 줄을 고정한 채 아래로 늘어난다.
         assert "static func battleDiceGridCenterY(count: Int)" in swift
-        assert "return 294 + height / 2" in swift
+        assert "return 245 + height / 2" in swift
+        assert "return 294 + height / 2" not in swift
         assert "count: battle.attackDice.count" in swift
         assert "count: battle.defenseDice.count" in swift
         assert "y: 332" not in swift

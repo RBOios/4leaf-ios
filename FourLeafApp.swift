@@ -3652,20 +3652,26 @@ struct BoardView: View {
         count <= 4 ? 48 : count <= 6 ? 42 : 34
     }
 
-    // 전투 주사위 첫 줄은 발판 바로 아래에 붙인다.
-    // 원본 사진(battle-dice-position-original.png)과
-    // video4 전투 프레임에서 주사위 윗변이 대좌 아래
-    // 검은 받침에 근접한다. 대좌(winBattle.spr #1)는
-    // 중심 y 232, 높이 113이라 아래변이 288.5다.
-    // 첫 줄 윗변을 294로 고정하고, 4개 이상이면
-    // 둘째 줄부터 아래로 늘어난다. 그리드 중심을
-    // 고정하면 개수에 따라 첫 줄 위치가 달라진다.
+    // 전투 주사위 첫 줄은 발판 받침 바로 아래에 붙인다.
+    // 원본 사진(battle-original-full.png,
+    // battle-dice-position-original.png)과 video4 전투
+    // 프레임에서 주사위 윗변이 대좌 아래 검은 받침의
+    // 녹색 선 바로 밑에 있고, 받침 아래 검은 다리는
+    // 주사위 뒤에 가려진다. 대좌(winBattle.spr #1)는
+    // 중심 y 232, 높이 113이라 윗변이 175.5이고,
+    // 녹색 받침선은 프레임 y 61~65, 다리는 66부터다.
+    // 받침선 아래변은 화면 y 241.5다. 첫 줄 윗변을
+    // 245로 고정하면 간격이 3.5만 남는다. 기존 294는
+    // 다리 끝(288.5) 아래라 주사위가 낮게 떨어져 보였다.
+    // 4개 이상이면 둘째 줄부터 아래로 늘어난다.
+    // 그리드 중심을 고정하면 개수에 따라 첫 줄 위치가
+    // 달라진다.
     static func battleDiceGridCenterY(count: Int) -> CGFloat {
         let size = battleDiceSize(count: count)
         let rows = max(1, (count + 2) / 3)
         let height = CGFloat(rows) * size
             + CGFloat(rows - 1) * 6
-        return 294 + height / 2
+        return 245 + height / 2
     }
 
     @ViewBuilder
@@ -5280,8 +5286,9 @@ struct BoardView: View {
                                 + (attackingSide == 0 ? -108 : 108),
                             y: 187)
                 }
-                // 양쪽 주사위. 첫 줄 윗변(y 294)이 발판
-                // 아래변(288.5)에 근접하게 올린다.
+                // 양쪽 주사위. 첫 줄 윗변(y 245)이 발판
+                // 녹색 받침선 아래변(241.5)에 근접하고,
+                // 검은 다리는 주사위 뒤에 가려진다.
                 diceGrid(battle.attackDice,
                          rollingProgress: battleRollingProgress(
                             battle, side: 0, now: now),
