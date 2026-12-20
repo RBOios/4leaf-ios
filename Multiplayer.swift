@@ -1884,6 +1884,7 @@ final class RoomSession: NSObject, ObservableObject {
     }
 
     private func appendChat(_ entry: RoomChatEntry) {
+        GameLogStore.record("채팅: \(entry.displayLine)")
         chatEntries.append(entry)
         if chatEntries.count > RoomLimits.chatLogLines {
             chatEntries.removeFirst(

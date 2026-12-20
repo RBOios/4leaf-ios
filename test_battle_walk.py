@@ -923,23 +923,28 @@ def test_stage_fits_device_resolution_and_keeper_image():
 
 
 def test_diagnostic_log_file():
-    # 진단 로그: 설정에서 파일 생성 + 공유 시트.
-    # 엔진 전체 상태 JSON과 행동/이벤트 기록이 한 파일에
-    # 들어가고, 방 패스워드는 넣지 않는다.
+    # 진단 로그: 게임 시작 시 자동 생성 + 상시 기록 + 공유.
+    # 전체 용량은 10MB를 넘지 않고, 방 패스워드는 넣지 않는다.
     app = _swift_source("FourLeafApp.swift")
     if app is None:
         return
     assert "enum GameLogStore" in app
+    assert "static let maxBytes = 10 * 1024 * 1024" in app
+    assert "GameLogStore.startSession()" in app
+    assert "GameLogStore.recordAction(" in app
+    assert "GameLogStore.appendSnapshot(" in app
+    assert "GameLogStore.currentLogFile()" in app
+    assert "pruneOldLogsLocked" in app
+    assert "로그 10MB 상한으로 오래된 앞부분 삭제" in app
     assert "4leaf-log-" in app
     assert '"logs", isDirectory: true' in app
     assert "[엔진 전체 상태 JSON]" in app
     assert "[행동 기록]" in app and "[이벤트 기록]" in app
     assert "engine.syncChecksum" in app
-    assert 'Button("로그 파일 만들기")' in app
+    assert 'Button("로그 파일 공유")' in app
     assert "ActivityView(items: [logFileURL])" in app
-    # 보드 설정 시트에서만 클로저를 넘긴다.
-    assert "makeLogFile: {" in app
-    assert app.count("SettingsView(audio: store.audio)") == 1
+    # 맵 목록과 보드 설정 모두 자동 로그를 공유할 수 있다.
+    assert app.count("makeLogFile: {") == 2
     # 비밀값이 로그에 들어가지 않는다.
     log_section = app.split("enum GameLogStore")[1].split(
         "// MARK: - 맵 목록")[0]

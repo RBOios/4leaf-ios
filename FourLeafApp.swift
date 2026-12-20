@@ -10,12 +10,17 @@ import Compression
 
 @main
 struct FourLeafApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var store = ArchiveStore()
 
     var body: some Scene {
         WindowGroup {
             ContentView()
                 .environmentObject(store)
+                .onChange(of: scenePhase) { phase in
+                    GameLogStore.record(
+                        "앱 상태: \(String(describing: phase))")
+                }
         }
     }
 }
@@ -804,6 +809,9 @@ final class ArchiveStore: ObservableObject {
     private let bookmarkKey = "dicePakBookmark"
 
     init() {
+        // 게임을 켜면 설정에서 누르지 않아도 로그 파일이
+        // 먼저 생기고, 이후 기록이 같은 파일에 쌓인다.
+        GameLogStore.startSession()
         restoreBookmark()
     }
 
@@ -828,9 +836,17 @@ final class ArchiveStore: ObservableObject {
             self.chessmanByIDCache = [:]
             self.failedUIImageEntries = []
             saveBookmark(url: url)
+            GameLogStore.record(
+                "dice.pak 불러옴: \(archive.fileName) "
+                    + "항목 \(archive.entryCount)개 "
+                    + "지문 \(archive.fingerprint) "
+                    + "맵 \(maps.count)개")
         } catch {
             errorMessage = (error as? LocalizedError)?.errorDescription
                 ?? error.localizedDescription
+            GameLogStore.record(
+                "dice.pak 불러오기 실패: \(url.lastPathComponent) "
+                    + "\(errorMessage ?? error.localizedDescription)")
         }
     }
 
@@ -1696,10 +1712,12 @@ enum SaveStore {
                     : "slot\(slot).json")
     }
 
-    static func save(_ snapshot: GameSaveSnapshot, slot: Int) {
+    @discardableResult
+    static func save(_ snapshot: GameSaveSnapshot,
+                     slot: Int) -> Bool {
         guard let url = fileURL(slot: slot),
               let backupURL = fileURL(slot: slot, backup: true)
-        else { return }
+        else { return false }
         do {
             try FileManager.default.createDirectory(
                 at: url.deletingLastPathComponent(),
@@ -1714,8 +1732,10 @@ enum SaveStore {
                     at: url, to: backupURL)
             }
             try data.write(to: url, options: [.atomic])
+            return true
         } catch {
             // 저장 실패로 게임을 멈추지 않는다.
+            return false
         }
     }
 
@@ -1773,26 +1793,110 @@ enum SaveStore {
 
 // MARK: - 진단 로그 파일
 //
-// 원본 게임에는 없는 iOS 진단 기능이다. 게임 중 문제가
-// 생기면 설정에서 로그 파일을 만들어 공유할 수 있다.
-// 엔진 전체 상태(JSON)와 사람이 읽는 요약을 한 파일에
-// 담아, 받은 쪽이 상태/행동/이벤트를 그대로 대조할 수
-// 있게 한다. 방 패스워드 같은 비밀값은 넣지 않는다.
+// 원본 게임에는 없는 iOS 진단 기능이다. 게임을 켜면
+// Documents/logs/에 로그 파일이 자동으로 생기고, 앱 상태,
+// dice.pak 불러오기, 보드 진입, 게임 시작/이어하기, 모든
+// 행동과 이벤트, 저장 결과, 오류가 같은 파일에 계속 쌓인다.
+// 로그 전체 용량은 10MB를 넘지 않는다. 오래된 로그 파일부터
+// 지우고, 그래도 넘으면 현재 파일의 오래된 앞부분을 잘라
+// 최신 기록을 남긴다. 방 패스워드 같은 비밀값은 넣지 않는다.
 
 enum GameLogStore {
-    static func makeLogFile(info: MapInfo,
-                            engine: GameEngine?,
-                            archive: DiceArchive?,
-                            localPlayer: Int,
-                            isRoomGame: Bool,
-                            saveSlot: Int,
-                            loadError: String?,
-                            note: String?) throws -> URL {
+    static let maxBytes = 10 * 1024 * 1024
+
+    private static let lock = NSLock()
+    private static var sessionURL: URL?
+    private static var sessionSize = 0
+    private static var otherLogsSize = 0
+
+    // 앱 시작 시 한 번만 파일을 만든다. 이미 만들었으면
+    // 같은 파일을 계속 쓴다.
+    static func startSession() {
+        lock.lock()
+        defer { lock.unlock() }
+        _ = try? ensureSessionLocked()
+    }
+
+    // 한 줄 기록. 실패해도 게임을 멈추지 않는다.
+    static func record(_ message: String) {
+        let line = "[\(timestamp())] \(message)\n"
+        lock.lock()
+        defer { lock.unlock() }
+        try? appendLocked(Data(line.utf8))
+    }
+
+    // 현재 자동 로그 파일. 설정에서 공유할 때 쓴다.
+    static func currentLogFile() throws -> URL {
+        lock.lock()
+        defer { lock.unlock() }
+        let url = try ensureSessionLocked()
+        let line = "[\(timestamp())] 로그 파일 공유 요청\n"
+        try appendLocked(Data(line.utf8))
+        return url
+    }
+
+    // 행동 하나와 그 행동으로 생긴 이벤트 전부를 남긴다.
+    // 엔진의 보관 기록이 잘려도 자동 로그에는 순서대로 남는다.
+    static func recordAction(_ action: GameAction,
+                             accepted: Bool,
+                             broadcast: Bool,
+                             newEvents: [GameEvent],
+                             engine: GameEngine) {
+        var lines = [
+            "행동 \(accepted ? "적용" : "거부"): "
+                + actionText(action)
+                + " broadcast=\(broadcast)",
+            "  턴 \(engine.turn) 단계 \(phaseText(engine.phase)) "
+                + "현재 \(String(describing: engine.currentPlayer)) "
+                + "승자 \(String(describing: engine.winner)) "
+                + "체크섬 \(engine.syncChecksum) "
+                + "행동 전체 \(engine.totalActionCount)개 "
+                + "이벤트 전체 \(engine.nextEventID)개",
+        ]
+        for event in newEvents {
+            lines.append("  이벤트 \(eventText(event))")
+        }
+        record(lines.joined(separator: "\n"))
+    }
+
+    // 게임 시작/이어하기/방 시작/공유 시점의 전체 상태를
+    // 자동 로그에 스냅샷으로 덧붙인다.
+    @discardableResult
+    static func appendSnapshot(info: MapInfo,
+                               engine: GameEngine?,
+                               archive: DiceArchive?,
+                               localPlayer: Int,
+                               isRoomGame: Bool,
+                               saveSlot: Int,
+                               loadError: String?,
+                               note: String?) throws -> URL {
         let now = Date()
-        let stamp = DateFormatter()
-        stamp.locale = Locale(identifier: "en_US_POSIX")
-        stamp.dateFormat = "yyyyMMdd-HHmmss"
-        let name = "4leaf-log-\(stamp.string(from: now)).txt"
+        var text = "\n[\(timestamp(now))] 전체 상태 스냅샷\n"
+        text += logText(now: now, info: info, engine: engine,
+                        archive: archive,
+                        localPlayer: localPlayer,
+                        isRoomGame: isRoomGame,
+                        saveSlot: saveSlot,
+                        loadError: loadError, note: note)
+        lock.lock()
+        defer { lock.unlock() }
+        let url = try ensureSessionLocked()
+        try appendLocked(Data(text.utf8))
+        return url
+    }
+
+    private static func timestamp(_ date: Date = Date()) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime,
+                                   .withFractionalSeconds]
+        return formatter.string(from: date)
+    }
+
+    private static func ensureSessionLocked() throws -> URL {
+        if let sessionURL,
+           FileManager.default.fileExists(atPath: sessionURL.path) {
+            return sessionURL
+        }
         guard let documents = FileManager.default.urls(
             for: .documentDirectory, in: .userDomainMask).first
         else { throw CocoaError(.fileNoSuchFile) }
@@ -1800,16 +1904,114 @@ enum GameLogStore {
             "logs", isDirectory: true)
         try FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: true)
-        let url = directory.appendingPathComponent(name)
-        let text = logText(now: now, info: info, engine: engine,
-                           archive: archive,
-                           localPlayer: localPlayer,
-                           isRoomGame: isRoomGame,
-                           saveSlot: saveSlot,
-                           loadError: loadError, note: note)
-        try text.write(to: url, atomically: true,
-                       encoding: .utf8)
+        let stamp = DateFormatter()
+        stamp.locale = Locale(identifier: "en_US_POSIX")
+        stamp.dateFormat = "yyyyMMdd-HHmmss-SSS"
+        let base = "4leaf-log-\(stamp.string(from: Date()))"
+        var url = directory.appendingPathComponent(base + ".txt")
+        var suffix = 2
+        while FileManager.default.fileExists(atPath: url.path) {
+            url = directory.appendingPathComponent(
+                "\(base)-\(suffix).txt")
+            suffix += 1
+        }
+        let version = Bundle.main.infoDictionary?[
+            "CFBundleShortVersionString"] as? String ?? "?"
+        let build = Bundle.main.infoDictionary?[
+            "CFBundleVersion"] as? String ?? "?"
+        let header = """
+        4LEAF iOS 자동 진단 로그
+        [\(timestamp())] 게임 시작
+        앱: \(version) (\(build))
+        기기: \(UIDevice.current.model) \(UIDevice.current.systemName) \(UIDevice.current.systemVersion)
+        로그 용량 상한: \(maxBytes)바이트 (10MB)
+
+        """
+        let data = Data(header.utf8)
+        try data.write(to: url, options: [.atomic])
+        sessionURL = url
+        sessionSize = data.count
+        pruneOldLogsLocked()
         return url
+    }
+
+    private static func appendLocked(_ entry: Data) throws {
+        let url = try ensureSessionLocked()
+        if otherLogsSize + sessionSize + entry.count > maxBytes {
+            // 지난 실행 로그부터 지워 현재 기록을 최대한 남긴다.
+            pruneOldLogsLocked(reserving: entry.count)
+        }
+        if sessionSize + entry.count <= maxBytes {
+            let handle = try FileHandle(forWritingTo: url)
+            defer { try? handle.close() }
+            try handle.seekToEnd()
+            try handle.write(contentsOf: entry)
+            sessionSize += entry.count
+            return
+        }
+        // 현재 파일만으로 상한을 넘으면 오래된 앞부분을
+        // 잘라 최신 기록과 새 기록을 남긴다.
+        let marker = Data(
+            "[\(timestamp())] 로그 10MB 상한으로 오래된 앞부분 삭제\n"
+                .utf8)
+        let keepCount = max(0, maxBytes - marker.count - entry.count)
+        var kept = Data()
+        if keepCount > 0, let old = try? Data(contentsOf: url) {
+            kept = Data(old.suffix(keepCount))
+            if let newline = kept.firstIndex(of: 0x0A),
+               newline + 1 < kept.count {
+                kept = Data(kept.dropFirst(newline + 1))
+            }
+        }
+        var combined = marker
+        combined.append(kept)
+        if entry.count > maxBytes - marker.count {
+            combined.append(
+                entry.suffix(maxBytes - marker.count))
+        } else {
+            combined.append(entry)
+        }
+        if combined.count > maxBytes {
+            combined = Data(combined.suffix(maxBytes))
+        }
+        try combined.write(to: url, options: [.atomic])
+        sessionSize = combined.count
+    }
+
+    // 지난 실행 로그를 오래된 것부터 지워 로그 폴더 전체가
+    // 10MB를 넘지 않게 한다.
+    private static func pruneOldLogsLocked(reserving: Int = 0) {
+        guard let sessionURL else { return }
+        let directory = sessionURL.deletingLastPathComponent()
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.fileSizeKey,
+                                         .contentModificationDateKey],
+            options: [.skipsHiddenFiles])
+        else { return }
+        var others: [(url: URL, size: Int, modified: Date)] = []
+        for file in files
+        where file.pathExtension == "txt"
+            && file.lastPathComponent.hasPrefix("4leaf-log-")
+            && file != sessionURL {
+            let values = try? file.resourceValues(
+                forKeys: [.fileSizeKey,
+                          .contentModificationDateKey])
+            others.append((
+                file,
+                values?.fileSize ?? 0,
+                values?.contentModificationDate ?? .distantPast))
+        }
+        others.sort { $0.modified < $1.modified }
+        otherLogsSize = others.reduce(0) { $0 + $1.size }
+        var total = sessionSize + reserving + otherLogsSize
+        for other in others where total > maxBytes {
+            if (try? FileManager.default.removeItem(
+                at: other.url)) != nil {
+                total -= other.size
+                otherLogsSize -= other.size
+            }
+        }
     }
 
     private static func phaseText(_ phase: GamePhase) -> String {
@@ -1865,6 +2067,25 @@ enum GameLogStore {
         }
     }
 
+    private static func eventText(_ event: GameEvent) -> String {
+        var line = "\(event.id): \(event.text)"
+        if let presentation = event.presentation {
+            line += " [\(presentation.kind.rawValue) "
+                + "player=\(presentation.player)"
+            if let label = presentation.label {
+                line += " label=\(label)"
+            }
+            if !presentation.rolls.isEmpty {
+                line += " rolls=\(presentation.rolls)"
+            }
+            if !presentation.secondaryRolls.isEmpty {
+                line += " vs \(presentation.secondaryRolls)"
+            }
+            line += "]"
+        }
+        return line
+    }
+
     private static func logText(now: Date, info: MapInfo,
                                 engine: GameEngine?,
                                 archive: DiceArchive?,
@@ -1878,8 +2099,8 @@ enum GameLogStore {
             "CFBundleShortVersionString"] as? String ?? "?"
         let build = Bundle.main.infoDictionary?[
             "CFBundleVersion"] as? String ?? "?"
-        lines.append("4LEAF iOS 진단 로그")
-        lines.append("생성: \(now.formatted(date: .numeric, time: .standard))")
+        lines.append("4LEAF iOS 진단 로그 스냅샷")
+        lines.append("기록: \(now.formatted(date: .numeric, time: .standard))")
         lines.append("앱: \(version) (\(build))")
         lines.append("기기: \(UIDevice.current.model) "
             + "\(UIDevice.current.systemName) "
@@ -1978,22 +2199,7 @@ enum GameLogStore {
         lines.append("")
         lines.append("[이벤트 기록] (보관분, 오래된 것부터)")
         for event in engine.events {
-            var line = "\(event.id): \(event.text)"
-            if let presentation = event.presentation {
-                line += " [\(presentation.kind.rawValue) "
-                    + "player=\(presentation.player)"
-                if let label = presentation.label {
-                    line += " label=\(label)"
-                }
-                if !presentation.rolls.isEmpty {
-                    line += " rolls=\(presentation.rolls)"
-                }
-                if !presentation.secondaryRolls.isEmpty {
-                    line += " vs \(presentation.secondaryRolls)"
-                }
-                line += "]"
-            }
-            lines.append(line)
+            lines.append(eventText(event))
         }
         lines.append("")
         lines.append("[엔진 전체 상태 JSON]")
@@ -2146,12 +2352,19 @@ struct ContentView: View {
                 }
             }
             .sheet(isPresented: $showingSettings) {
-                SettingsView(audio: store.audio)
+                SettingsView(audio: store.audio, makeLogFile: {
+                    try GameLogStore.currentLogFile()
+                })
             }
             .fileImporter(isPresented: $showingImporter,
                           allowedContentTypes: [.data]) { result in
-                if case .success(let url) = result {
+                switch result {
+                case .success(let url):
                     store.load(url: url)
+                case .failure(let error):
+                    GameLogStore.record(
+                        "dice.pak 선택 실패: "
+                            + error.localizedDescription)
                 }
             }
             .onAppear { saveRefresh += 1 }
@@ -2610,6 +2823,12 @@ struct BoardView: View {
             stageContent
         }
         .onAppear {
+            GameLogStore.record(
+                "보드 진입: 맵 id=\(info.id) "
+                    + "category=\(info.category) name=\(info.name) "
+                    + "모드=\(isRoomGame ? "방 대전" : "오프라인") "
+                    + "localPlayer=\(localPlayerID) "
+                    + "resumeSlot=\(String(describing: resumeSlot))")
             layoutWide = true
             viewSize = stageBoardSize
             if mapData == nil {
@@ -2643,12 +2862,20 @@ struct BoardView: View {
             }
         }
         .onDisappear {
+            GameLogStore.record(
+                "보드 이탈: 맵 id=\(info.id) name=\(info.name)")
             playbackTask?.cancel()
             if isRoomGame { room.leave() }
             if store.archive != nil { store.audio.playMenuBGM() }
         }
         .onChange(of: room.inboundVersion) { _ in
             drainRoomMessages()
+        }
+        .onChange(of: loadError) { error in
+            if let error {
+                GameLogStore.record(
+                    "보드 오류: 맵 id=\(info.id) \(error)")
+            }
         }
         .onChange(of: selectedUnit) { _ in
             // 내 차례에 다른 말을 고르면 그 말을 중심으로 본다.
@@ -2680,7 +2907,7 @@ struct BoardView: View {
         }
         .sheet(isPresented: $showingSettings) {
             SettingsView(audio: store.audio, makeLogFile: {
-                try GameLogStore.makeLogFile(
+                try GameLogStore.appendSnapshot(
                     info: info, engine: engine,
                     archive: store.archive,
                     localPlayer: localPlayerID,
@@ -4172,11 +4399,21 @@ struct BoardView: View {
         }
     }
 
+    private func recordLogSnapshot(_ note: String) {
+        _ = try? GameLogStore.appendSnapshot(
+            info: info, engine: engine, archive: store.archive,
+            localPlayer: localPlayerID, isRoomGame: isRoomGame,
+            saveSlot: saveSlot, loadError: loadError, note: note)
+    }
+
     // 진행 중 게임을 슬롯에 자동 저장한다. 끝나면 슬롯을 비운다.
     private func persistSave() {
         guard !isRoomGame, let engine else { return }
         if engine.winner != nil {
             SaveStore.delete(slot: saveSlot)
+            GameLogStore.record(
+                "게임 종료로 저장 슬롯 \(saveSlot) 삭제 "
+                    + "승자=\(String(describing: engine.winner))")
             return
         }
         let snapshot = GameSaveSnapshot(
@@ -4187,7 +4424,11 @@ struct BoardView: View {
             budget: lastBudget,
             archiveFingerprint: store.archive?.fingerprint ?? "",
             engine: engine)
-        SaveStore.save(snapshot, slot: saveSlot)
+        let saved = SaveStore.save(snapshot, slot: saveSlot)
+        GameLogStore.record(
+            "자동 저장 \(saved ? "성공" : "실패"): "
+                + "슬롯 \(saveSlot) 턴 \(engine.turn) "
+                + "체크섬 \(engine.syncChecksum)")
     }
 
     // 연출 중에는 아직 재생하지 않은 이벤트를 숨긴다.
@@ -4533,6 +4774,9 @@ struct BoardView: View {
         guard let graph else { return }
         guard PartyRules.isValid(roster: roster, budget: budget) else {
             loadError = "파티 구성이 소환 수치 제한을 넘었어"
+            GameLogStore.record(
+                "게임 시작 거부: 파티 소환 수치 제한 초과 "
+                    + "budget=\(budget) roster=\(roster.map(\.name))")
             return
         }
         lastRoster = roster
@@ -4581,6 +4825,11 @@ struct BoardView: View {
                 mapMonsterKeepers(graph: graph, data: $0)
             } ?? [])
         syncDisplayPositions()
+        GameLogStore.record(
+            "오프라인 게임 시작: 인원 \(lastPlayerCount) "
+                + "budget=\(budget) 슬롯 \(saveSlot) "
+                + "파티=\(parties.map { $0.map(\.name) })")
+        recordLogSnapshot("오프라인 게임 시작")
         persistSave()
         announcedTurnKey = ""
         finishPlaybackSideEffects()
@@ -4594,6 +4843,9 @@ struct BoardView: View {
             guard room.isConnected, !pendingGuestAction,
                   engine?.currentPlayer == localPlayerID else { return }
             pendingGuestAction = true
+            GameLogStore.record(
+                "방 행동 요청: localPlayer=\(localPlayerID) "
+                    + "action=\(String(describing: action))")
             room.requestAction(action)
             return
         }
@@ -4619,10 +4871,18 @@ struct BoardView: View {
         }
         probe.apply(action)
         guard probe.totalActionCount > logBefore else {
+            GameLogStore.recordAction(
+                action, accepted: false, broadcast: broadcast,
+                newEvents: probe.events.filter { $0.id > before },
+                engine: probe)
             presentationSnapshot = nil
             return false
         }
         engine = probe
+        GameLogStore.recordAction(
+            action, accepted: true, broadcast: broadcast,
+            newEvents: probe.events.filter { $0.id > before },
+            engine: probe)
         if broadcast {
             // 연출 재생 전에 전파해 상대 기기도 같이 재생하게 한다.
             room.broadcastApplied(action: action, engine: probe)
@@ -4762,6 +5022,10 @@ struct BoardView: View {
                 pendingBattleResult = nil
                 visibleEventLimit = nil
                 engine = snapshotEngine
+                GameLogStore.record(
+                    "방 스냅샷 수신: seq=\(seq) "
+                        + "체크섬 \(snapshotEngine.syncChecksum)")
+                recordLogSnapshot("방 스냅샷 수신 seq=\(seq)")
                 room.resetAppliedSeq(seq)
                 if selectedUnit
                     >= snapshotEngine.players[localPlayerID].units.count {
@@ -7333,6 +7597,10 @@ struct BoardView: View {
         lastRoster = snapshot.engine.players.first?.roster ?? []
         selectedUnit = 0
         syncDisplayPositions()
+        GameLogStore.record(
+            "이어하기 시작: 슬롯 \(slot) 맵 id=\(info.id) "
+                + "턴 \(snapshot.engine.turn)")
+        recordLogSnapshot("이어하기 시작 슬롯 \(slot)")
         finishPlaybackSideEffects()
     }
 
@@ -7372,6 +7640,12 @@ struct BoardView: View {
             } ?? [],
             teamAssignments: setup.teamAssignments)
         syncDisplayPositions()
+        GameLogStore.record(
+            "방 게임 시작: 인원 \(parties.count) "
+                + "사람 \(setup.humanCount) budget=\(setup.budget) "
+                + "localPlayer=\(localPlayerID) "
+                + "파티=\(parties.map { $0.map(\.name) })")
+        recordLogSnapshot("방 게임 시작")
         announcedTurnKey = ""
         finishPlaybackSideEffects()
     }
@@ -7383,6 +7657,11 @@ struct BoardView: View {
             let loadedGraph = try store.routeGraph(for: info, map: data)
             graph = loadedGraph
             nodeDirections = store.routeDirections(for: info)
+            GameLogStore.record(
+                "맵 불러옴: id=\(info.id) name=\(info.name) "
+                    + "크기 \(data.width)x\(data.height) "
+                    + "경로 \(loadedGraph.routes.count)개 "
+                    + "오브젝트 \(data.objects.count)개")
             setupInitialCamera(data, size: size, wide: wide)
             if let roomSetup {
                 startRoomGame(setup: roomSetup, graph: loadedGraph)
@@ -8080,7 +8359,7 @@ struct BoardView: View {
 // 그 위에 조절을 얹는다.
 struct SettingsView: View {
     @ObservedObject var audio: SoundManager
-    // 게임 화면에서만 들어온다. nil이면 로그 버튼을 숨긴다.
+    // 자동 로그 파일을 공유한다. nil이면 로그 버튼을 숨긴다.
     var makeLogFile: (() throws -> URL)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var logFileURL: URL?
@@ -8108,18 +8387,18 @@ struct SettingsView: View {
                                in: 0...10, step: 1)
                     }
                     if let makeLogFile {
-                        Button("로그 파일 만들기") {
+                        Button("로그 파일 공유") {
                             do {
                                 logFileURL = try makeLogFile()
                                 showingLogShare = true
                             } catch {
                                 logError =
-                                    "로그 파일을 만들지 못했어: "
+                                    "로그 파일을 열지 못했어: "
                                     + error.localizedDescription
                             }
                         }
                         .buttonStyle(.borderedProminent)
-                        Text("문제가 생긴 상태에서 만들면 그때 상태와 기록이 파일에 담겨. 공유로 보내줘.")
+                        Text("게임을 켜면 자동으로 기록돼. 최대 10MB까지 남고, 이 버튼으로 공유할 수 있어.")
                             .font(.caption)
                             .multilineTextAlignment(.center)
                     }
