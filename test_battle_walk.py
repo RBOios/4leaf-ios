@@ -832,6 +832,20 @@ def test_ability_slot_upper_body_and_glow_sound_support():
     assert min(1, 76 / 154) * 154 == 76
     assert (92 - 76) / 2 == 8
     assert 12 + 44 == 56
+    # 베라모드(각성) OBS 507 앞모습 첫 프레임은 오라 포함
+    # 59x111이고 캐릭터 본체(41x77)는 프레임 위에서 27px
+    # 아래에서 시작한다. 오라 높이 92px 기준으로 줄이면
+    # 0.83배가 되고 머리가 12+27*0.83=34px까지 내려가
+    # ABILITY 띠(56px)에 머리가 붙는다(실기기 사진).
+    # 다른 체스맨 기준(기존 베라모드 27x79/살라딘 43x80:
+    # 1배, 머리 윗변 12px)에 맞춰 각성만 높이 제한을 빼고
+    # 프레임 윗변을 -15px에 둬 머리를 12px에 맞춘다.
+    assert 'member.obsID == "507"' in slot
+    assert ".offset(y: awakened ? -15 : 12)" in slot
+    assert min(1, 76 / 59) == 1  # 각성 1배 유지
+    assert -15 + 27 == 12  # 캐릭터 머리 윗변
+    assert (92 - 59) / 2 >= 8  # 오라 포함 양옆 여백
+    assert 56 - 12 == 44  # 보이는 상반신 높이, 다른 체스맨과 동일
     # 빛 소리는 효과 OBS 소리 이벤트(1099 -> 2121)를
     # 메인/서포트 빛 단계에서 모두 튼다.
     assert "playBattleGlowSound(battle, side: side)" in app
@@ -924,6 +938,13 @@ def test_stage_fits_device_resolution_and_keeper_image():
     assert 'entry: "IMG/chatwnd.bmp"' in chat
     assert ".scaledToFill()" not in chat
     assert ".frame(width: width, height: height)" in chat
+    # 배경 틀만 원본 406 폭으로 가운데 두고 내용을 넓어진
+    # 폭 전체에 topLeading으로 두면 기록/건너뛰기 버튼이
+    # 틀 밖 왼쪽으로 쏠린다(빌드 #81 실기기 사진). 내용도
+    # 틀과 같은 406 폭으로 묶어 가운데 둔다.
+    assert chat.count(".frame(width: 406, height: height") == 2
+    assert ".frame(width: width, height: height,\n" \
+        "                       alignment: .topLeading)" not in chat
     minimap = app.split("private func minimapView")[1].split(
         "private func selectorPanel")[0]
     assert ".frame(width: 172, height: height)" in minimap

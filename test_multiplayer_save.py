@@ -161,6 +161,11 @@ def test_swift_sources():
         "이어하기 슬롯 \\(slot) 삭제 버튼 탭",
         "let deleted = SaveStore.delete(slot: slot)",
         "static func delete(slot: Int) -> Bool",
+        # 로딩 IMG/title.BMP(800x600)는 scaledToFill이면
+        # 넓은 화면에서 아래 Now Loading이 잘린다.
+        # 원본 4:3 비율로 전부 보이게 맞춘다.
+        "DiceResourceImage(entry: \"IMG/title.BMP\")\n"
+        "                            .aspectRatio(800.0 / 600.0,",
     ]:
         assert needle in app, f"앱에 없음: {needle}"
     assert ".navigationDestination(item:" not in app, \

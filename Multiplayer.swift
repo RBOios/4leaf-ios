@@ -4520,13 +4520,10 @@ struct RoomLobbyView: View {
 
     private var lobbyStage: some View {
         ZStack {
+            // Gif/D1WaitRoom.gif는 표가 이미 찍힌 완성
+            // 화면이라 배경으로 깔면 패널 뒤로 잔상이
+            // 비친다(빌드 #81 실기기, 파티 선택과 동일).
             DiceTheme.deep
-            // 원작 대기실 배경(D1WaitRoom.gif). 없으면 보라색 폴백.
-            // 800x540 배경을 무대 아래쪽에 맞춰 둔다(위 60은 상단 바).
-            DiceResourceImage(entry: "Gif/D1WaitRoom.gif")
-                .scaledToFit()
-                .frame(width: 800, height: 540)
-                .offset(y: 30)
             VStack(spacing: 0) {
                 topBar.frame(height: 50)
                 HStack(alignment: .top, spacing: 10) {

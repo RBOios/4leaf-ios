@@ -2712,14 +2712,18 @@ struct ContentView: View {
             .overlay {
                 // 원본 로딩 화면 IMG/title.BMP(800x600).
                 // 잠깐 보여주고 탭하면 바로 넘어간다.
+                // scaledToFill이면 넓은 화면에서 폭에 맞춰
+                // 커져 아래 Now Loading이 잘린다(빌드 #81
+                // 실기기). 원본 4:3 비율 그대로 전부 보이게
+                // 맞추고 남는 곳은 검은 배경으로 둔다.
                 if showingLoading, store.archive != nil {
                     ZStack {
                         Color.black
                         DiceResourceImage(entry: "IMG/title.BMP")
-                            .scaledToFill()
+                            .aspectRatio(800.0 / 600.0,
+                                         contentMode: .fit)
                             .frame(maxWidth: .infinity,
                                    maxHeight: .infinity)
-                            .clipped()
                     }
                     .ignoresSafeArea()
                     .onTapGesture { showingLoading = false }
@@ -3960,13 +3964,19 @@ struct BoardView: View {
                 .frame(width: 406, height: height)
                 .frame(width: width, height: height)
                 .clipped()
+            // 내용(기록/건너뛰기/시작 버튼)도 배경 틀과
+            // 같은 원본 406 폭으로 묶어 가운데 둔다.
+            // 넓어진 폭 전체에 topLeading으로 두면 틀은
+            // 가운데인데 내용만 왼쪽으로 쏠려 틀 밖 어두운
+            // 영역에 뜬다(빌드 #81 실기기 사진).
             panelContent(wide: true)
                 .padding(.leading, 14)
                 .padding(.trailing, 12)
                 .padding(.top, 32)
                 .padding(.bottom, 24)
-                .frame(width: width, height: height,
+                .frame(width: 406, height: height,
                        alignment: .topLeading)
+                .frame(width: width, height: height)
                 .clipped()
         }
         .frame(width: width, height: height)
@@ -4667,14 +4677,29 @@ struct BoardView: View {
                         // 어느 체스맨도 칸 안에 들어간다.
                         Group {
                             if let frame = store.chessmanFrame(member) {
-                                // 오라를 두른 베라모드(각성)처럼
-                                // 높은 프레임은 높이 92px 기준으로
-                                // 줄여 칸 위로 튀어나오지 않게 한다.
-                                let scale = min(
-                                    1, 76 / CGFloat(
-                                        max(1, frame.width)),
-                                    92 / CGFloat(
-                                        max(1, frame.height)))
+                                // 베라모드(각성) OBS 507 앞모습
+                                // 첫 프레임은 오라 포함 59x111이고
+                                // 캐릭터 본체(41x77)는 프레임
+                                // 위에서 27px 아래에서 시작한다.
+                                // 다른 체스맨 기준(기존 베라모드
+                                // 27x79, 살라딘 43x80: 원본 크기
+                                // 1배, 머리 윗변 칸 위 12px)에
+                                // 맞추려면 오라 높이로 줄이지
+                                // 말고 1배로 두고 프레임 윗변을
+                                // -15px에 둬 캐릭터 머리가 12px에
+                                // 오게 한다. 오라 윗부분만 칸
+                                // 위에서 잘리고 양옆 오라는 남는다.
+                                // 그 밖의 높은 프레임은 높이
+                                // 92px 기준으로 줄인다.
+                                let awakened = member.obsID == "507"
+                                let scale = awakened
+                                    ? min(1, 76 / CGFloat(
+                                        max(1, frame.width)))
+                                    : min(
+                                        1, 76 / CGFloat(
+                                            max(1, frame.width)),
+                                        92 / CGFloat(
+                                            max(1, frame.height)))
                                 Image(uiImage: frame.image)
                                     .resizable()
                                     .interpolation(.none)
@@ -4683,7 +4708,7 @@ struct BoardView: View {
                                             * scale,
                                         height: CGFloat(frame.height)
                                             * scale)
-                                    .padding(.top, 12)
+                                    .offset(y: awakened ? -15 : 12)
                             } else if let portrait =
                                         store.chessmanPortrait(member) {
                                 Image(uiImage: portrait)
@@ -9759,7 +9784,7 @@ struct RoomPanel<Content: View>: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity,
                alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: 8)
-            .fill(DiceTheme.panel.opacity(0.82)))
+            .fill(DiceTheme.panel))
         .overlay(RoundedRectangle(cornerRadius: 8)
             .stroke(DiceTheme.panelLight.opacity(0.85),
                     lineWidth: 1.5))
@@ -10053,14 +10078,13 @@ struct PartySelectionView: View {
 
     private var partyStage: some View {
         ZStack {
+            // Gif/D1WaitRoom.gif는 PLAYER/CHESSMAN INFO/
+            // ROOM INFO/START/CHAT 표가 이미 찍힌 완성
+            // 화면(800x540)이라 배경으로 깔면 넓어진
+            // 화면의 패널과 어긋나 뒤 표가 잔상으로
+            // 비친다(빌드 #81 실기기). 배경은 단색으로
+            // 두고 표는 패널이 직접 그린다.
             DiceTheme.deep
-            // 원본 800x540을 상단 바 아래 원본 비율로
-            // 둔다. scaledToFill로 늘리면 패널 위치가
-            // 원본 행과 어긋난다.
-            DiceResourceImage(entry: "Gif/D1WaitRoom.gif")
-                .scaledToFit()
-                .frame(width: 800, height: 540)
-                .offset(y: 25)
             VStack(spacing: 0) {
                 RoomTopBar(status: roomMode ? "방 대전 파티" : "컴퓨터 대전") {
                     dismiss()
