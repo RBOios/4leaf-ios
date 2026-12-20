@@ -515,7 +515,7 @@ def test_glow_is_opening_only_and_always_present():
         return
     glow = app.split("private func battleGlowView")[1].split(
         "private func battleAttackEffectView")[0]
-    assert "battleGlowStep" in glow
+    assert "battleGlowAdjustedStep" in glow
     assert "effectID: 1118" not in app
     assert "animations[13].effects.first" in app
     assert ".blendMode(.plusLighter)" in app
@@ -640,6 +640,38 @@ def test_avatar_back_pillar_and_original_rules():
     assert "자동 롤" not in app
 
 
+def test_ability_slot_upper_body_and_glow_sound_support():
+    app = _swift_source("FourLeafApp.swift")
+    if app is None:
+        return
+    # ABILITY 칸은 원본 selector.spr 92x72 틀 +
+    # 상반신 크롭(56px에서 잘림)이다. 전신 42px
+    # 축소 표시는 없다.
+    slot = app.split("private func abilitySlot")[1].split(
+        "private func winOverlay")[0]
+    assert 'entry: "IMG/selector.spr"' in slot
+    assert "abilitySelectorFrame" in app
+    assert "frame(width: 92, height: 72)" in slot
+    assert "frame(width: 92, height: 96)" in slot
+    assert "height: 56" in slot and ".clipped()" in slot
+    assert ".frame(height: 42)" not in slot
+    # 빛 소리는 효과 OBS 소리 이벤트(1099 -> 2121)를
+    # 메인/서포트 빛 단계에서 모두 튼다.
+    assert "playBattleGlowSound(battle, side: side)" in app
+    assert "memberID: support.member.id)" in app
+    assert "effectAnimations[slot].sounds" in app
+    assert "2121" in app
+    # 빛 중심은 머리 위로 안 올라간다(프레임 윗변+24
+    # 하한), 서포트 빛은 본체와 같은 0.92배다.
+    assert "frame.anchorY + 24" in app
+    assert "battleSpriteScale * 0.92" in app
+    # 서포트 +@는 빛 뒤 멈춤 없이 올라가며 더해진다.
+    bonus = app.split("private func playBattleBonus")[1].split(
+        "private func countUpBattleTotal")[0]
+    assert "await wait(0.65)" not in bonus
+    assert "countUpBattleTotal" in bonus
+
+
 if __name__ == "__main__":
     test_move_fade()
     test_facing()
@@ -661,5 +693,6 @@ if __name__ == "__main__":
     test_attack_sounds_from_original_obs_events()
     test_party_members_drawn_side_by_side_on_board()
     test_avatar_back_pillar_and_original_rules()
+    test_ability_slot_upper_body_and_glow_sound_support()
     print("test_battle_walk: 전부 통과")
 

@@ -2791,32 +2791,73 @@ struct BoardView: View {
         .clipped()
     }
 
+    private func abilitySelectorFrame(
+        member: Chessman?, gauge: Int
+    ) -> Int {
+        guard let member else { return 6 }
+        let base: Int
+        switch member.attribute {
+        case .sword: base = 0
+        case .cup: base = 2
+        case .wand: base = 4
+        case .disk, .none: return 6
+        }
+        return gauge >= 100 ? base + 1 : base
+    }
+
     @ViewBuilder
     private func abilitySlot(member: Chessman?, gauge: Int) -> some View {
         Button {
             if !isAnimating { showingAbilities = true }
         } label: {
             ZStack(alignment: .top) {
-                Rectangle().fill(DiceTheme.panelDark.opacity(0.55))
+                // 원본 ABILITY 칸 틀은 IMG/selector.spr
+                // 92x72다(S/P/달 아이콘 + 아래 ABILITY
+                // 띠). 직접 그린 사각형으로 대체하지
+                // 않는다(ability-panel.png 대조).
+                // 프레임-속성 대응은 추정이다
+                // (UI_RESOURCES.md): 검 0, 컵 2, 완드 4,
+                // 그 외 빈 칸 6. 게이지 100%면 밝은
+                // 짝 프레임(+1)을 쓴다.
+                DiceResourceImage(
+                    entry: "IMG/selector.spr",
+                    frame: abilitySelectorFrame(
+                        member: member, gauge: gauge))
+                    .scaledToFill()
+                    .frame(width: 92, height: 72)
+                if store.uiFrame(entry: "IMG/selector.spr",
+                                 frame: 0) == nil {
+                    Rectangle().fill(
+                        DiceTheme.panelDark.opacity(0.55))
+                }
                 if let member {
-                    VStack(spacing: 1) {
+                    VStack(spacing: 0) {
+                        // 체스맨은 전신이 아니라 상반신만
+                        // 보인다(ability-panel.png). 원본
+                        // OBS 앞모습 프레임을 크게 잡고
+                        // ABILITY 띠 위 56px에서 잘라
+                        // 다리는 띠 아래로 숨긴다.
                         Group {
                             if let frame = store.chessmanFrame(member) {
                                 Image(uiImage: frame.image)
                                     .resizable()
                                     .interpolation(.none)
                                     .scaledToFit()
+                                    .frame(width: 92, height: 96)
                             } else if let portrait =
                                         store.chessmanPortrait(member) {
                                 Image(uiImage: portrait)
                                     .resizable()
                                     .interpolation(.none)
                                     .scaledToFit()
+                                    .frame(width: 92, height: 56)
                             } else {
                                 Color.clear
                             }
                         }
-                        .frame(height: 42)
+                        .frame(width: 92, height: 56,
+                               alignment: .top)
+                        .clipped()
                         // ABILITY 바: 퍼센트 숫자는 보여주지
                         // 않고, ABILITY 글씨에 게이지가 차는
                         // 식으로 표시한다(참고 사진
@@ -2865,7 +2906,7 @@ struct BoardView: View {
                     }
                 }
             }
-            .frame(width: 92, height: 78)
+            .frame(width: 92, height: 72)
             .overlay(Rectangle().stroke(
                 gauge >= 100 && member != nil
                     ? DiceTheme.pink
@@ -3669,7 +3710,9 @@ struct BoardView: View {
             // 사라진다). 상대 적/몬스터 차례도 같은 순서다.
             battleScreen?.attackingSide = nil
             battleScreen?.glowSide = side
+            battleScreen?.glowMemberID = nil
             battleScreen?.glowStartedAt = Date()
+            playBattleGlowSound(battle, side: side)
             let glowRaw = battleGlowRawDuration(
                 battle, side: side)
             battleScreen?.glowDuration = glowRaw * playbackSpeed
@@ -3809,6 +3852,9 @@ struct BoardView: View {
                 battleScreen?.glowSide = side
                 battleScreen?.glowMemberID = support.member.id
                 battleScreen?.glowStartedAt = Date()
+                playBattleGlowSound(
+                    current, side: side,
+                    memberID: support.member.id)
                 let glowRaw = battleGlowRawDuration(
                     current, side: side,
                     memberID: support.member.id)
@@ -3834,10 +3880,13 @@ struct BoardView: View {
 
     @MainActor
     private func playBattleBonus(side: Int, value: Int) async {
+        // 서포트 빛이 사라진 뒤 +@가 올라오면서
+        // 합계에 바로 더해진다. 빛과 숫자 사이에
+        // 멈춤을 두지 않는다(battle-death.mp4:
+        // +3이 합계로 올라가며 15 -> 18).
         battleScreen?.bonusSide = side
         battleScreen?.bonusValue = value
         battleScreen?.bonusStartedAt = Date()
-        await wait(0.65)
         let current = side == 0
             ? (battleScreen?.attackCountUp ?? 0)
             : (battleScreen?.defenseCountUp ?? 0)
@@ -4792,6 +4841,121 @@ struct BoardView: View {
         return Double(step.start + step.duration) / 30.0
     }
 
+    // 빛 소리도 원본 효과 OBS 안 종류 1 소리
+    // 이벤트다. 1099 변이 1은 시작 1틱에
+    // SND/2121이 붙어 있는데, 기존에는 빛 단계에서
+    // 아무 소리도 틀지 않았다(빌드 #43 피드백:
+    // 롤 누를 때 빛 소리가 안 나온다). 슬롯 13
+    // 직접 소리가 있으면 함께 튼다.
+    private func playBattleGlowSound(
+        _ battle: BattleScreenState, side: Int,
+        memberID: Int? = nil
+    ) {
+        guard let step = battleGlowStep(
+            battle, side: side, memberID: memberID)
+        else { return }
+        var sounds: [(tick: Int, soundID: Int)] = []
+        let animations: [SpriteAnimation]
+        if let memberID,
+           let member = battleUnit(battle, side: side)?
+               .members.first(where: { $0.id == memberID }) {
+            animations = store.chessmanAnimations(member)
+        } else if let participant = battleParticipant(
+            battle, side: side) {
+            animations = store.chessmanAnimations(participant)
+        } else if side == 1, let objectID = battle.keeperObjectID {
+            animations = store.effectAnimations(effectID: objectID)
+        } else {
+            animations = []
+        }
+        if animations.indices.contains(13) {
+            sounds += animations[13].sounds.map {
+                ($0.start, $0.soundID)
+            }
+        }
+        let effectAnimations = store.effectAnimations(
+            effectID: step.effectID)
+        let slot = effectAnimations.indices
+            .contains(step.variant)
+            && effectAnimations[step.variant].isUsable
+            ? step.variant : 0
+        if effectAnimations.indices.contains(slot) {
+            sounds += effectAnimations[slot].sounds.map {
+                (step.start + $0.start, $0.soundID)
+            }
+        }
+        for sound in sounds.sorted(by: { $0.tick < $1.tick }) {
+            let delay = Double(sound.tick) / 30.0
+                * playbackSpeed
+            if delay <= 0.01 {
+                store.audio.playSoundID(sound.soundID)
+            } else {
+                Task { @MainActor in
+                    try? await Task.sleep(
+                        nanoseconds: UInt64(
+                            delay * 1_000_000_000))
+                    store.audio.playSoundID(sound.soundID)
+                }
+            }
+        }
+    }
+
+    // 빛 중심이 머리 위로 올라가지 않게 하는 하한.
+    // 슬롯 13 dx/dy를 발밑 원점에 그대로 얹으면
+    // 상당수 체스맨은 중심이 슬롯 13 프레임
+    // 윗변(머리 위)보다 위에 온다(전수 대조:
+    // dy-anchorY 중앙값 +10, 최소 -29). 참고
+    // 영상(battle-light.mp4) 빛 중심은 몸 앞
+    // 가슴 높이라, 중심을 프레임 윗변+24px
+    // 아래로는 내리지 않는다. dx와 효과 그림은
+    // 원본 그대로다.
+    private func battleGlowAdjustedStep(
+        _ battle: BattleScreenState, side: Int,
+        memberID: Int? = nil
+    ) -> SpriteAnimation.EffectStep? {
+        guard let step = battleGlowStep(
+            battle, side: side, memberID: memberID)
+        else { return nil }
+        let animations: [SpriteAnimation]
+        let member: Chessman?
+        if let memberID,
+           let found = battleUnit(battle, side: side)?
+               .members.first(where: { $0.id == memberID }) {
+            member = found
+            animations = store.chessmanAnimations(found)
+        } else if let participant = battleParticipant(
+            battle, side: side) {
+            member = participant
+            animations = store.chessmanAnimations(participant)
+        } else if side == 1, let objectID = battle.keeperObjectID {
+            member = nil
+            animations = store.effectAnimations(effectID: objectID)
+        } else {
+            return step
+        }
+        guard animations.indices.contains(13),
+              let first = animations[13].steps.first
+        else { return step }
+        let frame: SpriteFrame?
+        if let member {
+            frame = store.chessmanFrame(
+                member, frameIndex: first.frame)
+        } else if let objectID = battle.keeperObjectID {
+            frame = store.objectFrame(
+                objectID: objectID, sprite: first.sprite,
+                frameIndex: first.frame)
+        } else {
+            frame = nil
+        }
+        guard let frame else { return step }
+        let floorDY = frame.anchorY + 24
+        guard step.dy < floorDY else { return step }
+        return SpriteAnimation.EffectStep(
+            start: step.start, duration: step.duration,
+            effectID: step.effectID, variant: step.variant,
+            dx: step.dx, dy: floorDY)
+    }
+
     // 패배 섬광도 슬롯 7(없으면 6/8)에 붙은 원본 효과
     // 레코드(1112 변이 1)의 dx/dy를 그대로 쓴다.
     private func battleDeathStep(
@@ -5001,7 +5165,7 @@ struct BoardView: View {
         }
         if let progress = battleGlowProgress(battle, side: side,
                                              now: now),
-           let step = battleGlowStep(
+           let step = battleGlowAdjustedStep(
                battle, side: side,
                memberID: battle.glowMemberID) {
             // 슬롯 13 효과 레코드를 시작 틱부터 길이만큼
@@ -5017,11 +5181,22 @@ struct BoardView: View {
                         battleMemberOffset(
                             battle, side: side, member: $0)
                     } ?? .zero
+                // 서포트는 본체가 0.92배로 서므로
+                // 빛도 같은 배율로 줄인다. 참가자
+                // 배율로 그리면 빛만 머리 위로
+                // 솟는다.
+                let isSupport = glowMember != nil
+                    && glowMember?.id
+                        != battleParticipant(
+                            battle, side: side)?.id
                 ZStack {
                     battleEffectImage(
                         step: step,
                         localTick: localTick,
-                        side: side, offset: offset)
+                        side: side, offset: offset,
+                        scaleOverride: isSupport
+                            ? battleSpriteScale * 0.92
+                            : nil)
                 }
                 .frame(width: 220, height: 170)
                 .allowsHitTesting(false)
