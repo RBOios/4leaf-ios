@@ -32,8 +32,8 @@ def move_style(kind):
     if kind == "returnToStart":
         return (1.1, True)
     if kind == "retreat":
-        return (0.8, False)
-    return (0.9, False)
+        return (0.4, False)
+    return (0.45, False)
 
 
 def _smooth(t):
@@ -48,23 +48,14 @@ def move_state(progress, big=False):
         if p < 0.5:
             return 0.0, 1 - _smooth(p * 2)
         return 1.0, _smooth((p - 0.5) * 2)
-    edge = 0.5
-    if p < 0.34:
-        return edge * _smooth(p / 0.34), 1
-    if p < 0.5:
-        return edge, 1 - _smooth((p - 0.34) / 0.16)
-    if p < 0.66:
-        return edge, _smooth((p - 0.5) / 0.16)
-    return edge + edge * _smooth((p - 0.66) / 0.34), 1
+    return _smooth(p), 1
 
 def test_move_fade():
-    # 일반 이동: 중심에서 끝자락까지 걷고 사라져 다음
-    # 말판 끝자락에 나타나 중심까지 걸어온다.
+    # 일반 이동: 사라지지 않고 연속으로 걷는다.
     assert move_state(0) == (0.0, 1)
     assert move_state(1) == (1.0, 1)
-    assert move_state(0.34) == (0.5, 1)
-    assert abs(move_state(0.5)[0] - 0.5) < 1e-9 and move_state(0.5)[1] == 0
-    assert abs(move_state(0.66)[0] - 0.5) < 1e-9 and move_state(0.66)[1] == 1
+    assert abs(move_state(0.5)[0] - 0.5) < 1e-9
+    assert all(move_state(i / 100)[1] == 1 for i in range(101))
     fracs = [move_state(p / 100)[0] for p in range(101)]
     assert all(a <= b for a, b in zip(fracs, fracs[1:]))
     # 큰 페이드(워프/귀환)는 중심에서 사라져 중심에 나타난다.
@@ -73,7 +64,7 @@ def test_move_fade():
     assert move_state(1, big=True) == (1.0, 1)
     for kind in ("move", "retreat"):
         duration, big = move_style(kind)
-        assert not big and 0 < duration <= 0.9
+        assert not big and 0 < duration <= 0.45
     for kind in ("warp", "returnToStart"):
         duration, big = move_style(kind)
         assert big and duration >= 0.9

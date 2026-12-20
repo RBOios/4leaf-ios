@@ -819,3 +819,19 @@ WIN/LOSE, 흰 섬광과 무릎 꿇은 자세를 재생한 뒤 보드로
   사라져 있는 동안 이동, 나타난 뒤 고정.
 - 보드 체스맨 고정 배율 1.15(원본 OBS 크기 기준).
   표시 높이 고정은 프레임마다 배율이 바뀌어 깜빡였다.
+
+## 배치 몬스터와 연속 걷기 (2026-12-20, 빌드 #34 피드백)
+
+- `BoardView.mapMonsterKeepers`: DMO 오브젝트 중 CHR
+  분류 3 몬스터를 owner -1 `KeeperState`로 바꿔
+  `GameEngine(mapKeepers:)`에 씨딩한다(오프라인/방 공용).
+  방어 주사위는 CHR 능력치[2], 스프라이트는 DMO
+  오브젝트 ID다.
+- 격파된 배치 몬스터는 `aliveMonsterCells`에 없어
+  보드에서 그려지지 않는다. K 배지는 소환 키퍼만이다.
+- BATTLE 화면 몬스터는 `keeperObjectID` 스프라이트
+  (대기 1/공격 12/패배 7 슬롯)를 세운다.
+- `MoveSegment.moveState`: 일반 이동/후퇴는 불투명도 1,
+  중심-중심 연속 걷기 0.45/0.4초. 경계 페이드 제거.
+- `followTarget`: 목적지가 화면 안쪽이면 카메라 고정.
+  TimelineView 60fps 고정, 캔버스 화면 밖 컬링.

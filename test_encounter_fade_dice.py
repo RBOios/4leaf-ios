@@ -5,10 +5,12 @@
   경로/인덱스가 달라도 좌표가 같은 노드가 전 맵에 있어,
   NodeRef 동등성만으로는 상대 말을 뚫고 지나갔다.
 - 이동 시작 칸 조우, 비둘기 예외, 무효화 예외를 미러링한다.
-- 일반 이동은 말판 끝자락까지 걸어가 사라지고 다음
-  말판 끝자락에 나타나 중심까지 걸어온다. 걷는 구간은
-  투명도 1이고 경계에서 투명도가 튀지 않아 깜빡임이
-  없다. 워프/귀환만 중심 큰 페이드다.
+- 일반 이동은 사라지지 않고 중심에서 중심까지 연속으로
+  걷는다(불투명도 1). 칸마다 투명도를 내리면 깜빡인다.
+  워프/귀환만 중심 큰 페이드다.
+- 말판에 배치된 적: DMO 보조값은 CHR 번호이고 분류 3
+  몬스터(슬라임 등)가 경로 칸에 배치돼 있다. 엔진은
+  owner -1 키퍼로 씨딩해 그 칸에서 전투해야 지나간다.
 - 이동 주사위 2개는 한 번에 던지지 않고 하나씩 튀어
   나와 값이 나온다.
 - 맵 이동 주사위 낙하 곡선은 위에서 떨어져 튀며 우측
@@ -35,18 +37,10 @@ def smooth(t):
 def move_state(p):
     """Swift MoveSegment.moveState 미러. (위치 비율, 불투명도).
 
-    중심에서 말판 경계(0.5)까지 걷고, 경계에서 사라져
-    같은 경계에 나타나 다음 말판 중심까지 걸어온다.
+    사라지지 않고 중심에서 중심까지 연속으로 걷는다.
     """
     p = min(1, max(0, p))
-    edge = 0.5
-    if p < 0.34:
-        return edge * smooth(p / 0.34), 1.0
-    if p < 0.5:
-        return edge, 1 - smooth((p - 0.34) / 0.16)
-    if p < 0.66:
-        return edge, smooth((p - 0.5) / 0.16)
-    return edge + edge * smooth((p - 0.66) / 0.34), 1.0
+    return smooth(p), 1.0
 
 def dice_transform(progress, index):
     """Swift diceRollTransform 미러."""
@@ -137,6 +131,44 @@ def test_duplicate_coords_exist():
     assert dup_coords >= 50, dup_coords
 
 
+def test_placed_monsters_in_dmo():
+    """원본 DMO 배치 몬스터 전수 확인.
+
+    보조값=CHR 번호, 분류 3이 몬스터다. 경로 노드 위에
+    있는 몬스터가 실제로 많아야 씨딩이 의미 있다.
+    """
+    here = Path(__file__).parent
+    candidates = [here.parents[1] / "extracted/4LEAF/Dice",
+                  here.parents[2] / "extracted/4LEAF/Dice"]
+    base = next((c for c in candidates if c.exists()), None)
+    if base is None:
+        return
+    from dice_parse import parse_chr, parse_dmo, parse_mve
+    dmp = dict(read_pak(base / "DMP.pak"))
+    chrpak = dict(read_pak(base / "CHR.pak"))
+    monsters = on_route = 0
+    for name in sorted(dmp):
+        if not name.endswith(".dmo"):
+            continue
+        cells = {(n["x"], n["y"])
+                 for r in parse_mve(dmp[name[:-4] + ".mve"])
+                 for n in r["nodes"]}
+        for obj in parse_dmo(dmp[name]):
+            chr_file = f"{obj['value']:04d}.chr"
+            if chr_file not in chrpak:
+                continue
+            info = parse_chr(chrpak[chr_file])
+            if info["flags"][0] != 3:
+                continue
+            monsters += 1
+            # 방어 주사위가 있어야 전투가 된다.
+            assert info["stats"][2] > 0, info
+            if (obj["x"], obj["y"]) in cells:
+                on_route += 1
+    assert monsters >= 400, monsters
+    assert on_route >= 400, on_route
+
+
 def test_start_encounter():
     # 같은 칸 몬스터는 잡아야 출발한다.
     assert encounter_at_start(1, peace=False)
@@ -150,23 +182,17 @@ def test_start_encounter():
 
 
 def test_fade_continuity():
-    # 끝자락에서 사라졌다 다음 말판 끝자락에 나타난다.
-    # 걷는 구간은 불투명도 1이고, 사라짐/나타남 경계에서
-    # 투명도가 튀지 않아 깜빡임이 없다.
+    # 사라지지 않고 연속으로 걷는다. 불투명도는 항상 1이라
+    # 칸마다 깜빡이지 않는다.
     assert move_state(0) == (0.0, 1.0)
     assert move_state(1) == (1.0, 1.0)
-    assert move_state(0.34) == (0.5, 1.0)
-    assert abs(move_state(0.5)[0] - 0.5) < 1e-9 and move_state(0.5)[1] == 0.0
-    assert abs(move_state(0.66)[0] - 0.5) < 1e-9 and move_state(0.66)[1] == 1.0
-    prev_pos, prev_op = move_state(0)
-    for i in range(1, 601):
+    assert abs(move_state(0.5)[0] - 0.5) < 1e-9
+    prev_pos = 0.0
+    for i in range(601):
         pos, op = move_state(i / 600)
-        assert 0 <= op <= 1, (i, op)
-        assert abs(op - prev_op) < 0.05, (i, op, prev_op)
-        # 위치 점프는 완전히 사라진 순간(0.5)에만 허용한다.
-        if abs(i / 600 - 0.5) > 1 / 600:
-            assert 0 <= pos - prev_pos < 0.01, (i, pos, prev_pos)
-        prev_pos, prev_op = pos, op
+        assert op == 1.0, (i, op)
+        assert 0 <= pos - prev_pos < 0.01, (i, pos, prev_pos)
+        prev_pos = pos
 
 def test_dice_drop_bounce():
     for index in range(4):
@@ -249,14 +275,28 @@ def test_swift_source():
     assert "let baseX = 350 + 240 * travel" in swift
     assert "let baseY = 205 + 125 * travel" in swift
     assert "620 - 300 * travel" not in swift
-    # 일반 이동은 끝자락에서 사라졌다 다음 말판 끝자락에
-    # 나타난다. 중심-중심 연속 걷기가 아니다.
-    assert "let edge: CGFloat = 0.5" in swift
+    # 일반 이동은 사라지지 않고 연속으로 걷는다.
+    assert "let edge: CGFloat = 0.5" not in swift
     assert "cameraProgress" in swift
+    assert "duration = 0.45; bigFade = false" in swift
+    # 카메라가 칸마다 중심을 맞추지 않고, 화면 안쪽이면
+    # 고정된다. TimelineView 간격도 고정이다.
+    assert "viewSize.width / 2 - 190" in swift
+    assert "isAnimating\n                        ? 1.0 / 60.0" not in swift
+    # 배치 몬스터: DMO 분류 3을 owner -1 키퍼로 씨딩하고,
+    # 격파되면 보드에서 사라진다.
+    assert "mapMonsterKeepers" in swift
+    assert "monster.category == 3" in swift
+    assert "owner: -1" in swift
+    assert "mapKeepers:" in swift
+    assert "aliveMonsterCells" in swift
+    assert "keeperObjectID" in swift
+    assert "mapKeepers: [KeeperState] = []" in engine
+    assert "self.keepers = mapKeepers" in engine
     assert "let spriteScale: CGFloat = 1.15 * pawn.scale" in swift
     assert "encounterCandidates" in engine
     assert "후퇴 중간 칸도 그냥 지나가지 않는다" in engine
-    assert "return (point(Self.smooth(p)), 1)" not in swift
+    assert "to.x - from.x) * eased" in swift
     # 이동 주사위는 개별로 하나씩 튀어 나온다.
     assert "rollingIndex" in swift
     assert "for index in presentation.rolls.indices" in swift
@@ -265,6 +305,7 @@ def test_swift_source():
 
 def main():
     test_duplicate_coords_exist()
+    test_placed_monsters_in_dmo()
     test_start_encounter()
     test_fade_continuity()
     test_dice_drop_bounce()

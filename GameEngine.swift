@@ -640,13 +640,18 @@ struct JoinPrompt: Equatable, Codable {
     let candidateNames: [String]
 }
 
-// 소환된 키퍼. 상대가 이 칸에 들어오면 방어 주사위만큼 굴려 전투한다.
+// 키퍼. 상대가 이 칸에 들어오면 방어 주사위만큼 굴려 전투한다.
+// owner가 -1이면 맵에 배치된 몬스터다(DMO 배치 + CHR 분류 3).
+// 카드/어빌리티로 소환된 키퍼는 소유 플레이어 번호를 가진다.
 struct KeeperState: Identifiable, Codable, Equatable {
     let id: Int
     let owner: Int
     let name: String
     let defenseDice: Int
     var position: NodeRef
+    // 배치 몬스터의 DMO 오브젝트 ID(보드/전투 스프라이트).
+    // 소환 키퍼와 구버전 저장은 nil이다.
+    var objectID: Int? = nil
 }
 
 // 왕폭탄. 소유자가 아닌 말이 밟으면 시작 지점으로 돌아간다.
@@ -670,6 +675,7 @@ struct BattleContext: Equatable, Codable {
     let keeperID: Int?
     let keeperName: String?
     let keeperDefenseDice: Int
+    var keeperObjectID: Int? = nil
     var stage: Stage = .preRoll
     var decisionPlayer: Int
     var attackRolls: [Int] = []
@@ -774,7 +780,8 @@ struct GameEngine {
          parties: [[Chessman]],
          cardPool: [CardKind],
          seed: UInt64,
-         playerNames: [String] = []) {
+         playerNames: [String] = [],
+         mapKeepers: [KeeperState] = []) {
         self.graph = graph
         self.cardPool = cardPool
         self.rng = SeededRNG(seed: seed)
@@ -784,6 +791,10 @@ struct GameEngine {
         self.events = []
         self.mapAttribute = .none
         self.tileOverrides = [:]
+        // 맵에 배치된 몬스터는 처음부터 보드에 서 있다.
+        // 이동 중 그 칸에 들어오면 잡아야 지나갈 수 있다.
+        self.keepers = mapKeepers
+        self.nextKeeperID = (mapKeepers.map(\.id).max() ?? -1) + 1
         self.phase = .awaitingRoll(player: 0)
         var rngCopy = self.rng
         self.players = playerKinds.enumerated().map { index, kind in
@@ -1804,6 +1815,7 @@ struct GameEngine {
             keeperID: keeper?.id,
             keeperName: keeper?.name,
             keeperDefenseDice: keeper?.defenseDice ?? 0,
+            keeperObjectID: keeper?.objectID,
             decisionPlayer: attacker)
         phase = .awaitingBattle(player: attacker, context: context)
         log("전투 시작: \(name(attacker)) vs "
@@ -2925,7 +2937,9 @@ struct GameSaveSnapshot: Codable {
             }
         }
         for keeper in engine.keepers {
-            guard players.indices.contains(keeper.owner),
+            // owner -1은 맵에 배치된 몬스터다.
+            guard keeper.owner == -1
+                    || players.indices.contains(keeper.owner),
                   currentGraph.contains(keeper.position)
             else { return "키퍼 정보가 깨졌어" }
         }

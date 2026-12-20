@@ -754,6 +754,23 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
         return sorted
     }
 
+    private var chessmanByIDCache: [Int: Chessman] = [:]
+
+    // CHR 번호로 체스맨/몬스터를 찾는다. 소환 목록(chessmen)과
+    // 달리 분류 3 몬스터(슬라임 등)도 포함한다. DMO 배치
+    // 몬스터의 이름/방어 주사위를 여기서 가져온다.
+    func chessman(id: Int) -> Chessman? {
+        if let cached = chessmanByIDCache[id] { return cached }
+        guard let archive,
+              let data = try? archive.entryData(
+                String(format: "CHR/%04d.chr", id)),
+              let chessman = try? DiceParser.parseChessman(
+                data, id: id)
+        else { return nil }
+        chessmanByIDCache[id] = chessman
+        return chessman
+    }
+
     private var abilityNameCache: [Int: String]?
 
     // ABL 어빌리티 이름. 이름은 오프셋 260의 char[64]다.
@@ -1493,10 +1510,10 @@ struct MoveSegment {
     let to: CGPoint
     let start: Date
     let duration: Double
-    // 원작 이동(참고 영상 프레임 대조 + 빌드 #32 피드백):
-    // 말판 중심에서 끝자락까지 걸어가 끝에서 사라지고,
-    // 다음 말판 끝자락에 나타나 중심까지 걸어온다.
-    // fade가 false인 구간은 카메라 이동 전용이다.
+    // 원작 이동(참고 영상 프레임 대조): 말은 사라지지
+    // 않고 중심에서 다음 말판 중심까지 연속으로 걷는다.
+    // 칸마다 투명도를 내리면 깜빡여 보인다(빌드 #34
+    // 피드백). fade가 false인 구간은 카메라 이동 전용이다.
     var fade: Bool = false
     // 워프/시작 귀환은 중심에서 더 길고 크게 사라졌다
     // 나타난다(끝자락 걷기 없음).
@@ -1510,55 +1527,31 @@ struct MoveSegment {
     }
 
     // 진행도 -> (발밑 위치, 불투명도).
-    // 일반 이동/후퇴(빌드 #33 피드백): 중심에서 두 말판의
-    // 경계(중심 간격 50%)까지 걸어가고(0~0.34, 불투명도 1),
-    // 경계에서 천천히 사라진 뒤(0.34~0.5), 같은 경계에서
-    // 천천히 나타나(0.5~0.66) 다음 말판 중심까지 걸어온다
-    // (0.66~1, 불투명도 1). 이전 42% 지점 78ms 페이드는
-    // 말판 끝까지 가지 않고 깜빡이는 것처럼 보였다.
-    // 큰 페이드(워프/귀환)만 중심에서 사라져 다음 중심에
-    // 나타난다.
+    // 일반 이동/후퇴는 불투명도 1을 유지하고 중심에서
+    // 중심까지 연속으로 걷는다. 말판 경계에서도 사라지지
+    // 않는다. 큰 페이드(워프/귀환)만 중심에서 사라져
+    // 다음 중심에 나타난다.
     func moveState(progress: CGFloat)
         -> (center: CGPoint, opacity: CGFloat) {
         let p = min(1, max(0, progress))
-        let dx = to.x - from.x
-        let dy = to.y - from.y
-        func point(_ f: CGFloat) -> CGPoint {
-            CGPoint(x: from.x + dx * f, y: from.y + dy * f)
-        }
         if bigFade {
             if p < 0.5 {
                 return (from, 1 - Self.smooth(p * 2))
             }
             return (to, Self.smooth((p - 0.5) * 2))
         }
-        let edge: CGFloat = 0.5
-        if p < 0.34 {
-            return (point(edge * Self.smooth(p / 0.34)), 1)
-        }
-        if p < 0.5 {
-            return (point(edge),
-                    1 - Self.smooth((p - 0.34) / 0.16))
-        }
-        if p < 0.66 {
-            return (point(edge),
-                    Self.smooth((p - 0.5) / 0.16))
-        }
-        return (point(edge
-                      + edge * Self.smooth((p - 0.66) / 0.34)), 1)
+        let eased = Self.smooth(p)
+        return (CGPoint(
+            x: from.x + (to.x - from.x) * eased,
+            y: from.y + (to.y - from.y) * eased), 1)
     }
 
-    // 카메라 이동 진행도. 일반 이동에서는 말이 경계까지
-    // 걸어가는 동안 카메라를 고정해 화면에서 실제로 걷는
-    // 모습이 보이게 하고, 사라져 있는 동안에만 다음 말판
-    // 쪽으로 옮긴다. 카메라가 말과 같은 속도로 따라가면
-    // 말은 화면 가운데에서 깜빡이기만 한다.
+    // 카메라 이동 진행도. 이동과 같은 곡선으로 부드럽게
+    // 따라간다. 목적지가 이미 화면 안쪽이면 followTarget이
+    // 현재 오프셋을 그대로 돌려줘 카메라가 고정되고,
+    // 말이 화면에서 실제로 걷는 모습이 보인다.
     func cameraProgress(progress: CGFloat) -> CGFloat {
-        let p = min(1, max(0, progress))
-        guard fade, !bigFade else { return Self.smooth(p) }
-        if p < 0.34 { return 0 }
-        if p > 0.66 { return 1 }
-        return Self.smooth((p - 0.34) / 0.32)
+        Self.smooth(min(1, max(0, progress)))
     }
 
     func progress(at now: Date) -> CGFloat {
@@ -1607,6 +1600,7 @@ struct BattleScreenState {
     let defenderUnitID: Int?
     let keeperName: String?
     let keeperDefenseDice: Int
+    let keeperObjectID: Int?
     var attackDice: [Int] = []
     var defenseDice: [Int] = []
     var attackTotal: Int? = nil // nil이면 00으로 표시
@@ -1646,6 +1640,7 @@ struct BattleScreenState {
         defenderUnitID = context.defenderUnitID
         keeperName = context.keeperName
         keeperDefenseDice = context.keeperDefenseDice
+        keeperObjectID = context.keeperObjectID
         if context.stage == .response {
             attackDice = context.attackRolls
             defenseDice = context.defenseRolls
@@ -1917,12 +1912,12 @@ struct BoardView: View {
         ZStack {
             DiceTheme.deep.ignoresSafeArea()
             if let mapData {
-                // 대기 애니메이션을 위해 항상 다시 그린다. 연출
-                // 중에는 페이드가 끊기지 않게 60fps, 평소에는
-                // 20fps로 낮춘다.
+                // 대기 애니메이션을 위해 항상 다시 그린다.
+                // 간격을 연출 시작/종료 때 바꾸면 스케줄이
+                // 갈리며 한 프레임이 튀어 깜빡여 보이므로
+                // 60fps로 고정한다.
                 TimelineView(.animation(
-                    minimumInterval: isAnimating
-                        ? 1.0 / 60.0 : 1.0 / 20.0)) { timeline in
+                    minimumInterval: 1.0 / 60.0)) { timeline in
                     boardCanvas(mapData, now: timeline.date)
                 }
             } else if let loadError {
@@ -2996,6 +2991,42 @@ struct BoardView: View {
         return "\(node.tile.displayName) 쪽"
     }
 
+    // DMO에 배치된 몬스터를 엔진 키퍼로 바꾼다.
+    // 원본 확인: DMO 레코드 보조값은 CHR 파일 번호이고,
+    // 분류 3(슬라임/좀비/해골병사 등, 방어 주사위 있음)이
+    // 말판에 배치된 적이다. 게이트웨이(분류 0)와 나무/
+    // 푸딩산(분류 4)은 장식이라 제외한다. 경로 노드가
+    // 없는 칸(연습/더미 밖)의 몬스터는 닿을 수 없어 뺀다.
+    private func mapMonsterKeepers(
+        graph: RouteGraph, data: MapData
+    ) -> [KeeperState] {
+        var nodeByCell: [String: NodeRef] = [:]
+        for (routeIndex, route) in graph.routes.enumerated() {
+            for (index, node) in route.enumerated() {
+                let key = "\(node.x),\(node.y)"
+                if nodeByCell[key] == nil {
+                    nodeByCell[key] = NodeRef(
+                        route: routeIndex, index: index)
+                }
+            }
+        }
+        var keepers: [KeeperState] = []
+        for object in data.objects {
+            guard let monster = store.chessman(id: object.value),
+                  monster.category == 3,
+                  let position = nodeByCell[
+                    "\(object.x),\(object.y)"]
+            else { continue }
+            keepers.append(KeeperState(
+                id: keepers.count, owner: -1,
+                name: monster.name,
+                defenseDice: monster.defenseDice,
+                position: position,
+                objectID: object.objectID))
+        }
+        return keepers
+    }
+
     private func startGame(roster: [Chessman], budget: Int,
                            playerCount: Int, slot: Int) {
         guard let graph else { return }
@@ -3043,7 +3074,10 @@ struct BoardView: View {
             seed: seed,
             playerNames: ["나"] + (1..<lastPlayerCount).map {
                 "컴퓨터 \($0)"
-            })
+            },
+            mapKeepers: mapData.map {
+                mapMonsterKeepers(graph: graph, data: $0)
+            } ?? [])
         syncDisplayPositions()
         persistSave()
         announcedTurnKey = ""
@@ -3588,9 +3622,8 @@ struct BoardView: View {
                 dy: toCenter.y - fromCenter.y)
         }
         displayPositions[key] = from
-        // 원작 이동: 말판 끝자락까지 걸어가 사라지고 다음
-        // 말판 끝자락에 나타나 중심까지 걸어온다.
-        // 주사위 칸수만큼 칸마다 반복한다.
+        // 원작 이동: 사라지지 않고 중심에서 중심까지
+        // 연속으로 걷는다. 주사위 칸수만큼 칸마다 반복한다.
         let duration: Double
         let bigFade: Bool
         switch presentation.kind {
@@ -3601,9 +3634,9 @@ struct BoardView: View {
             duration = 1.1; bigFade = true
             bannerText = presentation.label
         case .retreat:
-            duration = 0.8; bigFade = false
+            duration = 0.4; bigFade = false
         default:
-            duration = 0.9; bigFade = false
+            duration = 0.45; bigFade = false
         }
         let targetOffset = followTarget(for: toCenter) ?? offset
         // 연속 칸 이동은 이전 구간 종료 시각에 바로 이어
@@ -4305,12 +4338,27 @@ struct BoardView: View {
                         .opacity(isParticipant ? 1 : 0.9)
                 }
             } else {
-                // 말판 몬스터(키퍼): 이름표로 세운다.
+                // 말판 몬스터(배치 몬스터/소환 키퍼): DMO
+                // 오브젝트 스프라이트로 세우고, 없으면
+                // 이름표로 폴백한다.
                 VStack(spacing: 4) {
-                    Image(systemName: "pawprint.fill")
-                        .font(.system(size: 54))
-                        .foregroundStyle(.white)
-                        .shadow(color: .red, radius: 5)
+                    if let objectID = battle.keeperObjectID,
+                       let frame = store.objectFrame(
+                           objectID: objectID,
+                           frameIndex: keeperFrameIndex(
+                               battle, objectID: objectID,
+                               now: now)) {
+                        Image(uiImage: frame.image)
+                            .resizable()
+                            .interpolation(.none)
+                            .scaledToFit()
+                            .frame(height: 120)
+                    } else {
+                        Image(systemName: "pawprint.fill")
+                            .font(.system(size: 54))
+                            .foregroundStyle(.white)
+                            .shadow(color: .red, radius: 5)
+                    }
                     Text(battle.keeperName ?? "몬스터")
                         .font(.system(size: 16, weight: .heavy))
                         .foregroundStyle(.white)
@@ -4459,6 +4507,48 @@ struct BoardView: View {
     private func battleDeathSink(
         _ battle: BattleScreenState, side: Int, now: Date
     ) -> CGFloat { 0 }
+
+    // 배치 몬스터 전투 프레임. 공격 중이면 공격 슬롯 12,
+    // 죽는 연출이면 슬롯 7, 평소에는 옆 대기 슬롯 1이다.
+    private func keeperFrameIndex(
+        _ battle: BattleScreenState, objectID: Int, now: Date
+    ) -> Int {
+        let animations = store.effectAnimations(
+            effectID: objectID)
+        let tick = Int(now.timeIntervalSinceReferenceDate * 30)
+        if battle.deathSide == 1 {
+            for slot in [7, 6, 8]
+            where animations.indices.contains(slot)
+                && animations[slot].isUsable {
+                if let frame = animations[slot].frameIndex(
+                    atTick: tick, loop: true) {
+                    return frame
+                }
+            }
+        }
+        if battle.attackingSide == 1,
+           animations.indices.contains(12),
+           animations[12].isUsable,
+           let started = battle.attackStartedAt {
+            let raw = min(1, max(0, now.timeIntervalSince(started)
+                                 / max(0.1, battle.attackDuration)))
+            let at = Int(raw
+                         * Double(animations[12].totalTicks - 1))
+            if let frame = animations[12].frameIndex(
+                atTick: at, loop: false) {
+                return frame
+            }
+        }
+        for slot in [1, 2, 0, 4, 5, 3]
+        where animations.indices.contains(slot)
+            && animations[slot].isUsable {
+            if let frame = animations[slot].frameIndex(
+                atTick: tick, loop: true) {
+                return frame
+            }
+        }
+        return 0
+    }
 
     @ViewBuilder
     private func battleChessmanSprite(
@@ -4795,6 +4885,21 @@ struct BoardView: View {
     // 전체 보기 중이면 따라가지 않는다.
     private func followTarget(for center: CGPoint) -> CGSize? {
         guard !followSuspended, !overviewMode else { return nil }
+        // 목적지가 이미 화면 안쪽(양옆 패널 안쪽)이면
+        // 카메라를 고정한다. 칸마다 목적지를 중심으로
+        // 맞추면 말이 화면 가운데에서 걷기만 해 깜빡여
+        // 보인다. 화면 밖으로 나갈 때만 중심으로 옮긴다.
+        if let mapData, viewSize.width > 0 {
+            let bounds = boardBounds(mapData)
+            let screenX = (center.x - bounds.midX) * scale
+                + offset.width
+            let screenY = (center.y - bounds.midY) * scale
+                + offset.height
+            if abs(screenX) < viewSize.width / 2 - 190,
+               abs(screenY) < viewSize.height / 2 - 80 {
+                return offset
+            }
+        }
         return cameraOffset(for: center, scaleValue: scale)
     }
 
@@ -4899,7 +5004,10 @@ struct BoardView: View {
             parties: parties,
             cardPool: store.cardPool(),
             seed: setup.seed,
-            playerNames: setup.names)
+            playerNames: setup.names,
+            mapKeepers: mapData.map {
+                mapMonsterKeepers(graph: graph, data: $0)
+            } ?? [])
         syncDisplayPositions()
         announcedTurnKey = ""
         finishPlaybackSideEffects()
@@ -5067,6 +5175,19 @@ struct BoardView: View {
         }
         let centerY = layoutWide ? size.height / 2
             : max(200, size.height - 190) / 2
+        // 화면에 보이는 보드 영역. 밖의 타일/오브젝트/말은
+        // 그리지 않는다. 전체 맵을 60fps로 다시 그리면
+        // 프레임이 떨어져 이동이 깜빡여 보인다.
+        let safeScale = max(scale, 0.01)
+        let visibleRect = CGRect(
+            x: boardCenter.x
+                - (size.width / 2 + effectiveOffset.width)
+                    / safeScale,
+            y: boardCenter.y
+                - (centerY + effectiveOffset.height) / safeScale,
+            width: size.width / safeScale,
+            height: size.height / safeScale)
+            .insetBy(dx: -200, dy: -200)
         context.translateBy(x: size.width / 2 + effectiveOffset.width,
                             y: centerY + effectiveOffset.height)
         context.scaleBy(x: scale, y: scale)
@@ -5077,6 +5198,8 @@ struct BoardView: View {
             let tileW: CGFloat = 725
             let tileH: CGFloat = 485
             let area = bounds.insetBy(dx: -tileW, dy: -tileH)
+                .intersection(visibleRect.insetBy(
+                    dx: -tileW, dy: -tileH))
             var ty = area.minY
             while ty < area.maxY {
                 var tx = area.minX
@@ -5100,9 +5223,23 @@ struct BoardView: View {
             let y: Int
             let frame: SpriteFrame
         }
+        // 격파된 배치 몬스터는 보드에서 사라진다. 엔진에
+        // owner -1 키퍼로 남아 있는 칸만 그린다.
+        let aliveMonsterCells: Set<String>? = engine.map {
+            Set($0.keepers.filter { $0.owner == -1 }.compactMap {
+                keeper -> String? in
+                guard let graph,
+                      graph.contains(keeper.position)
+                else { return nil }
+                let node = graph.node(keeper.position)
+                return "\(node.x),\(node.y)"
+            })
+        }
         var items: [Item] = []
         for y in 0..<data.height {
             for x in 0..<data.width {
+                guard visibleRect.contains(
+                    MapData.center(x: x, y: y)) else { continue }
                 let name = data.cells[y * data.width + x]
                 guard !name.isEmpty,
                       let file = data.tileFile(forName: name),
@@ -5112,6 +5249,15 @@ struct BoardView: View {
             }
         }
         for object in data.objects {
+            guard visibleRect.contains(
+                MapData.center(x: object.x, y: object.y))
+            else { continue }
+            if let aliveMonsterCells,
+               store.chessman(id: object.value)?.category == 3,
+               !aliveMonsterCells.contains(
+                   "\(object.x),\(object.y)") {
+                continue // 격파된 배치 몬스터
+            }
             guard let frame = store.objectFrame(objectID: object.objectID) else { continue }
             items.append(Item(depth: object.x + object.y, order: 1,
                               x: object.x, y: object.y, frame: frame))
@@ -5162,8 +5308,8 @@ struct BoardView: View {
             // 말 배치: 발밑 원점(프레임 앵커의 반대 지점)이
             // 타일 중심과 정확히 겹친다. 혼자 있는 말은 오프셋이
             // 없고, 같은 칸에 여럿이 있을 때만 중심을 기준으로
-            // 대칭으로 편다. 이동 중인 말은 끝자락에서
-            // 사라졌다 다음 말판 끝자락에 나타난다.
+            // 대칭으로 편다. 이동 중인 말은 사라지지 않고
+            // 중심에서 중심까지 연속으로 걷는다.
             struct PawnDraw {
                 let key: PawnKey
                 let playerID: Int
@@ -5190,8 +5336,7 @@ struct BoardView: View {
                        segment.fade {
                         isMoving = true
                         let raw = segment.progress(at: now)
-                        // 끝자락까지 걸어가 사라지고 다음
-                        // 말판 끝자락에 나타나 걸어온다.
+                        // 사라지지 않고 연속으로 걷는다.
                         let state = segment.moveState(
                             progress: raw)
                         center = state.center
@@ -5244,18 +5389,8 @@ struct BoardView: View {
                     x: (CGFloat(column) - CGFloat(inRow - 1) / 2) * 34,
                     y: (CGFloat(row) - CGFloat(rows - 1) / 2) * 20)
             }
-            // 화면에 보이는 보드 영역. 밖의 말은 프레임 디코딩도
-            // 하지 않는다(애니메이션 비용을 보이는 말로 제한).
-            let safeScale = max(scale, 0.01)
-            let visibleRect = CGRect(
-                x: boardCenter.x
-                    - (size.width / 2 + effectiveOffset.width)
-                        / safeScale,
-                y: boardCenter.y
-                    - (centerY + effectiveOffset.height) / safeScale,
-                width: size.width / safeScale,
-                height: size.height / safeScale)
-                .insetBy(dx: -180, dy: -180)
+            // 밖의 말은 프레임 디코딩도 하지 않는다
+            // (애니메이션 비용을 보이는 말로 제한).
             for pawn in pawns {
                 let offset = cellOffset(for: pawn)
                 // 발밑 원점이 놓일 지점. 링 중심과 같다.
@@ -5336,7 +5471,9 @@ struct BoardView: View {
                         at: CGPoint(x: foot.x + 26, y: foot.y - 76))
                 }
             }
-            for keeper in engine.keepers {
+            for keeper in engine.keepers where keeper.owner >= 0 {
+                // 배치 몬스터(owner -1)는 DMO 스프라이트로
+                // 이미 그려지므로 K 배지를 겹치지 않는다.
                 let node = graph.node(keeper.position)
                 let center = MapData.center(x: node.x, y: node.y)
                 let rect = CGRect(x: center.x - 26, y: center.y - 62,
