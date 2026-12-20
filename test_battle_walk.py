@@ -566,6 +566,12 @@ def test_battle_facing():
         # 빌드 #49: 분기 화살표는 격자 각도가 아니라 화면
         # 벡터 각도로 OBS 1117 슬롯을 고른다(거꾸로 방지).
         assert "let slotAngles = [-154.0, -90, -26, 25, 90, 154]" in swift
+        # 빌드 #78: OBS 1117 앵커 원점은 현재 칸이다.
+        # 선택지 칸에 두면 화살표가 한 칸 밀리고 탭
+        # 영역과 그림이 어긋나 눌리지 않는다.
+        assert "let arrowCenter = sprite.map" in swift
+        assert ".position(arrowCenter)" in swift
+        assert "useAnchor: true)\n                                .frame(width: 88 * scale" not in swift
         assert "atan2(Double(dy), Double(dx))" not in swift
         # 빌드 #49: 바닥 타일은 전부 먼저 그리고, 오브젝트만
         # 말 발밑 y 기준으로 섞는다(발판 가림/깜빡임 방지).

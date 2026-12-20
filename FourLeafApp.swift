@@ -1567,9 +1567,11 @@ struct DieView: View {
     // 뷰를 따로 돌리거나 찌그러뜨리지 않는다.
     var rollOffsetX: CGFloat = 0
     var rollOffsetY: CGFloat = 0
-    // 이동 주사위가 멈추면 입체 눈(사각 1171 프레임
-    // 6~11, 삼각 1223 스프라이트 3)을 쓴다. 전투
-    // 주사위와 대기 칸은 평면 눈이다.
+    // 이동 주사위가 멈추면 입체 눈(사각 1171 스프라이트0
+    // 프레임 6~11, 삼각 1223 스프라이트0 프레임 4~7)을
+    // 쓴다. 1223에는 스프라이트3이 없어 그쪽을 찾으면
+    // 착지한 삼각 주사위가 투명해진다. 전투 주사위와
+    // 대기 칸은 평면 눈이다.
     var cubeFace: Bool = false
 
     private var objectID: Int { triangular ? 1223 : 1171 }
@@ -1593,13 +1595,11 @@ struct DieView: View {
         }
         let faces = triangular ? 4 : 6
         let index = min(max(value, 1), faces) - 1
-        if cubeFace {
-            return triangular
-                ? store.objectFrame(objectID: objectID,
-                                    sprite: 3,
-                                    frameIndex: index)
-                : store.objectFrame(objectID: objectID,
-                                    frameIndex: 6 + index)
+        if cubeFace,
+           let cube = store.objectFrame(
+            objectID: objectID,
+            frameIndex: (triangular ? 4 : 6) + index) {
+            return cube
         }
         return store.objectFrame(objectID: objectID,
                                  frameIndex: index)
@@ -3635,21 +3635,52 @@ struct BoardView: View {
                         let frame = animations.indices.contains(direction)
                             ? (animations[direction].frameIndex(atTick: tick, loop: true) ?? direction)
                             : direction
+                        // OBS 1117 앵커는 현재 칸을 원점으로
+                        // 방향만큼 떨어진 위치다(예: 오른쪽위
+                        // 프레임 앵커 (68,-69), 그림 중심이
+                        // 이웃 칸 중심 (108,-48) 근처). 원점을
+                        // 선택지 칸에 두면 화살표가 한 칸 더
+                        // 밀리고, 탭 영역만 선택지 칸에 남아
+                        // 화살표를 눌러도 안 눌린다(빌드 #78
+                        // 실기기 피드백). 원점은 현재 칸으로
+                        // 두고, 그림과 탭 영역을 같은
+                        // 사각형으로 맞춘다.
+                        let sprite = store.objectFrame(
+                            objectID: 1117, frameIndex: frame)
+                        let arrowWidth = CGFloat(
+                            sprite?.width ?? 88) * scale
+                        let arrowHeight = CGFloat(
+                            sprite?.height ?? 62) * scale
+                        let currentScreen = CGPoint(
+                            x: boardSize.width / 2 + offset.width
+                                + (currentCenter.x - bounds.midX)
+                                    * scale,
+                            y: boardSize.height / 2 + offset.height
+                                + (currentCenter.y - bounds.midY)
+                                    * scale)
+                        let arrowCenter = sprite.map { sprite in
+                            CGPoint(
+                                x: currentScreen.x
+                                    + (CGFloat(sprite.anchorX)
+                                       + CGFloat(sprite.width) / 2)
+                                        * scale,
+                                y: currentScreen.y
+                                    + (CGFloat(sprite.anchorY)
+                                       + CGFloat(sprite.height) / 2)
+                                        * scale)
+                        } ?? screen
                         Button {
                             apply(.chooseBranch(index))
                         } label: {
-                            // 앵커가 방향 위치를 정하므로
-                            // 원점을 선택지 칸 중심에 두고
-                            // 보드 배율만큼 키운다.
                             OriginalOBSImage(
                                 objectID: 1117, frame: frame,
-                                scale: scale, useAnchor: true)
-                                .frame(width: 88 * scale,
-                                       height: 62 * scale)
+                                scale: scale)
+                                .frame(width: arrowWidth,
+                                       height: arrowHeight)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .position(screen)
+                        .position(arrowCenter)
                         .accessibilityLabel(branchLabel(option))
                     }
                 }
@@ -5091,8 +5122,13 @@ struct BoardView: View {
                           rollingProgress: Double? = nil,
                           rollingIndex: Int? = nil) -> some View {
         // 주사위는 원본 1171.obs 평면 눈/슬롯 12 프레임을
-        // 쓴다. 동시 굴림 중 착지한 개수(rollingIndex)
-        // 앞은 최종 눈, 나머지는 굴러가는 프레임이다.
+        // 쓴다. video3/battle-dice.mp4 프레임 대조:
+        // 한 번에 다 굴리지 않고 하나씩 왼쪽에서 굴러
+        // 들어와 자기 칸에 멈춘다. rollingIndex 앞은
+        // 최종 눈, 지금 번호만 굴러가고, 뒤는 빨간 점
+        // 자리표시다. 동시 굴림으로 바꾸면 진행도가
+        // 1초 뒤 1에 붙어 프레임이 얼어 끊겨 보인다
+        // (빌드 #78 실기기 보고).
         let size = Self.battleDiceSize(count: values.count)
         let columns = Array(
             repeating: GridItem(.fixed(size), spacing: 5),
@@ -5100,14 +5136,16 @@ struct BoardView: View {
         LazyVGrid(columns: columns, spacing: 5) {
             ForEach(Array(values.enumerated()), id: \.offset) { index, value in
                 if let rollingProgress,
-                   let rollingIndex, index >= rollingIndex {
+                   let rollingIndex, index == rollingIndex {
+                    let transform = Self.battleDiceRollTransform(
+                        progress: rollingProgress, size: size)
                     DieView(
                         value: value, size: size,
-                        rollProgress: min(
-                            0.99,
-                            rollingProgress
-                                + Double(index) * 0.13),
-                        battleRoll: true)
+                        rollProgress: min(0.99, rollingProgress),
+                        battleRoll: true,
+                        rollOffsetX: transform.offsetX)
+                } else if let rollingIndex, index > rollingIndex {
+                    DieView(value: 1, size: size)
                 } else {
                     DieView(value: value, size: size)
                 }
@@ -5946,48 +5984,26 @@ struct BoardView: View {
                 await wait(0.45)
             }
             if !isFixed, !finalRolls.isEmpty {
-                // 한쪽 주사위가 동시에 굴러 왼쪽부터
-                // 약 0.96초 간격으로 스냅 착지한다
-                // (video4). rollingDieIndex는 착지한
-                // 개수다.
-                battleScreen?.rollingDieIndex = 0
-                battleScreen?.rollingStartedAt = Date()
-                store.audio.playBattleDice()
-                let snapInterval = 0.96
-                let totalDuration = snapInterval
-                    * Double(finalRolls.count)
-                var elapsed = 0.0
-                while elapsed < totalDuration {
+                // 하나씩 왼쪽에서 굴러 들어와 멈춘다
+                // (video3/battle-dice.mp4: 주사위 3개가
+                // 차례로 들어오고 아직 차례가 아닌 칸은
+                // 빨간 점 자리표시다). 한 개 시간은 원본
+                // 슬롯 12 총 틱 32/30초다. 굴림마다
+                // rollingStartedAt을 새로 잡아야 진행도가
+                // 0부터 다시 올라 프레임이 끊기지 않는다.
+                for dieIndex in finalRolls.indices {
                     if skipRequested { return }
-                    let snapped = min(
-                        finalRolls.count,
-                        Int(elapsed / snapInterval))
-                    battleScreen?.rollingDieIndex = snapped
-                    for dieIndex in finalRolls.indices
-                    where dieIndex >= snapped {
-                        let face = Int.random(in: 1...6)
-                        if side == 0 {
-                            battleScreen?.attackDice[dieIndex] = face
-                        } else {
-                            battleScreen?.defenseDice[dieIndex] = face
-                        }
+                    battleScreen?.rollingDieIndex = dieIndex
+                    battleScreen?.rollingStartedAt = Date()
+                    store.audio.playBattleDice()
+                    await wait(32.0 / 30.0)
+                    if side == 0 {
+                        battleScreen?.attackDice[dieIndex]
+                            = finalRolls[dieIndex]
+                    } else {
+                        battleScreen?.defenseDice[dieIndex]
+                            = finalRolls[dieIndex]
                     }
-                    for dieIndex in 0..<snapped {
-                        if side == 0 {
-                            battleScreen?.attackDice[dieIndex]
-                                = finalRolls[dieIndex]
-                        } else {
-                            battleScreen?.defenseDice[dieIndex]
-                                = finalRolls[dieIndex]
-                        }
-                    }
-                    await wait(0.07)
-                    elapsed += 0.07
-                }
-                if side == 0 {
-                    battleScreen?.attackDice = finalRolls
-                } else {
-                    battleScreen?.defenseDice = finalRolls
                 }
                 battleScreen?.rollingDieIndex = finalRolls.count
                 await wait(0.2)

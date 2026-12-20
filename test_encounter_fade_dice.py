@@ -457,7 +457,10 @@ def test_swift_source():
     assert "battleDiceSpinTransform" not in swift
     grid = swift.split("private func diceGrid")[1].split(
         "private func boardCanvas")[0]
-    assert "battleDiceRollTransform" not in grid  # 양쪽 동시 굴림
+    assert "battleDiceRollTransform" in grid  # 하나씩 굴러 들어옴
+    assert "index == rollingIndex" in grid
+    assert "index >= rollingIndex" not in grid
+    assert "snapInterval" not in swift  # 동시 굴림 금지
     assert "diceRollTransform" not in grid
     overlay = swift.split("private func diceOverlayView")[1].split(
         "private func battleTotal")[0]
@@ -493,6 +496,11 @@ def test_swift_source():
     # 주사위 그림은 직접 그리지 않고 원본 OBS를 쓴다.
     assert "triangular ? 1223 : 1171" in swift
     assert "battleRoll ? 12 : 20" in swift
+    # 삼각 주사위 착지 입체 눈은 1223 스프라이트0 프레임
+    # 4~7이다. 없는 스프라이트3을 찾으면 던진 뒤 착지한
+    # 주사위가 투명해진다(빌드 #78 실기기 로그).
+    assert "(triangular ? 4 : 6) + index" in swift
+    assert "sprite: 3,\n                                    frameIndex: index" not in swift
     assert "struct TriangleShape" not in swift
     assert "pipOffsets" not in swift
     assert "rollingProgress: battleRollingProgress(" in swift
