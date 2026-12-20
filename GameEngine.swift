@@ -1657,23 +1657,10 @@ struct GameEngine {
                         resumeMovement: nil)
             return
         }
-        var opponent: (player: Int, unit: Int)?
-        for other in players.indices where other != player {
-            if let unit = players[other].units.firstIndex(where: {
-                graph.sameCell($0.position, players[player].position)
-                    && !isStartDeparture(
-                        attacker: player, defenderUnit: $0)
-            }) {
-                opponent = (other, unit)
-                break
-            }
-        }
-        if let opponent {
-            let defenderUnit = players[opponent.player].units[opponent.unit]
-            let forced = defenderUnit.keeperAuraActive
-                || players[player].activeUnit.hasEffect(.raiderAura)
-                || tile(at: players[player].position) == .arena
-            if !forced,
+        let candidates = encounterCandidates(player: player)
+        if let opponent = candidates.first(where: { $0.forced })
+            ?? candidates.first {
+            if !opponent.forced,
                players[player].peaceTurns > 0
                 || players[opponent.player].peaceTurns > 0 {
                 log("비둘기 효과로 전투를 피함", sound: .card)
@@ -1681,7 +1668,7 @@ struct GameEngine {
                 return
             }
             startBattle(attacker: player, defenderPlayer: opponent.player,
-                        defenderUnitID: defenderUnit.id, keeper: nil,
+                        defenderUnitID: opponent.unit.id, keeper: nil,
                         continuation: [.endTurn(player: player)],
                         resumeMovement: nil)
         } else {
@@ -1704,6 +1691,26 @@ struct GameEngine {
             && !defenderUnit.hasLeftStart
     }
 
+    // 현재 칸의 상대 말 전부. 플레이어당 첫 말만 보면 같은
+    // 칸에 겹친 다른 말(강제 전투 말 포함)을 놓치고 지나간다.
+    private func encounterCandidates(player: Int)
+        -> [(player: Int, unit: UnitState, forced: Bool)] {
+        let position = players[player].position
+        let raider = players[player].activeUnit.hasEffect(.raiderAura)
+        var out: [(player: Int, unit: UnitState, forced: Bool)] = []
+        for other in players.indices where other != player {
+            for unit in players[other].units
+            where graph.sameCell(unit.position, position)
+                && !isStartDeparture(attacker: player,
+                                     defenderUnit: unit) {
+                out.append((other, unit,
+                            raider || unit.keeperAuraActive
+                                || tile(at: position) == .arena))
+            }
+        }
+        return out
+    }
+
     // 현재 칸에 조우 판정이 필요한 상대가 있는지. 비둘기
     // 효과로 피할 수 있는 상대만 있으면 false다.
     private func hasCellEncounter(player: Int) -> Bool {
@@ -1714,21 +1721,10 @@ struct GameEngine {
         if keepers.contains(where: {
             graph.sameCell($0.position, position) && $0.owner != player
         }) { return true }
-        let raider = players[player].activeUnit.hasEffect(.raiderAura)
-        for other in players.indices where other != player {
-            for unit in players[other].units
-            where graph.sameCell(unit.position, position)
-                && !isStartDeparture(attacker: player,
-                                     defenderUnit: unit) {
-                let forced = raider || unit.keeperAuraActive
-                    || tile(at: position) == .arena
-                if forced || (players[player].peaceTurns == 0
-                              && players[other].peaceTurns == 0) {
-                    return true
-                }
-            }
+        return encounterCandidates(player: player).contains {
+            $0.forced || (players[player].peaceTurns == 0
+                          && players[$0.player].peaceTurns == 0)
         }
-        return false
     }
 
     // 한 칸 이동 뒤 판정: 골 > 폭탄 > 키퍼 > 상대 말 전투.
@@ -1755,30 +1751,25 @@ struct GameEngine {
                         continuation: rest, resumeMovement: remaining)
             return
         }
-        let raider = players[player].activeUnit.hasEffect(.raiderAura)
-        for other in players.indices where other != player {
-            guard let unitIndex = players[other].units.firstIndex(where: {
-                graph.sameCell($0.position, players[player].position)
-                    && !isStartDeparture(attacker: player,
-                                         defenderUnit: $0)
-            }) else { continue }
-            let defenderUnit = players[other].units[unitIndex]
-            // 원작 규칙(사용자 확인): 주사위 숫자가 높아 몬스터를
-            // 넘는 구간이어도, 몬스터를 잡지 않으면 지나갈 수
-            // 없다. 이동 경로 중간 상대 말 칸에서 멈춰 전투하고,
-            // 이기면 남은 칸수만큼 계속 이동한다.
-            let forced = raider || defenderUnit.keeperAuraActive
-                || tile(at: players[player].position) == .arena
-            if !forced,
+        // 같은 칸 상대 말을 전부 본다. 비둘기로 피할 수 있는
+        // 말 뒤에 강제 전투 말이 겹쳐 있어도 놓치지 않는다.
+        let candidates = encounterCandidates(player: player)
+        let ordered = candidates.filter { $0.forced }
+            + candidates.filter { !$0.forced }
+        for opponent in ordered {
+            if !opponent.forced,
                players[player].peaceTurns > 0
-                || players[other].peaceTurns > 0 {
+                || players[opponent.player].peaceTurns > 0 {
                 continue // 비둘기 효과 중에는 전투 없이 지나간다.
             }
-            log(raider ? "Raider 어빌리티로 강제 전투"
-                       : "몬스터와 조우, 잡아야 지나갈 수 있다",
+            log(opponent.forced
+                    && players[player].activeUnit.hasEffect(.raiderAura)
+                    ? "Raider 어빌리티로 강제 전투"
+                    : "몬스터와 조우, 잡아야 지나갈 수 있다",
                 sound: .battle)
-            startBattle(attacker: player, defenderPlayer: other,
-                        defenderUnitID: defenderUnit.id, keeper: nil,
+            startBattle(attacker: player,
+                        defenderPlayer: opponent.player,
+                        defenderUnitID: opponent.unit.id, keeper: nil,
                         continuation: rest, resumeMovement: remaining)
             return
         }
@@ -2293,21 +2284,25 @@ struct GameEngine {
             // 조우 판정을 먼저 한다. 단, 공격 측 재조우가
             // 이미 예약된 경우(방어 측 후퇴)는 그 판정을
             // 우선해 턴 종료가 엉키지 않게 한다.
-            var arrival = continuation
+            // 후퇴 중간 칸도 그냥 지나가지 않는다. 각 칸마다
+            // 조우를 판정하고, 이기면 남은 후퇴를 이어간다.
+            // 단, 공격 측 재조우가 이미 예약된 경우(방어 측
+            // 후퇴)는 그 판정을 우선한다.
+            let rest: [Continuation] = remaining > 0
+                ? [.retreat(player: player, remainingSteps: remaining)]
+                    + continuation
+                : continuation
+            let next: [Continuation]
             if case .encounter = continuation.first {
-                arrival = continuation
+                next = rest
             } else if graph.sameCell(players[player].position,
                                      graph.start) {
                 // 시작 칸까지 후퇴한 경우는 재전투 루프를 막기
                 // 위해 도착 조우를 걸지 않는다.
-                arrival = continuation
+                next = rest
             } else {
-                arrival = [.encounter(player: player,
-                                      rest: continuation)]
+                next = [.encounter(player: player, rest: rest)]
             }
-            let next: [Continuation] = remaining > 0
-                ? [.retreat(player: player, remainingSteps: remaining)] + continuation
-                : arrival
             // 후보가 있으면 선택을 기다리고, 없으면 attemptJoin이
             // next(남은 후진 또는 후속 처리)를 이미 실행했다.
             attemptJoin(player: player, continuation: next)
@@ -2332,6 +2327,12 @@ struct GameEngine {
         let from = players[player].position
         players[player].position = graph.start
         players[player].history = [graph.start]
+        if from != graph.start {
+            // 시작 칸으로 돌아온 말은 미출발 말이 아니다.
+            // 다음 출발 때 시작 칸에 배치된 적과 조우한다.
+            players[player].units[players[player].activeUnitIndex]
+                .hasLeftStart = true
+        }
         if from != graph.start {
             log("", presentation: present(.returnToStart, player: player,
                                           from: from, to: graph.start,

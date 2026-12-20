@@ -35,18 +35,18 @@ def smooth(t):
 def move_state(p):
     """Swift MoveSegment.moveState 미러. (위치 비율, 불투명도).
 
-    중심에서 끝자락(0.42)까지 걷고, 끝자락에서 사라져
-    다음 말판 끝자락(0.58)에 나타나 중심까지 걸어온다.
+    중심에서 말판 경계(0.5)까지 걷고, 경계에서 사라져
+    같은 경계에 나타나 다음 말판 중심까지 걸어온다.
     """
     p = min(1, max(0, p))
-    edge = 0.42
-    if p < 0.38:
-        return edge * smooth(p / 0.38), 1.0
+    edge = 0.5
+    if p < 0.34:
+        return edge * smooth(p / 0.34), 1.0
     if p < 0.5:
-        return edge, 1 - smooth((p - 0.38) / 0.12)
-    if p < 0.62:
-        return 1 - edge, smooth((p - 0.5) / 0.12)
-    return 1 - edge + edge * smooth((p - 0.62) / 0.38), 1.0
+        return edge, 1 - smooth((p - 0.34) / 0.16)
+    if p < 0.66:
+        return edge, smooth((p - 0.5) / 0.16)
+    return edge + edge * smooth((p - 0.66) / 0.34), 1.0
 
 def dice_transform(progress, index):
     """Swift diceRollTransform 미러."""
@@ -155,9 +155,9 @@ def test_fade_continuity():
     # 투명도가 튀지 않아 깜빡임이 없다.
     assert move_state(0) == (0.0, 1.0)
     assert move_state(1) == (1.0, 1.0)
-    assert move_state(0.38) == (0.42, 1.0)
-    assert abs(move_state(0.5)[0] - 0.58) < 1e-9 and move_state(0.5)[1] == 0.0
-    assert abs(move_state(0.62)[0] - 0.58) < 1e-9 and move_state(0.62)[1] == 1.0
+    assert move_state(0.34) == (0.5, 1.0)
+    assert abs(move_state(0.5)[0] - 0.5) < 1e-9 and move_state(0.5)[1] == 0.0
+    assert abs(move_state(0.66)[0] - 0.5) < 1e-9 and move_state(0.66)[1] == 1.0
     prev_pos, prev_op = move_state(0)
     for i in range(1, 601):
         pos, op = move_state(i / 600)
@@ -251,7 +251,11 @@ def test_swift_source():
     assert "620 - 300 * travel" not in swift
     # 일반 이동은 끝자락에서 사라졌다 다음 말판 끝자락에
     # 나타난다. 중심-중심 연속 걷기가 아니다.
-    assert "let edge: CGFloat = 0.42" in swift
+    assert "let edge: CGFloat = 0.5" in swift
+    assert "cameraProgress" in swift
+    assert "let spriteScale: CGFloat = 1.15 * pawn.scale" in swift
+    assert "encounterCandidates" in engine
+    assert "후퇴 중간 칸도 그냥 지나가지 않는다" in engine
     assert "return (point(Self.smooth(p)), 1)" not in swift
     # 이동 주사위는 개별로 하나씩 튀어 나온다.
     assert "rollingIndex" in swift

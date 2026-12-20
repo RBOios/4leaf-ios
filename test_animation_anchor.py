@@ -63,9 +63,13 @@ def test_frame_at():
 
 
 def pawn_rect(foot, width, height, anchor_x, anchor_y, stretch=1.0):
-    """Swift 배치식 미러: 표시 높이 96, 앵커도 같은 배율."""
-    disp_h = 96 * stretch
-    disp_w = 96 * width / max(1, height) / stretch
+    """Swift 배치식 미러: 고정 배율 1.15, 앵커도 같은 배율.
+
+    프레임 높이를 고정 표시 높이로 맞추면 프레임마다 배율이
+    바뀌어 깜빡이므로 원본 크기 기준 고정 배율을 쓴다.
+    """
+    disp_h = height * 1.15 * stretch
+    disp_w = width * 1.15 / stretch
     scale_x = disp_w / max(1, width)
     scale_y = disp_h / max(1, height)
     return (foot[0] + anchor_x * scale_x,

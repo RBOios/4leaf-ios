@@ -1510,14 +1510,12 @@ struct MoveSegment {
     }
 
     // 진행도 -> (발밑 위치, 불투명도).
-    // 일반 이동/후퇴(빌드 #32 피드백): 중심에서 말판
-    // 끝자락까지 걸어가고(0~0.38, 불투명도 1), 끝자락에서
-    // 사라진 뒤(0.38~0.5), 다음 말판 끝자락에 나타나
-    // (0.5~0.62) 중심까지 걸어온다(0.62~1, 불투명도 1).
-    // 사라짐/나타남은 끝자락에서만 일어나고 구간 경계에서
-    // 투명도가 튀지 않으므로 깜빡임이 없다. 끝자락은 중심
-    // 간격의 42% 지점이라 두 말판 사이 간격을 건너뛰는
-    // 모습이 보이지 않는다.
+    // 일반 이동/후퇴(빌드 #33 피드백): 중심에서 두 말판의
+    // 경계(중심 간격 50%)까지 걸어가고(0~0.34, 불투명도 1),
+    // 경계에서 천천히 사라진 뒤(0.34~0.5), 같은 경계에서
+    // 천천히 나타나(0.5~0.66) 다음 말판 중심까지 걸어온다
+    // (0.66~1, 불투명도 1). 이전 42% 지점 78ms 페이드는
+    // 말판 끝까지 가지 않고 깜빡이는 것처럼 보였다.
     // 큰 페이드(워프/귀환)만 중심에서 사라져 다음 중심에
     // 나타난다.
     func moveState(progress: CGFloat)
@@ -1534,20 +1532,33 @@ struct MoveSegment {
             }
             return (to, Self.smooth((p - 0.5) * 2))
         }
-        let edge: CGFloat = 0.42
-        if p < 0.38 {
-            return (point(edge * Self.smooth(p / 0.38)), 1)
+        let edge: CGFloat = 0.5
+        if p < 0.34 {
+            return (point(edge * Self.smooth(p / 0.34)), 1)
         }
         if p < 0.5 {
             return (point(edge),
-                    1 - Self.smooth((p - 0.38) / 0.12))
+                    1 - Self.smooth((p - 0.34) / 0.16))
         }
-        if p < 0.62 {
-            return (point(1 - edge),
-                    Self.smooth((p - 0.5) / 0.12))
+        if p < 0.66 {
+            return (point(edge),
+                    Self.smooth((p - 0.5) / 0.16))
         }
-        return (point(1 - edge
-                      + edge * Self.smooth((p - 0.62) / 0.38)), 1)
+        return (point(edge
+                      + edge * Self.smooth((p - 0.66) / 0.34)), 1)
+    }
+
+    // 카메라 이동 진행도. 일반 이동에서는 말이 경계까지
+    // 걸어가는 동안 카메라를 고정해 화면에서 실제로 걷는
+    // 모습이 보이게 하고, 사라져 있는 동안에만 다음 말판
+    // 쪽으로 옮긴다. 카메라가 말과 같은 속도로 따라가면
+    // 말은 화면 가운데에서 깜빡이기만 한다.
+    func cameraProgress(progress: CGFloat) -> CGFloat {
+        let p = min(1, max(0, progress))
+        guard fade, !bigFade else { return Self.smooth(p) }
+        if p < 0.34 { return 0 }
+        if p > 0.66 { return 1 }
+        return Self.smooth((p - 0.34) / 0.32)
     }
 
     func progress(at now: Date) -> CGFloat {
@@ -3590,9 +3601,9 @@ struct BoardView: View {
             duration = 1.1; bigFade = true
             bannerText = presentation.label
         case .retreat:
-            duration = 0.55; bigFade = false
+            duration = 0.8; bigFade = false
         default:
-            duration = 0.65; bigFade = false
+            duration = 0.9; bigFade = false
         }
         let targetOffset = followTarget(for: toCenter) ?? offset
         // 연속 칸 이동은 이전 구간 종료 시각에 바로 이어
@@ -5047,7 +5058,7 @@ struct BoardView: View {
         var effectiveOffset = offset
         if let segment = activeSegment {
             let raw = segment.progress(at: now)
-            let eased = raw * raw * (3 - 2 * raw)
+            let eased = segment.cameraProgress(progress: raw)
             effectiveOffset = CGSize(
                 width: segment.fromOffset.width
                     + (segment.toOffset.width - segment.fromOffset.width) * eased,
@@ -5268,15 +5279,17 @@ struct BoardView: View {
                     defaultFacing: nodeFacing(pawn.displayRef) ?? 2)
                 if let frame = store.chessmanFrame(
                     pawn.unit.leader, frameIndex: selection.frame) {
-                    // 표시 높이 96에 맞춰 키우되, 앵커도 같은
-                    // 배율로 적용해 발밑 원점이 foot에 정확히
-                    // 오게 한다. 워프 배율도 앵커에 같이 적용돼
-                    // 원점은 그대로 유지된다.
-                    let height: CGFloat = 96 * pawn.scale
-                    let width = 96 * CGFloat(frame.width)
-                        / max(1, CGFloat(frame.height)) * pawn.scale
-                    let scaleX = width / max(1, CGFloat(frame.width))
-                    let scaleY = height / max(1, CGFloat(frame.height))
+                    // 원본 OBS 프레임은 높이 편차가 커서(대기/
+                    // 이동 슬롯 중앙값 74, 프레임마다 다름)
+                    // 표시 높이를 고정하면 프레임마다 배율이
+                    // 바뀌어 체스맨이 깜빡인다. 원본처럼 고정
+                    // 배율로 그리고 앵커도 같은 배율을 적용해
+                    // 발밑 원점이 foot에 정확히 오게 한다.
+                    let spriteScale: CGFloat = 1.15 * pawn.scale
+                    let height = CGFloat(frame.height) * spriteScale
+                    let width = CGFloat(frame.width) * spriteScale
+                    let scaleX = spriteScale
+                    let scaleY = spriteScale
                     let rect = CGRect(
                         x: foot.x + CGFloat(frame.anchorX) * scaleX,
                         y: foot.y + CGFloat(frame.anchorY) * scaleY,
@@ -5298,7 +5311,7 @@ struct BoardView: View {
                     lineWidth: 5)
                 // 플레이어 번호 배지: 원작 1P~8P 배지(avatar.spr)
                 let badgeRect = CGRect(
-                    x: foot.x - 48, y: foot.y - 104,
+                    x: foot.x - 48, y: foot.y - 96,
                     width: 34, height: 23)
                 if let badge = store.uiFrame(
                     entry: "IMG/avatar.spr", frame: pawn.playerID) {

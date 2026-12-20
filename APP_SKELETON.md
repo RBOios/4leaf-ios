@@ -805,3 +805,17 @@ WIN/LOSE, 흰 섬광과 무릎 꿇은 자세를 재생한 뒤 보드로
 - `UnitState.hasLeftStart`: 시작 칸 조우 예외는 미출발
   말끼리만 적용한다. 구버전 저장은 지나온 칸 수로
   추정해 읽는다.
+
+## 이동 조우/깜빡임/말판 경계 (2026-12-20, 빌드 #33 피드백)
+
+- `GameEngine.encounterCandidates`: 같은 칸 상대 말을
+  전부 수집하고 강제 전투 후보를 먼저 판정한다.
+  `encounterCheck`/`hasCellEncounter`/`battleAndEnd` 공용.
+- 후퇴는 중간 칸마다 조우 판정 후 남은 후퇴를 이어간다.
+- `returnToStart`는 hasLeftStart를 세운다.
+- `MoveSegment.moveState`: 경계 0.5, 걷기 0.34/페이드
+  0.16/나타남 0.16/걷기 0.34, 일반 이동 0.9초, 후퇴 0.8초.
+- `MoveSegment.cameraProgress`: 경계까지 카메라 고정,
+  사라져 있는 동안 이동, 나타난 뒤 고정.
+- 보드 체스맨 고정 배율 1.15(원본 OBS 크기 기준).
+  표시 높이 고정은 프레임마다 배율이 바뀌어 깜빡였다.
