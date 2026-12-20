@@ -1564,10 +1564,11 @@ struct MoveSegment {
             }
             return (to, Self.smooth((p - 0.5) * 2))
         }
-        let eased = Self.smooth(p)
+        // 칸마다 smoothstep으로 멈췄다 출발하면 동작이
+        // 불안정해 보인다. 일반 이동은 일정 속도로 걷는다.
         return (CGPoint(
-            x: from.x + (to.x - from.x) * eased,
-            y: from.y + (to.y - from.y) * eased), 1)
+            x: from.x + (to.x - from.x) * p,
+            y: from.y + (to.y - from.y) * p), 1)
     }
 
     // 카메라 이동 진행도. 이동과 같은 곡선으로 부드럽게
@@ -1575,7 +1576,7 @@ struct MoveSegment {
     // 현재 오프셋을 그대로 돌려줘 카메라가 고정되고,
     // 말이 화면에서 실제로 걷는 모습이 보인다.
     func cameraProgress(progress: CGFloat) -> CGFloat {
-        Self.smooth(min(1, max(0, progress)))
+        min(1, max(0, progress))
     }
 
     func progress(at now: Date) -> CGFloat {
@@ -2623,9 +2624,11 @@ struct BoardView: View {
             .offset(x: 1, y: 30)
             if let engine {
                 let player = engine.players[localPlayerID]
-                let unitIndex = min(
-                    max(0, selectedUnit), player.units.count - 1)
-                let members = player.units[unitIndex].members
+                // ABILITY 칸은 선택한 말의 합류 멤버만이 아니라
+                // 자기 파티 체스맨을 보여준다. 두 명을 넣으면
+                // 합류 전이어도 두 칸에 모두 나온다(빌드 #37
+                // 피드백). 원작 틀은 2칸이라 앞의 두 명까지다.
+                let members = player.roster
                 HStack(alignment: .top, spacing: 2) {
                     ForEach(0..<2, id: \.self) { slot in
                         abilitySlot(
@@ -3600,9 +3603,12 @@ struct BoardView: View {
     // 스프라이트는 뒤/옆/앞 세 방향뿐이라 오른쪽은 거울상이다.
     static func facing(nodeDirection: Int) -> Int? {
         switch nodeDirection {
-        case 0, 4, 5: return 1  // 왼쪽 계열: 옆 왼쪽
-        case 1, 2: return 3     // 오른쪽 계열: 옆 오른쪽
-        case 3: return 2        // 아래: 앞
+        case 0: return 0  // 위-왼쪽/위: 뒤
+        case 1: return 4  // 위-오른쪽: 뒤 거울상
+        case 2: return 3  // 오른쪽/아래-오른쪽: 옆 오른쪽
+        case 3: return 2  // 아래: 앞
+        case 4: return 5  // 아래-왼쪽: 앞 거울상
+        case 5: return 1  // 왼쪽/위-왼쪽: 옆 왼쪽
         default: return nil  // 12 더미, 13 시작
         }
     }
@@ -3612,10 +3618,17 @@ struct BoardView: View {
     // (오른쪽은 거울상), 곧장 위/아래로만 움직일 때만
     // 뒤/앞 슬롯을 쓴다.
     static func facing(dx: CGFloat, dy: CGFloat) -> Int {
-        if abs(dx) >= abs(dy) {
+        // 옆으로 이동하면 옆모습, 위로 이동하면 뒷모습,
+        // 아래로 이동하면 앞모습이다. 육각 한 칸의 대각선
+        // (108,48)은 옆 이동이고, 곧장 위/아래(0,96)만
+        // 뒤/앞이다.
+        if abs(dx) > abs(dy) {
             return dx >= 0 ? 3 : 1
         }
-        return dy < 0 ? 0 : 2
+        if dy < 0 {
+            return dx > 0 ? 4 : 0
+        }
+        return dx < 0 ? 5 : 2
     }
 
     // 노드 방향값으로 정한 말 방향. 없으면 nil이다.
@@ -3637,17 +3650,13 @@ struct BoardView: View {
         let toNode = graph.node(to)
         let fromCenter = MapData.center(x: fromNode.x, y: fromNode.y)
         let toCenter = MapData.center(x: toNode.x, y: toNode.y)
-        // 방향은 이동 방향 쪽을 본다. 옆으로 이동하면 옆을
-        // 보고 걷는다. 일반 이동은 도착 노드의 방향값을 쓰고,
-        // 후퇴/워프/귀환은 이동 벡터로 정한다.
-        if presentation.kind == .move,
-           let facing = nodeFacing(to) {
-            pawnFacings[key] = facing
-        } else {
-            pawnFacings[key] = Self.facing(
-                dx: toCenter.x - fromCenter.x,
-                dy: toCenter.y - fromCenter.y)
-        }
+        // 방향은 실제 화면 이동 벡터로 정한다. 노드 방향값은
+        // 위/위-왼쪽처럼 서로 다른 벡터를 같은 값으로 묶어,
+        // 이동 중에 쓰면 같은 방향인데 모습이 바뀌어 불안정해
+        // 보인다. 노드 방향값은 서 있을 때만 쓴다.
+        pawnFacings[key] = Self.facing(
+            dx: toCenter.x - fromCenter.x,
+            dy: toCenter.y - fromCenter.y)
         displayPositions[key] = from
         // 원작 이동: 사라지지 않고 중심에서 중심까지
         // 연속으로 걷는다. 주사위 칸수만큼 칸마다 반복한다.
@@ -4124,9 +4133,9 @@ struct BoardView: View {
                     DiceResourceImage(entry: "IMG/winBattle.spr",
                                       frame: 1)
                         .scaledToFit()
-                        .frame(width: 610, height: 180)
+                        .frame(width: 560, height: 178)
                 }
-                .position(x: boardSize.width / 2, y: 205)
+                .position(x: boardSize.width / 2, y: 218)
                 // BATTLE 글자 (winBattle.spr #0)
                 ZStack {
                     if store.uiFrame(entry: "IMG/winBattle.spr",
@@ -4145,9 +4154,9 @@ struct BoardView: View {
                 .position(x: boardSize.width / 2, y: 28)
                 // 양쪽 합계 (00에서 카운트업)
                 battleTotal(Int(battle.attackCountUp.rounded()))
-                    .position(x: boardSize.width / 2 - 145, y: 78)
+                    .position(x: boardSize.width / 2 - 145, y: 66)
                 battleTotal(Int(battle.defenseCountUp.rounded()))
-                    .position(x: boardSize.width / 2 + 145, y: 78)
+                    .position(x: boardSize.width / 2 + 145, y: 66)
                 if battle.resultWinSide == nil {
                     Text(battleSideName(battle, side: 0))
                         .font(.system(size: 13, weight: .bold))
@@ -4194,7 +4203,7 @@ struct BoardView: View {
                         .position(
                             x: boardSize.width / 2
                                 + (deathSide == 0 ? -145 : 145),
-                            y: 182)
+                            y: 187)
                 }
                 // 공격 직전 빛은 대좌/체스맨 위 최상위에 그린다.
                 // 체스맨 컨테이너 안에 두면 대좌/VS에 가려 안
@@ -4203,8 +4212,8 @@ struct BoardView: View {
                     battleGlowView(battle, side: glowSide, now: now)
                         .position(
                             x: boardSize.width / 2
-                                + (glowSide == 0 ? -78 : 78),
-                            y: 170)
+                                + (glowSide == 0 ? -145 : 145),
+                            y: 187)
                 }
                 // 공격 이펙트 펑: 공격 모션 중에 효과 OBS가
                 // 캐릭터 앞에서 터진다(video3/battle-dice.mp4
@@ -4214,8 +4223,8 @@ struct BoardView: View {
                         battle, side: attackingSide, now: now)
                         .position(
                             x: boardSize.width / 2
-                                + (attackingSide == 0 ? -72 : 72),
-                            y: 172)
+                                + (attackingSide == 0 ? -145 : 145),
+                            y: 187)
                 }
                 // 양쪽 주사위
                 diceGrid(battle.attackDice,
@@ -4285,6 +4294,94 @@ struct BoardView: View {
             .shadow(color: .black, radius: 3)
     }
 
+    // 전투 이펙트는 전부 원본 OBS 자원만 쓴다. 직접 그린
+    // 원/광선/번짐은 원본과 달라 쓰지 않는다. 자원이 없으면
+    // 아무것도 그리지 않는다.
+    // 발밑 원점은 대좌 윗면(컨테이너 y 107)에 맞춘다.
+    private var battleFoot: CGPoint { CGPoint(x: 110, y: 107) }
+    private var battleSpriteScale: CGFloat { 1.3 }
+
+    // 참가자(또는 배치 몬스터) 공격 슬롯 12의 종류 2 효과
+    // 레코드 전부. 시작 틱/길이/변이/dx/dy를 원본 그대로 쓴다.
+    private func battleEffectSteps(
+        _ battle: BattleScreenState, side: Int
+    ) -> [SpriteAnimation.EffectStep] {
+        let animations: [SpriteAnimation]
+        if let participant = battleParticipant(battle, side: side) {
+            animations = store.chessmanAnimations(participant)
+        } else if side == 1, let objectID = battle.keeperObjectID {
+            animations = store.effectAnimations(effectID: objectID)
+        } else {
+            return []
+        }
+        guard animations.indices.contains(12) else { return [] }
+        return animations[12].effects
+    }
+
+    private func battleAttackTotalTicks(
+        _ battle: BattleScreenState, side: Int
+    ) -> Int {
+        let animations: [SpriteAnimation]
+        if let participant = battleParticipant(battle, side: side) {
+            animations = store.chessmanAnimations(participant)
+        } else if side == 1, let objectID = battle.keeperObjectID {
+            animations = store.effectAnimations(effectID: objectID)
+        } else {
+            return 27
+        }
+        guard animations.indices.contains(12),
+              animations[12].totalTicks > 0
+        else { return 27 }
+        return animations[12].totalTicks
+    }
+
+    // 효과 OBS 프레임 하나를 발밑 원점 + 원본 dx/dy에,
+    // 프레임 앵커를 적용해 원본 배율로 그린다. 왼쪽 진영은
+    // 캐릭터와 같은 기준으로 거울상이다.
+    @ViewBuilder
+    private func battleEffectImage(
+        step: SpriteAnimation.EffectStep, localTick: Int,
+        side: Int
+    ) -> some View {
+        let effectAnimations = store.effectAnimations(
+            effectID: step.effectID)
+        let slot = effectAnimations.indices.contains(step.variant)
+            && effectAnimations[step.variant].isUsable
+            ? step.variant : 0
+        let frame: SpriteFrame? = {
+            if effectAnimations.indices.contains(slot),
+               effectAnimations[slot].isUsable,
+               let index = effectAnimations[slot].frameIndex(
+                   atTick: localTick, loop: false) {
+                return store.objectFrame(
+                    objectID: step.effectID, frameIndex: index)
+            }
+            return nil
+        }()
+        if let frame {
+            let scale = battleSpriteScale
+            let width = CGFloat(frame.width) * scale
+            let height = CGFloat(frame.height) * scale
+            let origin = CGPoint(
+                x: battleFoot.x + CGFloat(step.dx) * scale,
+                y: battleFoot.y + CGFloat(step.dy) * scale)
+            let centerX = origin.x
+                + CGFloat(frame.anchorX) * scale + width / 2
+            let centerY = origin.y
+                + CGFloat(frame.anchorY) * scale + height / 2
+            Image(uiImage: frame.image)
+                .resizable()
+                .interpolation(.none)
+                .frame(width: width, height: height)
+                .scaleEffect(x: side == 0 ? -1 : 1, y: 1)
+                .position(
+                    x: side == 0
+                        ? 2 * battleFoot.x - centerX : centerX,
+                    y: centerY)
+                .allowsHitTesting(false)
+        }
+    }
+
     @ViewBuilder
     private func battleDeathFlashView(
         _ battle: BattleScreenState, side: Int, now: Date
@@ -4292,54 +4389,25 @@ struct BoardView: View {
         let progress = battleDeathProgress(battle, side: side,
                                            now: now)
         if progress < 0.45 {
-            // 원본 슬롯 6~8(무릎 꿇은 자세)에 붙은 효과
-            // OBS 1112 변이 1의 흰 공 섬광. 없으면 원으로 대체.
-            let effectAnimations = store.effectAnimations(
-                effectID: 1112)
-            let frame: SpriteFrame? = {
-                if effectAnimations.indices.contains(1),
-                   effectAnimations[1].isUsable {
-                    let tick = Int(progress / 0.45
-                        * Double(max(1,
-                            effectAnimations[1].totalTicks - 1)))
-                    if let index = effectAnimations[1].frameIndex(
-                        atTick: tick, loop: false) {
-                        return store.objectFrame(
-                            objectID: 1112, frameIndex: index)
-                    }
-                }
-                return store.objectFrame(objectID: 1112,
-                                         frameIndex: 1)
-            }()
+            // 원본 패배 슬롯 7에 붙은 효과 OBS 1112 변이 1만
+            // 그린다. 그린 원/번짐은 쓰지 않는다.
+            let step = SpriteAnimation.EffectStep(
+                start: 0, duration: 15, effectID: 1112,
+                variant: 1, dx: -10, dy: -30)
             ZStack {
-                Circle()
-                    .fill(RadialGradient(
-                        colors: [.white, .white.opacity(0.6),
-                                 .clear],
-                        center: .center, startRadius: 4,
-                        endRadius: 70))
-                    .frame(width: 150, height: 150)
-                if let frame {
-                    Image(uiImage: frame.image)
-                        .resizable()
-                        .interpolation(.none)
-                        .scaledToFit()
-                        .frame(width: 150, height: 150)
-                }
+                battleEffectImage(
+                    step: step,
+                    localTick: Int(progress / 0.45 * 14),
+                    side: side)
             }
-            .opacity(1 - progress / 0.45 * 0.7)
+            .frame(width: 220, height: 170)
             .allowsHitTesting(false)
         }
     }
 
     private var battlePedestalFallback: some View {
-        VStack(spacing: 0) {
-            Rectangle().fill(Color(red: 0.25, green: 0.75,
-                                   blue: 0.35))
-                .frame(width: 200, height: 10)
-            Rectangle().fill(Color.gray.opacity(0.85))
-                .frame(width: 190, height: 44)
-        }
+        // 대좌 자원이 없으면 그려서 대체하지 않는다.
+        Color.clear.frame(width: 200, height: 54)
     }
 
     private func battleRollingProgress(
@@ -4348,8 +4416,6 @@ struct BoardView: View {
         guard battle.rollingSide == side,
               let started = battle.rollingStartedAt
         else { return nil }
-        // 주사위 한 개가 굴러가는 시간(눈 바뀜 8x0.07 + 착지
-        // 0.22). 개별로 하나씩 굴러간다.
         return min(1, now.timeIntervalSince(started)
                    / max(0.1, 0.78 * playbackSpeed))
     }
@@ -4360,7 +4426,8 @@ struct BoardView: View {
         let unit = battleUnit(battle, side: side)
         ZStack {
             if let unit {
-                // 참가자 외 멤버는 뒤쪽에 작게 세운다.
+                // 참가자 외 멤버는 뒤쪽에 작게 세운다. 발밑은
+                // 참가자와 같은 대좌 윗면에 맞춘다.
                 ForEach(Array(unit.members.enumerated()),
                         id: \.offset) { index, member in
                     let isParticipant = battleParticipant(
@@ -4372,44 +4439,37 @@ struct BoardView: View {
                             x: isParticipant ? 0
                                 : CGFloat(index - 1) * 52
                                     * (side == 0 ? -1 : 1),
-                            y: isParticipant ? 0 : 10)
+                            y: 0)
                         .opacity(isParticipant ? 1 : 0.9)
                 }
             } else {
                 // 말판 몬스터(배치 몬스터/소환 키퍼): DMO
-                // 오브젝트 스프라이트로 세우고, 없으면
-                // 이름표로 폴백한다.
-                VStack(spacing: 4) {
-                    if let objectID = battle.keeperObjectID,
-                       let frame = store.objectFrame(
-                           objectID: objectID,
-                           frameIndex: keeperFrameIndex(
-                               battle, objectID: objectID,
-                               now: now)) {
-                        Image(uiImage: frame.image)
-                            .resizable()
-                            .interpolation(.none)
-                            .scaledToFit()
-                            .frame(height: 120)
-                    } else {
-                        Image(systemName: "pawprint.fill")
-                            .font(.system(size: 54))
-                            .foregroundStyle(.white)
-                            .shadow(color: .red, radius: 5)
-                    }
-                    Text(battle.keeperName ?? "몬스터")
-                        .font(.system(size: 16, weight: .heavy))
-                        .foregroundStyle(.white)
-                        .shadow(color: .black, radius: 2)
+                // 오브젝트 스프라이트를 대좌 윗면에 세운다.
+                if let objectID = battle.keeperObjectID,
+                   let frame = store.objectFrame(
+                       objectID: objectID,
+                       frameIndex: keeperFrameIndex(
+                           battle, objectID: objectID,
+                           now: now)) {
+                    let scale = battleSpriteScale
+                    let width = CGFloat(frame.width) * scale
+                    let height = CGFloat(frame.height) * scale
+                    let centerX = battleFoot.x
+                        + CGFloat(frame.anchorX) * scale + width / 2
+                    let centerY = battleFoot.y
+                        + CGFloat(frame.anchorY) * scale + height / 2
+                    Image(uiImage: frame.image)
+                        .resizable()
+                        .interpolation(.none)
+                        .frame(width: width, height: height)
+                        .position(x: centerX, y: centerY)
                 }
-                .rotationEffect(.degrees(
-                    battleDeathRotation(battle, side: side, now: now)))
-                .opacity(battleDeathOpacity(battle, side: side,
-                                            now: now))
-                .offset(y: battleDeathSink(battle, side: side,
-                                           now: now))
+                Text(battle.keeperName ?? "몬스터")
+                    .font(.system(size: 16, weight: .heavy))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black, radius: 2)
+                    .position(x: battleFoot.x, y: 150)
             }
-            // 공격 직전 빛은 battleScreenView 최상위에서 그린다.
         }
         .frame(width: 220, height: 170)
     }
@@ -4429,42 +4489,25 @@ struct BoardView: View {
     private func battleGlowView(_ battle: BattleScreenState,
                                 side: Int, now: Date) -> some View {
         if let progress = battleGlowProgress(battle, side: side,
-                                             now: now) {
-            // 작은 빛이 캐릭터 앞에 나타났다 사라진다
-            // (video3/battle-light.mp4). 큰 광선/번짐으로
-            // 키우지 않는다. 나타났다 사라지는 곡선이라
-            // 시작과 끝에서는 보이지 않는다.
-            let alpha = sin(progress * .pi)
+                                             now: now),
+           let step = battleEffectSteps(battle, side: side).first {
+            // 캐릭터 앞 빛은 원본 공격 효과 OBS의 첫 레코드를
+            // 그대로 재생한다. 직접 그린 반짝임은 쓰지 않는다.
             ZStack {
-                Circle()
-                    .fill(RadialGradient(
-                        colors: [.white,
-                                 Color(red: 0.75, green: 0.9,
-                                       blue: 1).opacity(0.85),
-                                 .clear],
-                        center: .center, startRadius: 1,
-                        endRadius: 34))
-                    .frame(width: 72, height: 72)
-                Capsule()
-                    .fill(Color.white.opacity(0.9))
-                    .frame(width: 46, height: 5)
-                Capsule()
-                    .fill(Color.white.opacity(0.7))
-                    .frame(width: 5, height: 34)
+                battleEffectImage(
+                    step: step,
+                    localTick: Int(progress
+                        * Double(max(1, step.duration - 1))),
+                    side: side)
             }
-            .scaleEffect(0.55 + 0.55 * alpha)
-            .opacity(alpha)
-            .frame(width: 80, height: 80)
+            .frame(width: 220, height: 170)
             .allowsHitTesting(false)
         }
     }
 
     // 공격 모션 중 이펙트 펑. 공격 슬롯 12의 종류 2 효과
-    // OBS를 공격 진행도에 맞춰 캐릭터 앞에서 재생한다.
-    // 원본에서는 효과 시작 틱이 공격 중간(총 27틱 중 12틱
-    // 부근, SPRITE_DATA.md)이라 앞부분에서는 작게, 중간에
-    // 가장 크게 터지게 한다. 배치 몬스터는 자기 OBS의
-    // 공격 슬롯 효과를 쓴다.
+    // 레코드를 전부, 원본 시작 틱/길이/dx/dy 그대로 재생한다.
+    // 첫 레코드만 쓰거나 그린 원을 겹치면 원본과 달라진다.
     @ViewBuilder
     private func battleAttackEffectView(
         _ battle: BattleScreenState, side: Int, now: Date
@@ -4473,96 +4516,26 @@ struct BoardView: View {
             let progress = min(1, max(0,
                 now.timeIntervalSince(started)
                 / max(0.1, battle.attackDuration)))
-            let participant = battleParticipant(battle, side: side)
-            let effect = participant.flatMap {
-                battleGlowEffect(member: $0, progress: progress)
-            } ?? battleKeeperAttackEffect(
-                battle, side: side, progress: progress)
-            let burst = sin(min(1, max(0,
-                (progress - 0.25) / 0.75)) * .pi)
+            let totalTicks = battleAttackTotalTicks(
+                battle, side: side)
+            let tick = Int(progress * Double(totalTicks))
             ZStack {
-                Circle()
-                    .fill(RadialGradient(
-                        colors: [.white,
-                                 Color.orange.opacity(0.85),
-                                 Color.red.opacity(0.35),
-                                 .clear],
-                        center: .center, startRadius: 2,
-                        endRadius: 62))
-                    .frame(width: 132, height: 132)
-                if let effect {
-                    Image(uiImage: effect.image)
-                        .resizable()
-                        .interpolation(.none)
-                        .scaledToFit()
-                        .frame(width: 150, height: 150)
-                        .scaleEffect(x: side == 0 ? -1 : 1, y: 1)
+                ForEach(
+                    Array(battleEffectSteps(battle, side: side)
+                        .enumerated()),
+                    id: \.offset) { _, step in
+                    if tick >= step.start,
+                       tick < step.start + step.duration {
+                        battleEffectImage(
+                            step: step,
+                            localTick: tick - step.start,
+                            side: side)
+                    }
                 }
             }
-            .scaleEffect(0.6 + 0.55 * burst)
-            .opacity(burst)
-            .frame(width: 160, height: 160)
+            .frame(width: 220, height: 170)
             .allowsHitTesting(false)
         }
-    }
-
-    private func battleKeeperAttackEffect(
-        _ battle: BattleScreenState, side: Int, progress: Double
-    ) -> SpriteFrame? {
-        guard side == 1, let objectID = battle.keeperObjectID
-        else { return nil }
-        let animations = store.effectAnimations(effectID: objectID)
-        guard animations.indices.contains(12),
-              let step = animations[12].effects.first
-        else { return nil }
-        let effectAnimations = store.effectAnimations(
-            effectID: step.effectID)
-        let slot = effectAnimations.indices.contains(step.variant)
-            && effectAnimations[step.variant].isUsable
-            ? step.variant : 0
-        if effectAnimations.indices.contains(slot),
-           effectAnimations[slot].isUsable {
-            let total = effectAnimations[slot].totalTicks
-            let tick = Int(progress * Double(max(1, total - 1)))
-            if let frame = effectAnimations[slot].frameIndex(
-                atTick: tick, loop: false) {
-                return store.objectFrame(objectID: step.effectID,
-                                         frameIndex: frame)
-            }
-        }
-        return nil
-    }
-
-    // 참가자 공격 슬롯 12의 종류 2 효과 OBS 프레임. 진행도에
-    // 비례해 효과 쪽 슬롯(변이, 없으면 0번)을 재생한다.
-    private func battleGlowEffect(
-        member: Chessman, progress: Double
-    ) -> SpriteFrame? {
-        let animations = store.chessmanAnimations(member)
-        guard animations.indices.contains(12),
-              let step = animations[12].effects.first
-        else { return nil }
-        let effectAnimations = store.effectAnimations(
-            effectID: step.effectID)
-        let slot = effectAnimations.indices.contains(step.variant)
-            && effectAnimations[step.variant].isUsable
-            ? step.variant : 0
-        if effectAnimations.indices.contains(slot),
-           effectAnimations[slot].isUsable {
-            let total = effectAnimations[slot].totalTicks
-            let tick = Int(progress * Double(max(1, total - 1)))
-            if let frame = effectAnimations[slot].frameIndex(
-                atTick: tick, loop: false) {
-                return store.objectFrame(objectID: step.effectID,
-                                         frameIndex: frame)
-            }
-        }
-        let count = store.effectFrameCount(effectID: step.effectID)
-        guard count > 0 else { return nil }
-        let frame = min(count - 1,
-                        Int(progress * Double(count)))
-        return store.objectFrame(objectID: step.effectID,
-                                 frameIndex: frame)
     }
 
     private func battleDeathProgress(
@@ -4638,21 +4611,23 @@ struct BoardView: View {
         _ battle: BattleScreenState, side: Int,
         member: Chessman, isParticipant: Bool, now: Date
     ) -> some View {
-        let height: CGFloat = isParticipant ? 132 : 96
         let frameIndex = battleFrameIndex(
             battle, side: side, member: member,
             isParticipant: isParticipant, now: now)
         if let frame = store.chessmanFrame(
             member, frameIndex: frameIndex) {
-            let width = height * CGFloat(frame.width)
-                / max(1, CGFloat(frame.height))
-            let scaleX = width / max(1, CGFloat(frame.width))
-            let scaleY = height / max(1, CGFloat(frame.height))
-            // 발밑 원점이 대좌 중심(컨테이너 중심 아래)에 오게 한다.
-            let foot = CGPoint(x: 110, y: 150)
-            let centerX = foot.x + CGFloat(frame.anchorX) * scaleX
+            // 프레임 높이에 맞춰 늘이면 공격/대기 전환마다
+            // 크기가 튄다. 원본 OBS 고정 배율로 그리고 발밑
+            // 원점을 대좌 윗면(battleFoot)에 맞춘다. 캐릭이
+            // 발판 아래에 있던 원인이다(빌드 #37 피드백).
+            let scale = isParticipant
+                ? battleSpriteScale : battleSpriteScale * 0.8
+            let width = CGFloat(frame.width) * scale
+            let height = CGFloat(frame.height) * scale
+            let foot = battleFoot
+            let centerX = foot.x + CGFloat(frame.anchorX) * scale
                 + width / 2
-            let centerY = foot.y + CGFloat(frame.anchorY) * scaleY
+            let centerY = foot.y + CGFloat(frame.anchorY) * scale
                 + height / 2
             // 원본 옆 대기 슬롯 1과 공격 슬롯 12는 왼쪽을 보는
             // 방향이다(샘플 렌더링 대조, 공격 프레임은 앵커가
@@ -5164,7 +5139,7 @@ struct BoardView: View {
     // 3틱=0.1초). 근거와 미확정은 SPRITE_DATA.md 참고.
     private func pawnFrameSelection(
         leader: Chessman, key: PawnKey, isMoving: Bool, now: Date,
-        walkProgress: CGFloat? = nil, defaultFacing: Int = 2
+        walkTime: Double? = nil, defaultFacing: Int = 2
     ) -> (frame: Int, flip: Bool) {
         // 마지막 이동 방향을 유지하고, 아직 이동한 적이 없으면
         // 서 있는 칸의 방향값을 쓴다.
@@ -5211,18 +5186,21 @@ struct BoardView: View {
             guard count > 0 else { return (0, flip) }
             return ((tick / 3) % count, flip)
         }
+        // 같은 방향 슬롯만 쓴다. 다른 방향으로 폴백하면
+        // 이동 중에 앞/옆/뒤 모습이 갑자기 바뀐다.
         let candidates = isMoving
-            ? [3 + direction, direction, 5, 4, 3, 2, 1, 0]
-            : [direction, 3 + direction, 2, 1, 0, 5, 4, 3]
+            ? [3 + direction, direction]
+            : [direction, 3 + direction]
         for slot in candidates
         where animations.indices.contains(slot)
             && animations[slot].isUsable {
-            // 걷기 이동은 한 칸 진행도에 걷기 한 주기를 맞춰
-            // 발이 땅에서 미끄러지지 않게 한다.
+            // 걷기 프레임은 구간 시작 절대 시각 기준으로
+            // 이어진다. 칸마다 진행도 0으로 되돌리면 다리
+            // 동작이 칸 경계에서 튄다.
             let atTick: Int
-            if isMoving, let walkProgress {
-                atTick = Int(walkProgress
-                             * CGFloat(animations[slot].totalTicks))
+            if isMoving, let walkTime {
+                atTick = Int(walkTime * 30)
+                    + key.player * 7 + key.unitID * 3
             } else {
                 atTick = tick
             }
@@ -5402,7 +5380,7 @@ struct BoardView: View {
                 let opacity: CGFloat
                 let scale: CGFloat
                 let isMoving: Bool
-                let walkProgress: CGFloat?
+                let walkTime: Double?
             }
             var pawns: [PawnDraw] = []
             for player in engine.players {
@@ -5414,7 +5392,7 @@ struct BoardView: View {
                     var opacity: CGFloat = 1
                     var pawnScale: CGFloat = 1
                     var isMoving = false
-                    var walkProgress: CGFloat? = nil
+                    var walkTime: Double? = nil
                     if let segment = activeSegment, segment.key == key,
                        segment.fade {
                         isMoving = true
@@ -5424,7 +5402,9 @@ struct BoardView: View {
                             progress: raw)
                         center = state.center
                         opacity = state.opacity
-                        walkProgress = raw
+                        walkTime = segment.start
+                            .timeIntervalSinceReferenceDate
+                            + Double(raw) * segment.duration
                         // 몬스터 칸에서는 비켜 지나가지 않는다.
                         // 그 칸에 도착해 전투로 멈춘다(엔진 조우
                         // 판정). 옆으로 비키는 연출은 뚫고
@@ -5441,7 +5421,7 @@ struct BoardView: View {
                         displayRef: displayRef, center: center,
                         opacity: opacity, scale: pawnScale,
                         isMoving: isMoving,
-                        walkProgress: walkProgress))
+                        walkTime: walkTime))
                 }
             }
             // 같은 칸 정지 말들의 중심 기준 오프셋. 이동 중인
@@ -5493,7 +5473,7 @@ struct BoardView: View {
                 let selection = pawnFrameSelection(
                     leader: pawn.unit.leader, key: pawn.key,
                     isMoving: pawn.isMoving, now: now,
-                    walkProgress: pawn.walkProgress,
+                    walkTime: pawn.walkTime,
                     defaultFacing: nodeFacing(pawn.displayRef) ?? 2)
                 if let frame = store.chessmanFrame(
                     pawn.unit.leader, frameIndex: selection.frame) {

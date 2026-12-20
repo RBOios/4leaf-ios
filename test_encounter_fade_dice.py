@@ -303,7 +303,7 @@ def test_swift_source():
     assert "glowDuration = 0.45 * playbackSpeed" in swift
     assert "await wait(0.45)" in swift
     assert "battleAttackEffectView" in swift
-    assert "battleKeeperAttackEffect" in swift
+    assert "battleEffectSteps" in swift
     # 주사위 소리는 굴러가는 소리(3001)만, 전기 소리
     # (0000)는 쓰지 않는다.
     sound_path = os.path.join(os.path.dirname(swift_path),
@@ -336,7 +336,7 @@ def test_swift_source():
     assert "let spriteScale: CGFloat = 1.15 * pawn.scale" in swift
     assert "encounterCandidates" in engine
     assert "후퇴 중간 칸도 그냥 지나가지 않는다" in engine
-    assert "to.x - from.x) * eased" in swift
+    assert "to.x - from.x) * p" in swift
     # 이동 주사위는 개별로 하나씩 튀어 나온다.
     assert "rollingIndex" in swift
     assert "for index in presentation.rolls.indices" in swift

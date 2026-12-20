@@ -132,9 +132,11 @@ def test_cell_offsets():
 
 def facing(dx, dy):
     """Swift facing(dx:dy:) 미러(방향값 없을 때 추정)."""
-    if abs(dx) >= abs(dy):
+    if abs(dx) > abs(dy):
         return 3 if dx >= 0 else 1
-    return 0 if dy < 0 else 2
+    if dy < 0:
+        return 4 if dx > 0 else 0
+    return 5 if dx < 0 else 2
 
 
 def test_facing():

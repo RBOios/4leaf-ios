@@ -71,21 +71,23 @@ def test_move_fade():
 
 def facing_from_node_direction(direction):
     """Swift facing(nodeDirection:) 미러."""
-    return {0: 1, 1: 3, 2: 3, 3: 2, 4: 1, 5: 1}.get(direction)
+    return {0: 0, 1: 4, 2: 3, 3: 2, 4: 5, 5: 1}.get(direction)
 
 
 def facing_from_vector(dx, dy):
     """Swift facing(dx:dy:) 미러."""
-    if abs(dx) >= abs(dy):
+    if abs(dx) > abs(dy):
         return 3 if dx >= 0 else 1
-    return 0 if dy < 0 else 2
+    if dy < 0:
+        return 4 if dx > 0 else 0
+    return 5 if dx < 0 else 2
 
 
 def test_facing():
-    # 옆으로 이동하면 옆을 보고 걷는다. 왼쪽 계열은 옆
-    # 왼쪽(1), 오른쪽 계열은 옆 오른쪽(3), 아래만 앞(2)이다.
+    # 노드 방향값은 서 있을 때 여섯 방향으로 나눈다.
+    # 위는 뒤, 옆은 옆모습, 아래는 앞이다.
     facings = [facing_from_node_direction(d) for d in range(6)]
-    assert facings == [1, 3, 3, 2, 1, 1], facings
+    assert facings == [0, 4, 3, 2, 5, 1], facings
     assert facing_from_node_direction(12) is None
     assert facing_from_node_direction(13) is None
     # 한 칸 이동 화면 벡터 ((x-y)*108, (x+y)*48) 여덟 가지가
@@ -359,7 +361,23 @@ def test_battle_facing():
         assert swift.index("glowSide = side") < \
             swift.index("attackingSide = side")
         assert "battleGlowView" in swift
-        assert "effects.first" in swift
+        assert "battleEffectSteps" in swift
+        # 전투 이펙트는 원본 OBS만 쓴다. 그린 원/광선 없음.
+        effect_src = swift.split(
+            "private func battleEffectSteps")[1].split(
+            "private func battleDeathProgress")[0]
+        assert "Circle()" not in effect_src
+        assert "Capsule()" not in effect_src
+        assert "RadialGradient" not in effect_src
+        assert "step.dx" in effect_src and "step.dy" in effect_src
+        # 캐릭 발밑이 대좌 윗면에 맞는다.
+        assert "CGPoint(x: 110, y: 107)" in swift
+        assert "let foot = CGPoint(x: 110, y: 150)" not in swift
+        # ABILITY 칸은 파티 전원을 보여준다.
+        assert "let members = player.roster" in swift
+        # 이동은 일정 속도, 방향은 실제 벡터 기준이다.
+        assert "to.x - from.x) * p" in swift
+        assert "pawnFacings[key] = Self.facing(" in swift
         sound_path = os.path.join(os.path.dirname(swift_path),
                                   "SoundManager.swift")
         if os.path.exists(sound_path):
