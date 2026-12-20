@@ -924,7 +924,8 @@ def test_stage_fits_device_resolution_and_keeper_image():
 
 def test_diagnostic_log_file():
     # 진단 로그: 게임 시작 시 자동 생성 + 상시 기록 + 공유.
-    # 전체 용량은 10MB를 넘지 않고, 방 패스워드는 넣지 않는다.
+    # 파일은 4leaf-log.txt 하나만 두고 새로 켜면 덮어쓴다.
+    # 용량은 10MB를 넘지 않고, 방 패스워드는 넣지 않는다.
     app = _swift_source("FourLeafApp.swift")
     if app is None:
         return
@@ -934,9 +935,13 @@ def test_diagnostic_log_file():
     assert "GameLogStore.recordAction(" in app
     assert "GameLogStore.appendSnapshot(" in app
     assert "GameLogStore.currentLogFile()" in app
-    assert "pruneOldLogsLocked" in app
+    assert 'static let fileName = "4leaf-log.txt"' in app
+    assert "removeLegacyLogsLocked" in app
+    assert "pruneOldLogsLocked" not in app
+    # 시간별 파일명을 새로 만들지 않는다.
+    assert "yyyyMMdd-HHmmss-SSS" not in app
     assert "로그 10MB 상한으로 오래된 앞부분 삭제" in app
-    assert "4leaf-log-" in app
+    assert 'hasPrefix("4leaf-log-")' in app  # 예전 로그 정리용
     assert '"logs", isDirectory: true' in app
     assert "[엔진 전체 상태 JSON]" in app
     assert "[행동 기록]" in app and "[이벤트 기록]" in app

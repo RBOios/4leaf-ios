@@ -235,6 +235,9 @@ def test_swift_source():
     # (특수 대사 취소 경로에만 false 대입이 있다).
     assert engine.count("context.attackerValkyrie = false") == 1
     assert "context.usedCardPlayers = []" not in engine
+    # 워프는 한 번만 발동한다(쌍 워프 A↔B 왕복 방지).
+    assert "chain <= 1" in engine
+    assert "chain <= 16" not in engine
     print("OK  Swift 소스 정적 확인")
 
 

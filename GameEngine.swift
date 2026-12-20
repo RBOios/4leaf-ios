@@ -2434,7 +2434,8 @@ struct GameEngine {
             encounterCheck(player: player, rest: rest)
         case .afterWarp(let player):
             // 워프 도착 칸도 착지 칸이다. 조우 판정과 도착
-            // 타일 효과(연속 워프 포함)를 land가 다시 적용한다.
+            // 타일 효과를 land가 다시 적용하되, 워프 자체는
+            // 재발동하지 않는다(쌍 워프 왕복 방지).
             land(player: player)
             execute(rest)
         case .afterLandMerge(let player):
@@ -2510,7 +2511,11 @@ struct GameEngine {
             let node = graph.node(players[player].position)
             let target = graph.linkTarget(node)
             let chain = (consecutiveWarpCount ?? 0) + 1
-            if graph.contains(target), chain <= 16 {
+            // 워프는 한 번만 발동한다. 워프1/워프3은 같은 종류끼리
+            // 쌍으로 연결돼 있어 도착 칸에서 다시 발동하면 A↔B를
+            // 왕복한다(실기기 로그 16회 반복 확인). 도착 칸이
+            // 워프 타일이어도 재발동하지 않고 착지로 마감한다.
+            if graph.contains(target), chain <= 1 {
                 consecutiveWarpCount = chain
                 let from = players[player].position
                 players[player].position = target

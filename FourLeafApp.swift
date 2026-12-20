@@ -1794,20 +1794,22 @@ enum SaveStore {
 // MARK: - 진단 로그 파일
 //
 // 원본 게임에는 없는 iOS 진단 기능이다. 게임을 켜면
-// Documents/logs/에 로그 파일이 자동으로 생기고, 앱 상태,
+// Documents/logs/4leaf-log.txt 하나만 자동으로 생기고, 앱 상태,
 // dice.pak 불러오기, 보드 진입, 게임 시작/이어하기, 모든
 // 행동과 이벤트, 저장 결과, 오류가 같은 파일에 계속 쌓인다.
-// 로그 전체 용량은 10MB를 넘지 않는다. 오래된 로그 파일부터
-// 지우고, 그래도 넘으면 현재 파일의 오래된 앞부분을 잘라
-// 최신 기록을 남긴다. 방 패스워드 같은 비밀값은 넣지 않는다.
+// 새로 켜면 이전 로그를 덮어쓴다. 예전 시간별 로그 파일이
+// 남아 있으면 지워 로그 파일은 항상 하나만 둔다.
+// 로그 용량은 10MB를 넘지 않는다. 넘으면 파일의 오래된
+// 앞부분을 잘라 최신 기록을 남긴다.
+// 방 패스워드 같은 비밀값은 넣지 않는다.
 
 enum GameLogStore {
     static let maxBytes = 10 * 1024 * 1024
+    static let fileName = "4leaf-log.txt"
 
     private static let lock = NSLock()
     private static var sessionURL: URL?
     private static var sessionSize = 0
-    private static var otherLogsSize = 0
 
     // 앱 시작 시 한 번만 파일을 만든다. 이미 만들었으면
     // 같은 파일을 계속 쓴다.
@@ -1904,17 +1906,8 @@ enum GameLogStore {
             "logs", isDirectory: true)
         try FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: true)
-        let stamp = DateFormatter()
-        stamp.locale = Locale(identifier: "en_US_POSIX")
-        stamp.dateFormat = "yyyyMMdd-HHmmss-SSS"
-        let base = "4leaf-log-\(stamp.string(from: Date()))"
-        var url = directory.appendingPathComponent(base + ".txt")
-        var suffix = 2
-        while FileManager.default.fileExists(atPath: url.path) {
-            url = directory.appendingPathComponent(
-                "\(base)-\(suffix).txt")
-            suffix += 1
-        }
+        let url = directory.appendingPathComponent(fileName)
+        removeLegacyLogsLocked(in: directory, keeping: url)
         let version = Bundle.main.infoDictionary?[
             "CFBundleShortVersionString"] as? String ?? "?"
         let build = Bundle.main.infoDictionary?[
@@ -1928,19 +1921,15 @@ enum GameLogStore {
 
         """
         let data = Data(header.utf8)
+        // 같은 이름으로 덮어써 이전 실행 로그를 남기지 않는다.
         try data.write(to: url, options: [.atomic])
         sessionURL = url
         sessionSize = data.count
-        pruneOldLogsLocked()
         return url
     }
 
     private static func appendLocked(_ entry: Data) throws {
         let url = try ensureSessionLocked()
-        if otherLogsSize + sessionSize + entry.count > maxBytes {
-            // 지난 실행 로그부터 지워 현재 기록을 최대한 남긴다.
-            pruneOldLogsLocked(reserving: entry.count)
-        }
         if sessionSize + entry.count <= maxBytes {
             let handle = try FileHandle(forWritingTo: url)
             defer { try? handle.close() }
@@ -1978,39 +1967,19 @@ enum GameLogStore {
         sessionSize = combined.count
     }
 
-    // 지난 실행 로그를 오래된 것부터 지워 로그 폴더 전체가
-    // 10MB를 넘지 않게 한다.
-    private static func pruneOldLogsLocked(reserving: Int = 0) {
-        guard let sessionURL else { return }
-        let directory = sessionURL.deletingLastPathComponent()
+    // 예전 시간별 로그(4leaf-log-*.txt)를 지워 고정 이름
+    // 로그 파일 하나만 남긴다.
+    private static func removeLegacyLogsLocked(in directory: URL,
+                                               keeping url: URL) {
         guard let files = try? FileManager.default.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: [.fileSizeKey,
-                                         .contentModificationDateKey],
+            at: directory, includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles])
         else { return }
-        var others: [(url: URL, size: Int, modified: Date)] = []
         for file in files
         where file.pathExtension == "txt"
             && file.lastPathComponent.hasPrefix("4leaf-log-")
-            && file != sessionURL {
-            let values = try? file.resourceValues(
-                forKeys: [.fileSizeKey,
-                          .contentModificationDateKey])
-            others.append((
-                file,
-                values?.fileSize ?? 0,
-                values?.contentModificationDate ?? .distantPast))
-        }
-        others.sort { $0.modified < $1.modified }
-        otherLogsSize = others.reduce(0) { $0 + $1.size }
-        var total = sessionSize + reserving + otherLogsSize
-        for other in others where total > maxBytes {
-            if (try? FileManager.default.removeItem(
-                at: other.url)) != nil {
-                total -= other.size
-                otherLogsSize -= other.size
-            }
+            && file != url {
+            try? FileManager.default.removeItem(at: file)
         }
     }
 
