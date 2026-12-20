@@ -2579,6 +2579,7 @@ struct BattleScreenState {
     let attackerUnitID: Int
     let defenderPlayer: Int?
     let defenderUnitID: Int?
+    let keeperID: Int?
     let keeperName: String?
     let keeperDefenseDice: Int
     let keeperObjectID: Int?
@@ -2630,6 +2631,7 @@ struct BattleScreenState {
         attackerUnitID = context.attackerUnitID
         defenderPlayer = context.defenderPlayer
         defenderUnitID = context.defenderUnitID
+        keeperID = context.keeperID
         keeperName = context.keeperName
         keeperDefenseDice = context.keeperDefenseDice
         keeperObjectID = context.keeperObjectID
@@ -2644,6 +2646,37 @@ struct BattleScreenState {
             defenseCountUp = Double(
                 context.defenseRolls.reduce(0, +))
         }
+    }
+
+    // 연출 이벤트에 실린 상대 신원으로 만든다. 한 행동
+    // 안에서 전투가 연달아 이어지면 최종 엔진 단계는
+    // 마지막 전투라, 앞 전투 화면을 최종 단계로 만들면
+    // 상대가 겹쳐 같은 몬스터와 반복 전투해 보인다.
+    init?(presentation: PresentationEvent) {
+        guard presentation.battleKeeperName != nil
+                || presentation.battleDefenderPlayer != nil
+        else { return nil }
+        attacker = presentation.player
+        attackerUnitID = presentation.unitID ?? 0
+        defenderPlayer = presentation.battleDefenderPlayer
+        defenderUnitID = presentation.battleDefenderUnitID
+        keeperID = presentation.battleKeeperID
+        keeperName = presentation.battleKeeperName
+        keeperDefenseDice =
+            presentation.battleKeeperDefenseDice ?? 0
+        keeperObjectID = presentation.battleKeeperObjectID
+    }
+
+    func matches(_ presentation: PresentationEvent) -> Bool {
+        guard presentation.battleKeeperName != nil
+                || presentation.battleDefenderPlayer != nil
+        else { return true }
+        return attacker == presentation.player
+            && attackerUnitID == (presentation.unitID ?? attackerUnitID)
+            && defenderPlayer == presentation.battleDefenderPlayer
+            && defenderUnitID == presentation.battleDefenderUnitID
+            && keeperID == presentation.battleKeeperID
+            && keeperName == presentation.battleKeeperName
     }
 }
 
@@ -4867,8 +4900,21 @@ struct BoardView: View {
         }
         let engine = probe
         let newEvents = engine.events.filter { $0.id > before }
-        captureBattleOutcome(newEvents: newEvents,
-                             battleEnded: !isAwaitingBattle(probe))
+        // 전투 주사위가 있는 행동은 playSteps가 주사위
+        // 구간별로 결과를 캡처한다. 여기서 마지막 결과만
+        // 캡처하면 연달아 이어진 앞 전투 결과가 덮인다.
+        if !newEvents.contains(where: {
+            $0.presentation?.kind == .dice
+                && !($0.presentation?.secondaryRolls.isEmpty
+                     ?? true)
+        }) {
+            captureBattleOutcome(
+                newEvents: newEvents,
+                battleEnded: !isAwaitingBattle(probe)
+                    || newEvents.contains {
+                        $0.presentation?.kind == .battle
+                    })
+        }
         let steps = newEvents.filter { $0.presentation != nil }
         if steps.isEmpty {
             store.audio.play(cues: newEvents.compactMap(\.sound))
@@ -4907,7 +4953,7 @@ struct BoardView: View {
         playbackGeneration += 1
         let generation = playbackGeneration
         playbackTask = Task { @MainActor in
-            await playSteps(steps, trailingCues: trailingCues)
+            await playSteps(newEvents, trailingCues: trailingCues)
             // 취소된 옛 연출이 새 연출 상태를 덮지 않는다.
             if generation != playbackGeneration { return }
         }
@@ -5065,19 +5111,77 @@ struct BoardView: View {
     }
 
     @MainActor
-    private func playSteps(_ steps: [GameEvent],
+    private func playSteps(_ events: [GameEvent],
                            trailingCues: [SoundCue]) async {
-        for event in steps {
+        // 한 행동 안에서 전투가 연달아 이어질 수 있다.
+        // 예: 리치와 14대14 동점 재대결로 이긴 뒤 랜덤
+        // 타일 4칸 전진 중 아지다하카와 다시 전투가
+        // 시작되면 최종 엔진 단계는 아지다하카 전투다.
+        // 최종 단계만 보고 앞 전투 결과/죽는 연출을
+        // 건너뛰면 리치 화면 그대로 세 번 굴려 세 번째에
+        // 죽는 것처럼 보인다. 그래서 전투 주사위마다
+        // 다음 전투 시작/주사위 전까지의 결과 구간을
+        // 따로 캡처해, 동점 대사와 격파 결과를 그
+        // 전투 화면에서 먼저 보여준다.
+        // 대응 카드 결정을 기다리며 끝난 앞 행동의
+        // 전투 결과 구간은 다음 행동으로 이어진다.
+        let carriedOutcome = battleScreen != nil
+            && pendingBattleTotals != nil
+        var playedBattleDice = carriedOutcome
+        var battleOutcomeShown = !carriedOutcome
+        if !carriedOutcome {
+            pendingBattleTotals = nil
+            pendingBattleResult = nil
+        }
+        for (index, event) in events.enumerated() {
             if skipRequested || Task.isCancelled { break }
-            guard let presentation = event.presentation else { continue }
-            // 전투가 끝난 뒤의 단계(후진/귀환/이동/승리 등)는
-            // 죽는 연출과 결과를 BATTLE 화면에서 먼저 보여주고
-            // 보드로 돌아가 재생한다.
-            if battleScreen != nil,
-               presentation.kind != .battle,
-               presentation.kind != .dice,
-               presentation.kind != .card,
-               let engine, !isAwaitingBattle(engine) {
+            guard let presentation = event.presentation else {
+                continue
+            }
+            let isBattleDice = presentation.kind == .dice
+                && !presentation.secondaryRolls.isEmpty
+            if battleScreen != nil, playedBattleDice,
+               !battleOutcomeShown {
+                if isBattleDice {
+                    // 동점 재대결이면 대사만 보여주고 같은
+                    // 화면에서 다시 굴린다. 상대가 바뀐
+                    // 주사위면 앞 전투 결과를 닫고 연다.
+                    let totals = pendingBattleTotals
+                    let isTie = totals.map { $0.0 == $0.1 }
+                        ?? false
+                    let sameBattle = battleScreen?
+                        .matches(presentation) ?? true
+                    if isTie, sameBattle {
+                        await showBattleResultThenClose(
+                            closeAfter: false)
+                    } else if !sameBattle {
+                        await showBattleResultThenClose()
+                    }
+                    if skipRequested || Task.isCancelled {
+                        break
+                    }
+                    battleOutcomeShown = true
+                } else if presentation.kind != .card
+                            || (presentation.label?
+                                .contains("획득") ?? false) {
+                    // 타일/이동/다음 전투 시작 등 보드
+                    // 단계로 넘어가기 전에 앞 전투의
+                    // WIN/LOSE와 죽는 연출을 보여주고
+                    // 닫는다. 최종 단계가 다음 전투
+                    // 대기 중이어도 마찬가지다.
+                    await showBattleResultThenClose()
+                    if skipRequested || Task.isCancelled {
+                        break
+                    }
+                    battleOutcomeShown = true
+                }
+            } else if battleScreen != nil,
+                      presentation.kind != .battle,
+                      presentation.kind != .dice,
+                      presentation.kind != .card,
+                      let engine, !isAwaitingBattle(engine) {
+                // 주사위 없이 끝난 전투(자폭/무효화 등)의
+                // 기존 경로다.
                 await showBattleResultThenClose()
                 if skipRequested || Task.isCancelled { break }
             }
@@ -5089,6 +5193,13 @@ struct BoardView: View {
                 store.audio.play(sound)
             }
             await playStep(presentation)
+            if isBattleDice {
+                playedBattleDice = true
+                battleOutcomeShown = false
+                captureBattleOutcomeSegment(
+                    events: events, diceIndex: index,
+                    presentation: presentation)
+            }
         }
         // 뒤에 보드 연출 단계가 없어도(키퍼 격파 뒤 턴 종료 등)
         // 결과와 죽는 연출을 먼저 보여주고 BATTLE을 닫는다.
@@ -5112,6 +5223,43 @@ struct BoardView: View {
         }
         finishPlaybackSideEffects()
         processPendingRoomMessages()
+    }
+
+    // 전투 주사위 한 번의 결과 구간만 캡처한다. 대응
+    // 카드로 바뀐 최종 합계와 격파/무효화/자폭/동점
+    // 대사를 다음 전투 시작이나 다음 전투 주사위
+    // 전까지에서 찾는다.
+    private func captureBattleOutcomeSegment(
+        events: [GameEvent], diceIndex: Int,
+        presentation: PresentationEvent) {
+        pendingBattleTotals = (
+            presentation.primaryTotal
+                ?? presentation.rolls.reduce(0, +),
+            presentation.secondaryTotal
+                ?? presentation.secondaryRolls.reduce(0, +))
+        pendingBattleResult = nil
+        for event in events.dropFirst(diceIndex + 1) {
+            if let next = event.presentation,
+               next.kind == .battle
+                || (next.kind == .dice
+                    && !next.secondaryRolls.isEmpty) {
+                break
+            }
+            if let totals = Self.parseBattleTotals(event.text) {
+                pendingBattleTotals = totals
+            }
+            let text = event.text
+            if text.contains("자폭으로 양쪽 모두") {
+                pendingBattleResult =
+                    "자폭! 양쪽 모두 시작 지점으로"
+            } else if text.contains("전투 무효화") {
+                pendingBattleResult = "전투 무효화"
+            } else if text.contains("격파")
+                        || text.contains("승부가 안 나겠소")
+                        || text.contains("전투 동점") {
+                pendingBattleResult = text
+            }
+        }
     }
 
     @MainActor
@@ -5217,7 +5365,7 @@ struct BoardView: View {
     private func playBattleDice(
         _ presentation: PresentationEvent
     ) async {
-        ensureBattleScreen()
+        ensureBattleScreen(presentation: presentation)
         guard var battle = battleScreen else { return }
         // 동점 다시 굴리기면 합계를 00으로 되돌리고 같은 순서를
         // 다시 재생한다(엔진이 자동으로 다시 굴린 상태다).
@@ -5662,7 +5810,7 @@ struct BoardView: View {
     private func playHighlight(_ presentation: PresentationEvent) async {
         // 전투 시작: BATTLE 화면으로 전환한다. 합계는 00부터다.
         if presentation.kind == .battle {
-            ensureBattleScreen()
+            ensureBattleScreen(presentation: presentation)
             if var battle = battleScreen {
                 battle.attackTotal = nil
                 battle.defenseTotal = nil
@@ -5794,7 +5942,19 @@ struct BoardView: View {
 
     // 전투 연출 단계에 도착했을 때 BATTLE 화면을 연다. 이동
     // 연출이 만나는 칸까지 재생된 뒤에만 호출된다.
-    private func ensureBattleScreen() {
+    private func ensureBattleScreen(
+        presentation: PresentationEvent? = nil) {
+        if let presentation,
+           let fromEvent = BattleScreenState(
+               presentation: presentation) {
+            // 연출 구간 상대가 지금 화면과 다르면 그
+            // 구간의 상대로 교체한다. 최종 엔진 단계는
+            // 마지막 전투라 앞 전투에 쓰면 안 된다.
+            if battleScreen?.matches(presentation) != true {
+                battleScreen = fromEvent
+            }
+            return
+        }
         if battleScreen == nil {
             battleScreen = makeBattleScreenFromPhase()
         }
@@ -5965,7 +6125,20 @@ struct BoardView: View {
         else { return }
         pendingBattleTotals = nil
         pendingBattleResult = nil
-        for event in newEvents.reversed() {
+        // 다음 전투 시작 뒤 결과까지 거꾸로 찾으면 앞
+        // 전투 화면에 다음 전투 결과가 붙는다. 앞 구간에
+        // 결과가 있으면 그 구간만 본다.
+        let beforeNextBattle = Array(newEvents.prefix {
+            $0.presentation?.kind != .battle
+        })
+        let hasOutcome = beforeNextBattle.contains {
+            Self.parseBattleTotals($0.text) != nil
+                || $0.text.contains("격파")
+                || $0.text.contains("전투 무효화")
+                || $0.text.contains("자폭으로 양쪽 모두")
+        }
+        let source = hasOutcome ? beforeNextBattle : newEvents
+        for event in source.reversed() {
             let text = event.text
             if pendingBattleTotals == nil,
                let totals = Self.parseBattleTotals(text) {
@@ -6010,7 +6183,8 @@ struct BoardView: View {
     // 후진/귀환은 그다음 보드에서 재생된다. 차이만큼 후퇴하고,
     // 차이 7 이상이면 시작 지점으로 돌아간다(기존 규칙).
     @MainActor
-    private func showBattleResultThenClose() async {
+    private func showBattleResultThenClose(
+        closeAfter: Bool = true) async {
         guard var battle = battleScreen else { return }
         if let totals = pendingBattleTotals {
             battle.attackTotal = totals.0
@@ -6098,9 +6272,18 @@ struct BoardView: View {
                 await wait(0.7)
             }
         }
-        battleScreen = nil
-        store.audio.cancelQueuedCues()
-        selectedBattleCardID = nil
+        if closeAfter {
+            battleScreen = nil
+            store.audio.cancelQueuedCues()
+            selectedBattleCardID = nil
+        } else {
+            // 동점 재대결: 같은 BATTLE 화면에서 다시
+            // 굴리므로 대사만 지우고 화면은 유지한다.
+            battleScreen?.resultText = nil
+            battleScreen?.resultWinSide = nil
+            battleScreen?.deathSide = nil
+            battleScreen?.deathStartedAt = nil
+        }
         pendingBattleTotals = nil
         pendingBattleResult = nil
     }

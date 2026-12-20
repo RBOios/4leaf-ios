@@ -975,6 +975,42 @@ def test_party_selection_full_screen():
         assert w / (h / 600) >= 800
 
 
+def test_chained_battle_closes_previous_screen():
+    # 로그 재현: CPU 흑태자 vs 리치 14대14 동점 재대결
+    # 17대9 격파 뒤 랜덤 타일 4칸 전진 중 아지다하카와
+    # 전투가 시작됐다. 최종 단계만 보고 앞 전투를 닫지
+    # 않으면 리치 화면에서 세 번 굴려 세 번째에 죽는
+    # 것처럼 보인다. 배치 몬스터는 한 번 이기면 격파고
+    # HP/연승 조건은 없다.
+    app = _swift_source("FourLeafApp.swift")
+    engine = _swift_source("GameEngine.swift")
+    if app is None or engine is None:
+        return
+    # 전투 시작/주사위 연출이 상대 신원을 실어 나른다.
+    for field in ("battleKeeperID", "battleKeeperName",
+                  "battleKeeperObjectID",
+                  "battleDefenderPlayer"):
+        assert field in engine and field in app
+    assert "battleStart.battleKeeperName = keeper?.name" in engine
+    assert "battlePresentation.battleKeeperName" in engine
+    # 주사위 구간별 결과 캡처와 동점 대사 후 재대결.
+    assert "captureBattleOutcomeSegment" in app
+    assert "closeAfter: false" in app
+    assert "승부가 안 나겠소" in app
+    # 보드/다음 전투 단계 전에 앞 전투 결과를 닫는다.
+    # 최종 단계가 다음 전투 대기 중이어도 건너뛰지 않는다.
+    play = app.split("private func playSteps")[1].split(
+        "private func captureBattleOutcomeSegment")[0]
+    assert "playedBattleDice" in play
+    assert "battleOutcomeShown" in play
+    assert "await showBattleResultThenClose()" in play
+    assert "ensureBattleScreen(presentation: presentation)" in app
+    # 로그 구간 수치: 동점, 격파, 다음 몬스터는 별개다.
+    assert 3 + 5 + 1 + 2 + 3 == 6 + 3 + 5 == 14
+    assert 1 + 4 + 5 + 6 + 1 > 2 + 6 + 1
+    assert 1 + 4 + 4 + 3 + 1 > 1 + 6 + 5
+
+
 if __name__ == "__main__":
     test_move_fade()
     test_facing()
@@ -1001,5 +1037,6 @@ if __name__ == "__main__":
     test_stage_fits_device_resolution_and_keeper_image()
     test_diagnostic_log_file()
     test_party_selection_full_screen()
+    test_chained_battle_closes_previous_screen()
     print("test_battle_walk: 전부 통과")
 

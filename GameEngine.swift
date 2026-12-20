@@ -988,6 +988,18 @@ struct PresentationEvent: Equatable, Codable {
     var secondaryFixedDice: Bool? = nil
     var primaryFixedDiceCount: Int? = nil
     var secondaryFixedDiceCount: Int? = nil
+    // 한 행동 안에서 전투가 연달아 이어질 때(격파 뒤 타일
+    // 이동으로 다음 몬스터 조우 등) 각 BATTLE 화면이 어느
+    // 상대인지 구분한다. 최종 엔진 단계만 보면 앞 전투
+    // 화면에 다음 몬스터가 겹쳐 같은 몬스터와 반복
+    // 전투하는 것처럼 보인다. 구버전 저장에는 없어
+    // 옵셔널이다.
+    var battleDefenderPlayer: Int? = nil
+    var battleDefenderUnitID: Int? = nil
+    var battleKeeperID: Int? = nil
+    var battleKeeperName: String? = nil
+    var battleKeeperDefenseDice: Int? = nil
+    var battleKeeperObjectID: Int? = nil
 }
 
 struct GameEvent: Identifiable, Equatable, Codable {
@@ -2992,11 +3004,19 @@ struct GameEngine {
                 effectiveKeeperDefenseDice(keeper)
         }
         phase = .awaitingBattle(player: attacker, context: context)
+        var battleStart = present(.battle, player: attacker,
+                                  label: "전투 시작")
+        battleStart.battleDefenderPlayer = defenderPlayer
+        battleStart.battleDefenderUnitID = defenderUnitID
+        battleStart.battleKeeperID = keeper?.id
+        battleStart.battleKeeperName = keeper?.name
+        battleStart.battleKeeperDefenseDice =
+            keeper?.defenseDice ?? 0
+        battleStart.battleKeeperObjectID = keeper?.resolvedObjectID
         log("전투 시작: \(name(attacker)) vs "
             + (keeper?.name ?? defenderPlayer.map { name($0) } ?? "상대"),
             sound: .battle,
-            presentation: present(.battle, player: attacker,
-                                  label: "전투 시작"))
+            presentation: battleStart)
     }
 
     private mutating func passBattle(player: Int) {
@@ -3328,6 +3348,17 @@ struct GameEngine {
             context.attackerFixedDiceCount
         battlePresentation.secondaryFixedDiceCount =
             context.defenderFixedDiceCount
+        battlePresentation.battleDefenderPlayer =
+            context.defenderPlayer
+        battlePresentation.battleDefenderUnitID =
+            context.defenderUnitID
+        battlePresentation.battleKeeperID = context.keeperID
+        battlePresentation.battleKeeperName = context.keeperName
+        battlePresentation.battleKeeperDefenseDice =
+            context.effectiveKeeperDefenseDice
+            ?? context.keeperDefenseDice
+        battlePresentation.battleKeeperObjectID =
+            context.keeperObjectID
         log("전투 \(name(attacker)) \(context.attackRolls) 합 \(context.attackTotal) vs "
             + "\(defenderLabel) \(context.defenseRolls) 합 \(context.defenseTotal)",
             sound: .battle,
