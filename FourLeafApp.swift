@@ -423,9 +423,18 @@ struct SpriteAnimation {
         let dx: Int
         let dy: Int
     }
+    // 종류 1: 소리 이벤트. 매개변수=소리 ID(SND 파일
+    // 번호)다. 주사위 OBS 슬롯 12의 2125, 효과 OBS
+    // 안의 2118/2120/2122 등이 이 형태로 들어 있다.
+    struct SoundStep {
+        let start: Int
+        let duration: Int
+        let soundID: Int
+    }
     let totalTicks: Int
     let steps: [FrameStep]
     var effects: [EffectStep] = []
+    var sounds: [SoundStep] = []
 
     var isUsable: Bool { totalTicks > 0 && !steps.isEmpty }
 
@@ -592,6 +601,7 @@ enum SpriteDecoder {
             else { return nil }
             var steps: [SpriteAnimation.FrameStep] = []
             var effects: [SpriteAnimation.EffectStep] = []
+            var sounds: [SpriteAnimation.SoundStep] = []
             for i in 0..<recordCount {
                 let r = pos + i * 18
                 let startTick = data.i16(at: r)
@@ -615,12 +625,16 @@ enum SpriteDecoder {
                         effectID: parameter, variant: frame,
                         dx: data.i16(at: r + 10),
                         dy: data.i16(at: r + 12)))
+                } else if kind == 1 {
+                    sounds.append(.init(
+                        start: startTick, duration: duration,
+                        soundID: parameter))
                 }
             }
             pos += recordCount * 18
             result.append(SpriteAnimation(totalTicks: totalTicks,
                                           steps: steps,
-                                          effects: effects))
+                                          effects: effects, sounds: sounds))
         }
         // 프레임 레코드가 하나도 없으면 테이블이 아니다.
         guard result.contains(where: { $0.isUsable }) else { return nil }
@@ -2733,7 +2747,9 @@ struct BoardView: View {
                         abilitySlot(
                             member: slot < members.count
                                 ? members[slot] : nil,
-                            gauge: player.abilityGauge)
+                            gauge: slot < members.count
+                                ? player.gaugePercent(
+                                    member: members[slot]) : 0)
                     }
                 }
                 .offset(x: 34, y: 30)
@@ -2769,15 +2785,36 @@ struct BoardView: View {
                             }
                         }
                         .frame(height: 42)
-                        // ABILITY 바 (abilityBar.bmp 상태 4종 중
-                        // 게이지 100%면 분홍, 아니면 기본)
-                        ZStack {
+                        // ABILITY 바: 퍼센트 숫자는 보여주지
+                        // 않고, ABILITY 글씨에 게이지가 차는
+                        // 식으로 표시한다(참고 사진
+                        // ability-gauge.png). abilityBar.bmp
+                        // 92x64는 상태 4종(16px씩)이라 기본
+                        // 상태 위에 밝은 상태를 게이지 비율
+                        // 너비만큼 잘라 겹친다. 100%면 분홍
+                        // 상태 전체다.
+                        ZStack(alignment: .leading) {
                             DiceResourceImage(
                                 entry: "IMG/abilityBar.bmp",
                                 crop: CGRect(
-                                    x: 0, y: gauge >= 100 ? 16 : 0,
+                                    x: 0, y: 0,
                                     width: 92, height: 16))
                                 .scaledToFill()
+                                .frame(width: 92, height: 16)
+                            DiceResourceImage(
+                                entry: "IMG/abilityBar.bmp",
+                                crop: CGRect(
+                                    x: 0,
+                                    y: gauge >= 100 ? 16 : 32,
+                                    width: 92, height: 16))
+                                .scaledToFill()
+                                .frame(width: 92, height: 16)
+                                .frame(
+                                    width: 92 * CGFloat(
+                                        min(100, max(0, gauge)))
+                                        / 100,
+                                    alignment: .leading)
+                                .clipped()
                             if store.uiImage(
                                 entry: "IMG/abilityBar.bmp") == nil {
                                 Text("ABILITY")
@@ -2791,7 +2828,7 @@ struct BoardView: View {
                         }
                         .frame(width: 92, height: 16)
                         .clipped()
-                        Text("\(member.name) · \(gauge)%")
+                        Text(member.name)
                             .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(gauge >= 100
                                              ? DiceTheme.pink : .white)
@@ -3622,7 +3659,9 @@ struct BoardView: View {
                 if skipRequested { return }
                 battleScreen?.rollingDieIndex = dieIndex
                 battleScreen?.rollingStartedAt = Date()
-                store.audio.play(.dice)
+                // 전투 주사위는 2125, 맵 주사위는 통통
+                // 튀는 3001로 구분한다.
+                store.audio.playBattleDice()
                 for _ in 0..<8 {
                     if skipRequested { return }
                     let face = Int.random(in: 1...6)
@@ -4060,14 +4099,76 @@ struct BoardView: View {
         return 0
     }
 
+    // 공격 소리 목록(틱, 소리 ID). 공격 슬롯 12 직접
+    // 소리와, 슬롯 12가 스폰하는 효과 OBS 안의 종류 1
+    // 소리 이벤트를 시작 틱 기준으로 합친다. 체스맨과
+    // 배치 몬스터 모두 같은 경로라 효과음이 전부
+    // 연결된다. 원본 대조: 1096->2118, 1098->2120,
+    // 1101->2122, 1225->2175, 1228->2181, 1238->2184,
+    // 1273->2179, 슬라임 직접 2158, 고렘 직접 2159.
+    private func battleAttackSounds(
+        _ battle: BattleScreenState, side: Int
+    ) -> [(tick: Int, soundID: Int)] {
+        let animations: [SpriteAnimation]
+        if let participant = battleParticipant(
+            battle, side: side) {
+            animations = store.chessmanAnimations(participant)
+        } else if side == 1, let objectID = battle.keeperObjectID {
+            animations = store.effectAnimations(effectID: objectID)
+        } else {
+            return []
+        }
+        guard animations.indices.contains(12) else { return [] }
+        var out: [(tick: Int, soundID: Int)] = animations[12]
+            .sounds.map { ($0.start, $0.soundID) }
+        for step in animations[12].effects {
+            let effectAnimations = store.effectAnimations(
+                effectID: step.effectID)
+            let slot = effectAnimations.indices
+                .contains(step.variant)
+                && effectAnimations[step.variant].isUsable
+                ? step.variant : 0
+            guard effectAnimations.indices.contains(slot)
+            else { continue }
+            for sound in effectAnimations[slot].sounds {
+                out.append((step.start + sound.start,
+                            sound.soundID))
+            }
+        }
+        return out.sorted { $0.tick < $1.tick }
+    }
+
     private func playBattleAttackSound(side: Int) {
         guard let battle = battleScreen else { return }
-        if let participant = battleParticipant(battle, side: side) {
-            store.audio.playAttack(
-                attribute: participant.attribute, seed: participant.id)
-        } else {
-            // 말판 몬스터(키퍼)는 무속성 괴성 계열로 붙인다.
-            store.audio.playAttack(attribute: nil, seed: 7)
+        let sounds = battleAttackSounds(battle, side: side)
+        if sounds.isEmpty {
+            // 원본 소리 이벤트가 없는 특수 데이터만
+            // 속성 기반 추정으로 폴백한다.
+            if let participant = battleParticipant(
+                battle, side: side) {
+                store.audio.playAttack(
+                    attribute: participant.attribute,
+                    seed: participant.id)
+            } else {
+                store.audio.playAttack(attribute: nil, seed: 7)
+            }
+            return
+        }
+        let totalTicks = max(
+            1, battleAttackTotalTicks(battle, side: side))
+        let duration = battle.attackDuration
+        for sound in sounds {
+            let delay = duration * Double(sound.tick)
+                / Double(totalTicks)
+            if delay <= 0.01 {
+                store.audio.playSoundID(sound.soundID)
+            } else {
+                Task { @MainActor in
+                    try? await Task.sleep(
+                        nanoseconds: UInt64(delay * 1_000_000_000))
+                    store.audio.playSoundID(sound.soundID)
+                }
+            }
         }
     }
 
@@ -4382,21 +4483,6 @@ struct BoardView: View {
                     .position(x: boardSize.width / 2 - 145, y: 112)
                 battleBonusView(battle, side: 1, now: now)
                     .position(x: boardSize.width / 2 + 145, y: 112)
-                // WIN/LOSE 글자. 자원은 원본에서 찾지 못해
-                // 영상 색(승자 보라/분홍, 패자 돌 질감 주황)
-                // 으로 그려서 대체한다.
-                if let winSide = battle.resultWinSide {
-                    battleResultLabel(win: true)
-                        .position(
-                            x: boardSize.width / 2
-                                + (winSide == 0 ? -145 : 145),
-                            y: 124)
-                    battleResultLabel(win: false)
-                        .position(
-                            x: boardSize.width / 2
-                                + (winSide == 0 ? 145 : -145),
-                            y: 124)
-                }
                 // 대좌 위 체스맨 (합류 멤버는 뒤에 작게)
                 battleChessmen(battle, side: 0, now: now)
                     .position(x: boardSize.width / 2 - 145, y: 187)
@@ -4420,6 +4506,24 @@ struct BoardView: View {
                             x: boardSize.width / 2
                                 + (glowSide == 0 ? -145 : 145),
                             y: 187)
+                }
+                // WIN/LOSE 글자는 합계 아래, 캐릭 머리 위에
+                // 뜬다(참고 사진 battle-win-lose.png).
+                // 체스맨보다 뒤에 그려 몸에 가려지지 않고,
+                // 앞 메인 캐릭 머리 위치에 맞춘다. 자원은
+                // 원본에서 찾지 못해 영상 색(승자 보라/분홍,
+                // 패자 돌 질감 주황)으로 그려서 대체한다.
+                if let winSide = battle.resultWinSide {
+                    battleResultLabel(win: true)
+                        .position(
+                            x: boardSize.width / 2
+                                + (winSide == 0 ? -127 : 127),
+                            y: 108)
+                    battleResultLabel(win: false)
+                        .position(
+                            x: boardSize.width / 2
+                                + (winSide == 0 ? 127 : -127),
+                            y: 108)
                 }
                 // 공격 이펙트 펑: 공격 모션 중에 효과 OBS가
                 // 캐릭터 앞에서 터진다(video3/battle-dice.mp4
@@ -4511,10 +4615,11 @@ struct BoardView: View {
     // 피드백: 발판 위에 올라가 있지 않다).
     private var battleFoot: CGPoint { CGPoint(x: 110, y: 76) }
 
-    // 파티 멤버 자리. 참가자는 VS 쪽, 지원 멤버는 바깥쪽에
-    // 나란히 선다. 기존에는 공격 측 지원 멤버가 참가자와
-    // 같은 자리에 겹쳐 안 보였다. 발밑은 전부 대좌
-    // 윗면(battleFoot) 기준이고 지원 멤버만 살짝 뒤다.
+    // 파티 멤버 자리(참고 사진 battle-party-two.png):
+    // 앞이 메인(참가자), 뒤가 서포트다. 메인은 VS 쪽
+    // 앞(y 아래)에 서서 공격 모션을 취하고, 서포트는
+    // 바깥쪽 뒤(y 위)에 서서 지력으로 숫자만 올려준다.
+    // 발밑은 전부 대좌 윗면(battleFoot) 기준이다.
     private func battleMemberOffset(
         _ battle: BattleScreenState, side: Int,
         member: Chessman
@@ -4524,7 +4629,7 @@ struct BoardView: View {
         let participant = side == 1 ? 1 : 0
         let inward: CGFloat = side == 0 ? 1 : -1
         if unit.members[participant].id == member.id {
-            return CGPoint(x: 28 * inward, y: 0)
+            return CGPoint(x: 18 * inward, y: 6)
         }
         let supports = unit.members.enumerated()
             .filter { $0.offset != participant }
@@ -4533,7 +4638,7 @@ struct BoardView: View {
             $0.id == member.id
         } ?? 0
         return CGPoint(
-            x: (-28 - 52 * CGFloat(order)) * inward, y: -4)
+            x: (-30 - 48 * CGFloat(order)) * inward, y: -10)
     }
     private var battleSpriteScale: CGFloat { 1.3 }
 
@@ -4581,7 +4686,8 @@ struct BoardView: View {
     @ViewBuilder
     private func battleEffectImage(
         step: SpriteAnimation.EffectStep, localTick: Int,
-        side: Int, offset: CGPoint = .zero
+        side: Int, offset: CGPoint = .zero,
+        scaleOverride: CGFloat? = nil
     ) -> some View {
         let effectAnimations = store.effectAnimations(
             effectID: step.effectID)
@@ -4601,7 +4707,7 @@ struct BoardView: View {
             return nil
         }()
         if let frame {
-            let scale = battleSpriteScale
+            let scale = scaleOverride ?? battleSpriteScale
             let width = CGFloat(frame.width) * scale
             let height = CGFloat(frame.height) * scale
             let foot = CGPoint(x: battleFoot.x + offset.x,
@@ -4678,7 +4784,17 @@ struct BoardView: View {
                 // 참가자는 VS 쪽, 지원 멤버는 바깥쪽에
                 // 나란히 세운다. 발밑은 전부 대좌 윗면에
                 // 맞춘다(battleMemberOffset).
-                ForEach(Array(unit.members.enumerated()),
+                // 서포트를 먼저, 앞 메인을 나중에 그려
+                // 메인이 앞에 선다.
+                ForEach(Array(unit.members.enumerated()
+                        .sorted {
+                            let participantID = battleParticipant(
+                                battle, side: side)?.id
+                            return ($0.element.id == participantID
+                                    ? 1 : 0)
+                                < ($1.element.id == participantID
+                                   ? 1 : 0)
+                        }),
                         id: \.offset) { _, member in
                     let isParticipant = battleParticipant(
                         battle, side: side)?.id == member.id
@@ -4740,12 +4856,22 @@ struct BoardView: View {
                 .first { $0.id == id }
         }
         if let progress = battleGlowProgress(battle, side: side,
-                                             now: now),
-           let step = battleEffectSteps(
-               battle, side: side, member: glowMember).first {
-            // 캐릭터 앞 빛은 원본 공격 효과 OBS의 첫 레코드를
-            // 그대로 재생한다. 직접 그린 반짝임은 쓰지 않는다.
-            // 지력 지원 단계에서는 지원 파티원 앞에 나온다.
+                                             now: now) {
+            // 빛은 공격 이펙트 전체가 아니다. 첫 효과
+            // 레코드의 여는 틱(0~2)만 캐릭터 앞에 작게
+            // 보여주고, 공격 모션에서 이펙트 전체를 한
+            // 번만 재생한다. 빛 단계에서 이펙트 전체를
+            // 재생하면 칼 휘두르는 연출이 두 번 나온다
+            // (2026-12-20 피드백). 효과 레코드가 없는
+            // 체스맨(나탈리/네리샤/레드헤드/고렘 등)과
+            // 배치 몬스터는 원본 반짝임 효과 OBS 1118의
+            // 여는 프레임을 작게 써서 모든 체스맨에게
+            // 빛이 적용되게 한다. 직접 그리지 않는다.
+            let firstStep = battleEffectSteps(
+                battle, side: side, member: glowMember).first
+            let step = firstStep ?? SpriteAnimation.EffectStep(
+                start: 0, duration: 15, effectID: 1118,
+                variant: 0, dx: 0, dy: -55)
             let offset = (glowMember
                 ?? battleParticipant(battle, side: side))
                 .map {
@@ -4755,9 +4881,9 @@ struct BoardView: View {
             ZStack {
                 battleEffectImage(
                     step: step,
-                    localTick: Int(progress
-                        * Double(max(1, step.duration - 1))),
-                    side: side, offset: offset)
+                    localTick: Int(progress * 2),
+                    side: side, offset: offset,
+                    scaleOverride: firstStep == nil ? 0.5 : nil)
             }
             .frame(width: 220, height: 170)
             .allowsHitTesting(false)

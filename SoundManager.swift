@@ -74,13 +74,31 @@ final class SoundManager: NSObject, ObservableObject {
                   volume: Self.effectVolume(for: cue))
     }
 
-    // 전투 공격 효과음. 캐릭터 목소리는 없고 전부 효과음이다.
-    // 파일과 체스맨의 정확한 대응표가 없어 속성 기반 추정으로
-    // 붙인다. voice_mapping.csv의 길이/스펙트럼 중심/피치로
-    // 골랐다: 검=고역 짧은 금속성, 완드=중고역 긴 소리,
-    // 컵=저역 긴 소리, 디스크=저중역 타격, 무속성/키퍼=
-    // 저피치 괴성 계열. 체스맨 ID로 고정해 같은 체스맨은
-    // 항상 같은 소리가 난다. 근거와 미확정은 RULES.md 참고.
+    // 전투 공격 효과음은 원본 OBS 종류 1 소리 이벤트를
+    // 그대로 재생한다. 공격 슬롯 12에 직접 붙은 소리
+    // (슬라임 2158, 고렘 2159, 나탈리 2186 등)와, 슬롯
+    // 12가 스폰하는 효과 OBS 안의 소리(1096->2118,
+    // 1098->2120, 1101->2122, 1225->2175, 1228->2181,
+    // 1238->2184, 1273->2179 등)가 캐릭터/몬스터별
+    // 공격 소리다. 전수 대조: CHR 119명 중 98명이
+    // 이 경로로 원본 소리가 난다. 효과 1097처럼 소리
+    // 이벤트가 없는 경우와 애니메이션 없는 특수
+    // 데이터는 아래 속성 기반 추정으로 폴백한다.
+    func playSoundID(_ soundID: Int, volume: Float = 0.85) {
+        for prefix in ["SND", "SND2", "SND3"] {
+            let entry = "\(prefix)/\(soundID).snd"
+            if archive?.contains(entry) == true {
+                playEntry(entry, volume: volume)
+                return
+            }
+        }
+    }
+
+    // 원본 소리 이벤트가 없는 체스맨의 폴백. 캐릭터
+    // 목소리는 없고 전부 효과음이다. 파일과 체스맨의
+    // 정확한 대응표가 없어 속성 기반 추정으로 붙인다.
+    // 체스맨 ID로 고정해 같은 체스맨은 항상 같은
+    // 소리가 난다. 근거와 미확정은 RULES.md 참고.
     func playAttack(attribute: ChessmanAttribute?, seed: Int) {
         let entries: [String]
         switch attribute {
@@ -96,6 +114,13 @@ final class SoundManager: NSObject, ObservableObject {
             entries = ["SND/2132.snd", "SND2/2181.snd", "SND3/2191.snd"]
         }
         playEntry(entries[abs(seed) % entries.count], volume: 0.85)
+    }
+
+    // 전투 주사위 소리. 원본 주사위 OBS 1171/1223
+    // 슬롯 12 굴리기 애니메이션의 종류 1 소리 이벤트
+    // 2125다. 맵 이동 주사위 소리와 구분한다.
+    func playBattleDice() {
+        playEntry("SND/2125.snd", volume: 1.0)
     }
 
     private func playEntry(_ entry: String, volume: Float) {
@@ -140,17 +165,14 @@ final class SoundManager: NSObject, ObservableObject {
 
     private static func effectEntry(for cue: SoundCue) -> String {
         switch cue {
-        // 주사위 굴러가는 소리는 2125다. 원본 주사위 OBS
-        // 1171(6면체)/1223(삼각 4면체) 슬롯 12 굴리기
-        // 애니메이션에 종류 1 소리 이벤트 2125(시작 틱 1,
-        // 길이 60)가 붙어 있다. 맵 롤을 누를 때 다른
-        // 소리가 난다는 지적(2026-12-20)은 카드 소리와
-        // 같은 3001을 주사위에 쓰던 것이 원인이라,
-        // 주사위는 원본 이벤트 파일로 바꾸고 3001은
-        // 카드에만 남긴다. 주사위 이벤트 자체 소리는
-        // playSteps에서 억제하고 굴리기 시작에 맞춰
-        // 주사위마다 한 번씩만 낸다.
-        case .dice: return "SND/2125.snd"
+        // 맵 이동 주사위는 통통 튀면서 나오는 소리
+        // 3001이다(dice-roll.mp4 맵 롤 파형 상관
+        // 0.34/0.25, 사용자 확인). 전투 주사위 소리
+        // 2125(원본 주사위 OBS 슬롯 12 소리 이벤트)를
+        // 맵 롤에 쓰면 전투 소리로 들린다는 피드백
+        // (2026-12-20)으로 둘을 분리했다. 전투 쪽은
+        // playBattleDice()가 2125를 낸다.
+        case .dice: return "SND/3001.snd"
         case .move: return "SND/3000.snd"
         case .branch: return "SND/2171.snd"
         case .joinPrompt: return "SND/2160.snd"

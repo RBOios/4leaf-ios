@@ -308,14 +308,15 @@ def test_swift_source():
     assert "await wait(0.45)" in swift
     assert "battleAttackEffectView" in swift
     assert "battleEffectSteps" in swift
-    # 주사위 소리는 원본 주사위 OBS 1171/1223 슬롯 12
-    # 소리 이벤트 2125만 쓴다. 카드 소리 3001과 전기
-    # 소리 0000은 주사위에 쓰지 않는다.
+    # 맵 주사위는 통통 튀는 3001, 전투 주사위는 원본
+    # 주사위 OBS 1171/1223 슬롯 12 소리 이벤트 2125로
+    # 분리한다. 전기 소리 0000은 쓰지 않는다.
     sound_path = os.path.join(os.path.dirname(swift_path),
                               "SoundManager.swift")
     sound = open(sound_path, encoding="utf-8").read()
-    assert 'case .dice: return "SND/2125.snd"' in sound
-    assert 'case .dice: return "SND/3001.snd"' not in sound
+    assert 'case .dice: return "SND/3001.snd"' in sound
+    assert 'playEntry("SND/2125.snd"' in sound
+    assert "playBattleDice()" in swift
     assert 'case .dice: return "SND/0000.snd"' not in sound
     assert 'case .card: return "SND/3001.snd"' in sound
     # 주사위 그림은 직접 그리지 않고 원본 OBS를 쓴다.
@@ -357,6 +358,28 @@ def test_swift_source():
     assert "isWaiting ? 0 : 1" in swift
 
 
+
+def resume_after_keeper_victory(owner, resume):
+    """Swift resolveBattle 미러.
+
+    배치된 적(owner -1)에게 이기면 남은 이동을 0으로
+    만들어 그 자리에 착지 처리만 한다. 소환 키퍼와
+    착지 전투(resume 없음)는 기존대로다.
+    """
+    if owner == -1 and resume is not None:
+        return 0
+    return resume
+
+
+def test_placed_monster_victory_stops_movement():
+    # 이동 중 배치된 적 격파: 남은 칸 이동 없음.
+    assert resume_after_keeper_victory(-1, 4) == 0
+    assert resume_after_keeper_victory(-1, 1) == 0
+    # 착지 전투는 원래 턴 종료 경로(resume 없음) 유지.
+    assert resume_after_keeper_victory(-1, None) is None
+    # 소환 키퍼는 남은 이동을 이어간다.
+    assert resume_after_keeper_victory(1, 4) == 4
+
 def main():
     test_duplicate_coords_exist()
     test_placed_monsters_in_dmo()
@@ -365,9 +388,11 @@ def main():
     test_dice_drop_bounce()
     test_battle_dice_roll()
     test_swift_source()
+    test_placed_monster_victory_stops_movement()
     print("test_encounter_fade_dice: 전부 통과")
     return 0
 
 
 if __name__ == "__main__":
     sys.exit(main())
+

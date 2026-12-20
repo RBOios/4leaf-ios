@@ -2503,7 +2503,18 @@ struct GameEngine {
         let attackerWon = context.attackTotal > context.defenseTotal
         let diff = abs(context.attackTotal - context.defenseTotal)
         if attackerWon {
+            // 말판에 배치된 적(owner -1)에게 이기면 남은
+            // 주사위 칸만큼 더 이동하지 않고 그 자리에
+            // 그대로 선다(2026-12-20 실기기 피드백).
+            // 소환 키퍼와 상대 말 전투는 기존대로 남은
+            // 이동을 이어간다. 배치된 적은 남은 칸을 0으로
+            // 만들어 그 칸에 착지 처리(타일/턴 종료)만 한다.
+            var resume = resume
             if let keeperID = context.keeperID {
+                if keepers.first(where: { $0.id == keeperID })?
+                    .owner == -1, resume != nil {
+                    resume = 0
+                }
                 keepers.removeAll { $0.id == keeperID }
                 log("키퍼 \(context.keeperName ?? "") 격파", sound: .win)
             } else if let defender = context.defenderPlayer {

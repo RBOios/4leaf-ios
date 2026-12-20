@@ -119,6 +119,11 @@ def parse_sprites(data):
     while True:
         sprite = _parse_sprite_at(data, pos)
         if sprite is None:
+            # 896바이트 블록이 끼면 건너뛰어 다음을 찾는다
+            # (1221/1256, Swift SpriteDecoder와 같은 규칙).
+            if sprites and _parse_sprite_at(data, pos + 896):
+                pos += 896
+                continue
             break
         sprites.append(sprite)
         pos = sprite.end_offset
@@ -258,7 +263,8 @@ def parse_animations(data):
     sprites, tail = parse_sprites(data)
     if not sprites:
         return []
-    frame_count = len(sprites[0].frames)
+    # 다중 스프라이트 OBS는 가장 큰 스프라이트 기준이다.
+    frame_count = max(len(s.frames) for s in sprites)
     for start in (tail, tail + 896):
         parsed = _parse_animation_table(data, start, frame_count)
         if parsed is not None:

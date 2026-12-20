@@ -454,6 +454,128 @@ def test_battle_facing():
         assert swift.count("await showBattleResultThenClose()") >= 3
 
 
+
+def _swift_source(name):
+    here = os.path.dirname(os.path.abspath(__file__))
+    for cand in [os.path.join(here, name),
+                 os.path.join(here, "..", "..", "repo", name)]:
+        if os.path.exists(cand):
+            return open(cand, encoding="utf-8").read()
+    return None
+
+
+def test_map_and_battle_dice_sounds_split():
+    # 맵 주사위는 통통 튀는 3001, 전투 주사위는 원본
+    # 주사위 OBS 슬롯 12 소리 이벤트 2125로 분리한다.
+    sound = _swift_source("SoundManager.swift")
+    app = _swift_source("FourLeafApp.swift")
+    if sound is None or app is None:
+        return
+    assert 'case .dice: return "SND/3001.snd"' in sound
+    assert 'playEntry("SND/2125.snd"' in sound
+    assert "store.audio.playBattleDice()" in app
+    # 맵 playDice는 .dice 큐를 쓴다.
+    assert "store.audio.play(.dice)" in app
+
+
+def test_glow_is_opening_only_and_always_present():
+    # 빛은 첫 효과 레코드의 여는 틱만 보여주고 공격
+    # 이펙트 전체는 공격 모션에서 한 번만 재생한다.
+    # 효과 없는 체스맨은 원본 1118 여는 프레임 폴백.
+    app = _swift_source("FourLeafApp.swift")
+    if app is None:
+        return
+    assert "localTick: Int(progress * 2)" in app
+    assert "effectID: 1118" in app
+    assert "battleAttackEffectView" in app
+
+
+def test_win_lose_above_head_and_party_layout():
+    app = _swift_source("FourLeafApp.swift")
+    if app is None:
+        return
+    # WIN/LOSE는 머리 위(y 108), 앞 메인 위치에 맞춘다.
+    assert "y: 108" in app
+    # 앞 메인 y +6, 뒤 서포트 y -10.
+    assert "CGPoint(x: 18 * inward, y: 6)" in app
+    assert "y: -10" in app
+    # ABILITY 퍼센트 숫자는 보여주지 않는다.
+    assert 'Text(member.name)' in app
+    assert 'gauge)%"' not in app
+
+
+def test_attack_sounds_from_original_obs_events():
+    # 원본 OBS 종류 1 소리 이벤트 전수: 슬롯 12 직접
+    # 소리 + 효과 OBS 안 소리로 CHR 대부분이 커버된다.
+    here = os.path.dirname(os.path.abspath(__file__))
+    dice_dir = None
+    for cand in [os.path.join(here, "..", "extracted", "4LEAF",
+                              "Dice"),
+                 os.path.join(here, "..", "..", "extracted",
+                              "4LEAF", "Dice")]:
+        if os.path.isdir(cand):
+            dice_dir = cand
+            break
+    if dice_dir is None:
+        return
+    sys.path.insert(0, here)
+    from extract_pak import read_pak
+    from pathlib import Path
+    from sprite_decode import parse_animations
+    obs = {}
+    for pak in ("OBS.pak", "OBS2.pak", "OBS3.pak"):
+        for name, data in read_pak(Path(os.path.join(dice_dir, pak))):
+            obs[name.lower()] = data
+    snd_ids = set()
+    for pak in ("SND.pak", "SND2.pak", "SND3.pak"):
+        for name, _ in read_pak(Path(os.path.join(dice_dir, pak))):
+            snd_ids.add(int(name.split(".")[0]))
+
+    def slot12_sounds(obs_id):
+        data = obs.get(f"{obs_id}.obs")
+        if data is None:
+            return []
+        anims = parse_animations(data)
+        if len(anims) <= 12:
+            return []
+        out = [r[3] for r in anims[12].records if r[2] == 1]
+        for r in anims[12].records:
+            if r[2] != 2:
+                continue
+            eff = obs.get(f"{r[3]}.obs")
+            if eff is None:
+                continue
+            eff_anims = parse_animations(eff)
+            slot = r[4] if (r[4] < len(eff_anims)
+                            and eff_anims[r[4]].frame_steps) else 0
+            if slot < len(eff_anims):
+                out += [e[3] for e in eff_anims[slot].records
+                        if e[2] == 1]
+        return out
+
+    covered = 0
+    total = 0
+    for name, data in read_pak(Path(os.path.join(dice_dir, "CHR.pak"))):
+        obs_id = data[260:324].split(b"\0")[0].decode(
+            "cp949", "replace")
+        if not obs_id.isdigit():
+            continue
+        total += 1
+        sounds = slot12_sounds(int(obs_id))
+        if sounds:
+            covered += 1
+            for sound_id in sounds:
+                assert sound_id in snd_ids, (name, sound_id)
+    # 119명 중 98명이 원본 소리 이벤트(효과 OBS 안
+    # 소리 + 슬롯 12 직접 소리)로 커버된다. 효과
+    # 1097처럼 소리 이벤트가 없는 경우와 애니메이션
+    # 없는 특수 데이터는 속성 폴백을 쓴다.
+    assert total == 119, total
+    assert covered >= 98, covered
+    # 대표 대응: 슬라임 직접 2158, 고렘 직접 2159.
+    assert 2158 in slot12_sounds(1084)
+    assert 2159 in slot12_sounds(1088)
+
 if __name__ == "__main__":
     test_move_fade()
     test_facing()
@@ -469,4 +591,9 @@ if __name__ == "__main__":
     test_battle_opens_after_arrival()
     test_battle_gate_in_swift_source()
     test_battle_facing()
+    test_map_and_battle_dice_sounds_split()
+    test_glow_is_opening_only_and_always_present()
+    test_win_lose_above_head_and_party_layout()
+    test_attack_sounds_from_original_obs_events()
     print("test_battle_walk: 전부 통과")
+
