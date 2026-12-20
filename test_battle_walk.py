@@ -921,6 +921,30 @@ def test_stage_fits_device_resolution_and_keeper_image():
     assert chat_w * 152 / 406 > 152 + 2 * 32
 
 
+def test_diagnostic_log_file():
+    # 진단 로그: 설정에서 파일 생성 + 공유 시트.
+    # 엔진 전체 상태 JSON과 행동/이벤트 기록이 한 파일에
+    # 들어가고, 방 패스워드는 넣지 않는다.
+    app = _swift_source("FourLeafApp.swift")
+    if app is None:
+        return
+    assert "enum GameLogStore" in app
+    assert "4leaf-log-" in app
+    assert '"logs", isDirectory: true' in app
+    assert "[엔진 전체 상태 JSON]" in app
+    assert "[행동 기록]" in app and "[이벤트 기록]" in app
+    assert "engine.syncChecksum" in app
+    assert 'Button("로그 파일 만들기")' in app
+    assert "ActivityView(items: [logFileURL])" in app
+    # 보드 설정 시트에서만 클로저를 넘긴다.
+    assert "makeLogFile: {" in app
+    assert app.count("SettingsView(audio: store.audio)") == 1
+    # 비밀값이 로그에 들어가지 않는다.
+    log_section = app.split("enum GameLogStore")[1].split(
+        "// MARK: - 맵 목록")[0]
+    assert "password" not in log_section.lower()
+
+
 if __name__ == "__main__":
     test_move_fade()
     test_facing()
@@ -945,5 +969,6 @@ if __name__ == "__main__":
     test_ability_slot_upper_body_and_glow_sound_support()
     test_glow_pose_and_effect_together_saladin()
     test_stage_fits_device_resolution_and_keeper_image()
+    test_diagnostic_log_file()
     print("test_battle_walk: 전부 통과")
 

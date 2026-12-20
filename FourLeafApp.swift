@@ -1768,6 +1768,261 @@ enum SaveStore {
     }
 }
 
+
+// MARK: - 진단 로그 파일
+//
+// 원본 게임에는 없는 iOS 진단 기능이다. 게임 중 문제가
+// 생기면 설정에서 로그 파일을 만들어 공유할 수 있다.
+// 엔진 전체 상태(JSON)와 사람이 읽는 요약을 한 파일에
+// 담아, 받은 쪽이 상태/행동/이벤트를 그대로 대조할 수
+// 있게 한다. 방 패스워드 같은 비밀값은 넣지 않는다.
+
+enum GameLogStore {
+    static func makeLogFile(info: MapInfo,
+                            engine: GameEngine?,
+                            archive: DiceArchive?,
+                            localPlayer: Int,
+                            isRoomGame: Bool,
+                            saveSlot: Int,
+                            loadError: String?,
+                            note: String?) throws -> URL {
+        let now = Date()
+        let stamp = DateFormatter()
+        stamp.locale = Locale(identifier: "en_US_POSIX")
+        stamp.dateFormat = "yyyyMMdd-HHmmss"
+        let name = "4leaf-log-\(stamp.string(from: now)).txt"
+        guard let documents = FileManager.default.urls(
+            for: .documentDirectory, in: .userDomainMask).first
+        else { throw CocoaError(.fileNoSuchFile) }
+        let directory = documents.appendingPathComponent(
+            "logs", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent(name)
+        let text = logText(now: now, info: info, engine: engine,
+                           archive: archive,
+                           localPlayer: localPlayer,
+                           isRoomGame: isRoomGame,
+                           saveSlot: saveSlot,
+                           loadError: loadError, note: note)
+        try text.write(to: url, atomically: true,
+                       encoding: .utf8)
+        return url
+    }
+
+    private static func phaseText(_ phase: GamePhase) -> String {
+        switch phase {
+        case .awaitingRoll(let player):
+            return "awaitingRoll player=\(player)"
+        case .awaitingBranch(let player, let unit,
+                             let options, let remaining):
+            let opts = options
+                .map { "\($0.route)-\($0.index)" }
+                .joined(separator: ",")
+            return "awaitingBranch player=\(player) "
+                + "unit=\(unit) remaining=\(remaining) "
+                + "options=[\(opts)]"
+        case .awaitingJoin(let player, let prompt):
+            return "awaitingJoin player=\(player) "
+                + "active=\(prompt.activeUnitID) "
+                + "candidate=\(prompt.candidateUnitID) "
+                + "names=\(prompt.orderedNames)"
+        case .awaitingBattle(let player, let context):
+            return "awaitingBattle player=\(player) "
+                + "stage=\(context.stage.rawValue) "
+                + "attacker=\(context.attacker) "
+                + "defender=\(String(describing: context.defenderPlayer)) "
+                + "keeper=\(context.keeperName ?? "-") "
+                + "attackRolls=\(context.attackRolls) "
+                + "defenseRolls=\(context.defenseRolls) "
+                + "totals=\(context.attackTotal)/\(context.defenseTotal)"
+        case .finished(let winner):
+            return "finished winner=\(winner)"
+        }
+    }
+
+    private static func actionText(_ action: GameAction) -> String {
+        switch action {
+        case .roll(let unit):
+            return "roll unit=\(unit)"
+        case .chooseBranch(let index):
+            return "chooseBranch index=\(index)"
+        case .chooseJoin(let join):
+            return "chooseJoin \(join)"
+        case .useCard(let cardID, let unit, let parameter):
+            return "useCard cardID=\(cardID) unit=\(unit) "
+                + "parameter=\(parameter)"
+        case .useAbility(let memberID, let unit,
+                         let parameter):
+            return "useAbility memberID=\(memberID) "
+                + "unit=\(unit) parameter=\(parameter)"
+        case .battleCard(let cardID):
+            return "battleCard cardID=\(cardID)"
+        case .passBattle:
+            return "passBattle"
+        }
+    }
+
+    private static func logText(now: Date, info: MapInfo,
+                                engine: GameEngine?,
+                                archive: DiceArchive?,
+                                localPlayer: Int,
+                                isRoomGame: Bool,
+                                saveSlot: Int,
+                                loadError: String?,
+                                note: String?) -> String {
+        var lines: [String] = []
+        let version = Bundle.main.infoDictionary?[
+            "CFBundleShortVersionString"] as? String ?? "?"
+        let build = Bundle.main.infoDictionary?[
+            "CFBundleVersion"] as? String ?? "?"
+        lines.append("4LEAF iOS 진단 로그")
+        lines.append("생성: \(now.formatted(date: .numeric, time: .standard))")
+        lines.append("앱: \(version) (\(build))")
+        lines.append("기기: \(UIDevice.current.model) "
+            + "\(UIDevice.current.systemName) "
+            + "\(UIDevice.current.systemVersion)")
+        lines.append("맵: id=\(info.id) category=\(info.category) "
+            + "name=\(info.name)")
+        lines.append("모드: \(isRoomGame ? "방 대전" : "오프라인") "
+            + "localPlayer=\(localPlayer) saveSlot=\(saveSlot)")
+        if let archive {
+            lines.append("dice.pak: \(archive.fileName) "
+                + "항목 \(archive.entryCount)개 "
+                + "지문 \(archive.fingerprint)")
+        } else {
+            lines.append("dice.pak: 불러오지 않음")
+        }
+        if let loadError {
+            lines.append("불러오기 오류: \(loadError)")
+        }
+        if let note {
+            lines.append("비고: \(note)")
+        }
+        guard let engine else {
+            lines.append("")
+            lines.append("엔진 상태 없음 (게임 시작 전)")
+            return lines.joined(separator: "\n") + "\n"
+        }
+        lines.append("턴: \(engine.turn)")
+        lines.append("단계: \(phaseText(engine.phase))")
+        lines.append("현재 플레이어: "
+            + "\(String(describing: engine.currentPlayer))")
+        lines.append("승자: \(String(describing: engine.winner))")
+        lines.append("맵 속성: \(engine.mapAttribute.displayName)")
+        lines.append("체크섬: \(engine.syncChecksum)")
+        lines.append("행동: 전체 \(engine.totalActionCount)개, "
+            + "보관 \(engine.actionLog.count)개")
+        lines.append("이벤트: 전체 \(engine.nextEventID)개, "
+            + "보관 \(engine.events.count)개")
+        lines.append("")
+        lines.append("[플레이어]")
+        for player in engine.players {
+            let team = player.team.map { " team=\($0)" } ?? ""
+            lines.append("- \(player.id) \(player.displayName) "
+                + "kind=\(player.kind.rawValue)\(team) "
+                + "activeUnit=\(player.activeUnitIndex) "
+                + "cards=\(player.cards.map { "\($0.name)(\($0.id))" })")
+            for unit in player.units {
+                let members = unit.members.map {
+                    "\($0.name)(CHR\($0.id) "
+                        + "공\($0.attackDice)/방\($0.defenseDice)/"
+                        + "이동\($0.moveDice)/지력\($0.intellect) "
+                        + "게이지 \(player.gaugeRaw(member: $0)))"
+                }.joined(separator: ", ")
+                let effects = unit.effects.map {
+                    "\($0.kind.rawValue)x\($0.magnitude)"
+                        + "(\($0.remainingTurns)턴)"
+                }.joined(separator: ", ")
+                lines.append("  말 \(unit.id): "
+                    + "위치 \(unit.position.route)-\(unit.position.index) "
+                    + "감옥 \(unit.jailedTurns)턴 "
+                    + "이력 \(unit.history.count)칸")
+                lines.append("    멤버: \(members)")
+                if !effects.isEmpty {
+                    lines.append("    효과: \(effects)")
+                }
+            }
+        }
+        if !engine.keepers.isEmpty {
+            lines.append("")
+            lines.append("[키퍼/배치 몬스터]")
+            for keeper in engine.keepers {
+                lines.append("- \(keeper.id) \(keeper.name) "
+                    + "owner=\(keeper.owner) "
+                    + "방어 \(keeper.defenseDice) "
+                    + "위치 \(keeper.position.route)-\(keeper.position.index) "
+                    + "OBS \(String(describing: keeper.resolvedObjectID))")
+            }
+        }
+        if !engine.bombs.isEmpty {
+            lines.append("")
+            lines.append("[왕폭탄]")
+            for bomb in engine.bombs {
+                lines.append("- \(bomb.id) owner=\(bomb.owner) "
+                    + "위치 \(bomb.position.route)-\(bomb.position.index) "
+                    + "justInstalledBy="
+                    + "\(String(describing: bomb.justInstalledBy))")
+            }
+        }
+        lines.append("")
+        lines.append("[행동 기록] (보관분, 오래된 것부터)")
+        let firstAction = engine.totalActionCount
+            - engine.actionLog.count
+        for (offset, action) in engine.actionLog.enumerated() {
+            lines.append("\(firstAction + offset): "
+                + actionText(action))
+        }
+        lines.append("")
+        lines.append("[이벤트 기록] (보관분, 오래된 것부터)")
+        for event in engine.events {
+            var line = "\(event.id): \(event.text)"
+            if let presentation = event.presentation {
+                line += " [\(presentation.kind.rawValue) "
+                    + "player=\(presentation.player)"
+                if let label = presentation.label {
+                    line += " label=\(label)"
+                }
+                if !presentation.rolls.isEmpty {
+                    line += " rolls=\(presentation.rolls)"
+                }
+                if !presentation.secondaryRolls.isEmpty {
+                    line += " vs \(presentation.secondaryRolls)"
+                }
+                line += "]"
+            }
+            lines.append(line)
+        }
+        lines.append("")
+        lines.append("[엔진 전체 상태 JSON]")
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(engine),
+           let json = String(data: data, encoding: .utf8) {
+            lines.append(json)
+        } else {
+            lines.append("(JSON 인코딩 실패)")
+        }
+        return lines.joined(separator: "\n") + "\n"
+    }
+}
+
+// 로그 파일 공유 시트. 파일 앱에 저장하거나 메시지로
+// 보낼 수 있다.
+struct ActivityView: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(
+        context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items,
+                                 applicationActivities: nil)
+    }
+
+    func updateUIViewController(
+        _ controller: UIActivityViewController,
+        context: Context) {}
+}
+
 // MARK: - 맵 목록
 
 struct ContentView: View {
@@ -2422,7 +2677,18 @@ struct BoardView: View {
             }
         }
         .sheet(isPresented: $showingSettings) {
-            SettingsView(audio: store.audio)
+            SettingsView(audio: store.audio, makeLogFile: {
+                try GameLogStore.makeLogFile(
+                    info: info, engine: engine,
+                    archive: store.archive,
+                    localPlayer: localPlayerID,
+                    isRoomGame: isRoomGame,
+                    saveSlot: saveSlot,
+                    loadError: loadError,
+                    note: isAnimating
+                        ? "연출 재생 중 생성 (엔진은 행동 적용 후 상태)"
+                        : nil)
+            })
         }
         .sheet(isPresented: $showingAbilities) {
             if let engine {
@@ -7807,7 +8073,12 @@ struct BoardView: View {
 // 그 위에 조절을 얹는다.
 struct SettingsView: View {
     @ObservedObject var audio: SoundManager
+    // 게임 화면에서만 들어온다. nil이면 로그 버튼을 숨긴다.
+    var makeLogFile: (() throws -> URL)? = nil
     @Environment(\.dismiss) private var dismiss
+    @State private var logFileURL: URL?
+    @State private var showingLogShare = false
+    @State private var logError: String?
     var body: some View {
         NavigationStack {
             ZStack {
@@ -7829,6 +8100,22 @@ struct SettingsView: View {
                         Slider(value: $audio.soundVolume,
                                in: 0...10, step: 1)
                     }
+                    if let makeLogFile {
+                        Button("로그 파일 만들기") {
+                            do {
+                                logFileURL = try makeLogFile()
+                                showingLogShare = true
+                            } catch {
+                                logError =
+                                    "로그 파일을 만들지 못했어: "
+                                    + error.localizedDescription
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        Text("문제가 생긴 상태에서 만들면 그때 상태와 기록이 파일에 담겨. 공유로 보내줘.")
+                            .font(.caption)
+                            .multilineTextAlignment(.center)
+                    }
                 }
                 .frame(width: 360)
                 .padding(20)
@@ -7842,6 +8129,18 @@ struct SettingsView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("닫기") { dismiss() }
                 }
+            }
+            .sheet(isPresented: $showingLogShare) {
+                if let logFileURL {
+                    ActivityView(items: [logFileURL])
+                }
+            }
+            .alert("로그 파일", isPresented: Binding(
+                get: { logError != nil },
+                set: { if !$0 { logError = nil } })) {
+                Button("확인", role: .cancel) { logError = nil }
+            } message: {
+                Text(logError ?? "")
             }
         }
     }
