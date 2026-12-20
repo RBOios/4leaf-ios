@@ -355,11 +355,25 @@ enum DiceParser {
             attackDice: stat(6),
             moveDice: stat(7),
             summonPoint: stat(8),
-            intellect: stat(9))
+            intellect: stat(9),
+            // 어빌리티 타일 성공 눈 마스크(CHR +392 u32 플래그 6개)
+            successMask: (0..<6).reduce(0) { mask, eye in
+                data.u32(at: 392 + eye * 4) != 0
+                    ? mask | (1 << eye) : mask
+            })
     }
 
     static func parseCard(_ data: Data, id: Int) -> CardKind {
-        CardKind(id: id, name: cString(data, at: 0, length: 64))
+        // CRD 헤더 +324 분류, +328 효과 ID, +332 뽑기 가중치.
+        guard data.count >= 344 else {
+            return CardKind(id: id,
+                            name: cString(data, at: 0, length: 64))
+        }
+        return CardKind(id: id,
+                        name: cString(data, at: 0, length: 64),
+                        category: data.u32(at: 324),
+                        effectID: data.u32(at: 328),
+                        weight: data.u32(at: 332))
     }
 
     // CardList.ini: u32 개수 + 16바이트 파일명들 + u32 개수.
@@ -473,13 +487,13 @@ enum SpriteDecoder {
                        endOffset: Int)] = []
         var base = findSignature(in: data) ?? 4
         while layouts.count < 16 {
-            guard let layout = layout(in: data, at: base)
+            guard let layout = spriteLayout(in: data, at: base)
             else { break }
             layouts.append(layout)
             base = layout.endOffset
             // 896바이트 블록이 끼면 건너뛰어 다음을 찾는다.
-            if layout(in: data, at: base) == nil,
-               layout(in: data, at: base + 896) != nil {
+            if spriteLayout(in: data, at: base) == nil,
+               spriteLayout(in: data, at: base + 896) != nil {
                 base += 896
             }
         }
@@ -524,13 +538,13 @@ enum SpriteDecoder {
         in data: Data
     ) -> (frameCount: Int, endOffset: Int)? {
         let base = findSignature(in: data) ?? 4
-        guard let layout = layout(in: data, at: base) else {
+        guard let layout = spriteLayout(in: data, at: base) else {
             return nil
         }
         return (layout.frameCount, layout.endOffset)
     }
 
-    private static func layout(
+    private static func spriteLayout(
         in data: Data, at base: Int
     ) -> (base: Int, frameCount: Int, endOffset: Int)? {
         let headerSize = 128

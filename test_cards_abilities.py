@@ -27,11 +27,12 @@ def check(name, condition):
 
 
 def valkyrie_dice(attack, defense, attack_uses, defense_uses):
-    # 공격 측 먼저 복사하고, 방어 측은 복사된 수까지 포함해 복사한다.
+    # 추가 = max(1, 상대/2), 총 6개 상한. 공격 먼저, 방어는
+    # 증가한 공격 수 기준이다(Dice.dll 0x11fe0).
     if attack_uses:
-        attack += defense // 2
+        attack = min(6, attack + max(1, defense // 2))
     if defense_uses:
-        defense += attack // 2
+        defense = min(6, defense + max(1, attack // 2))
     return attack, defense
 
 
@@ -43,7 +44,8 @@ def curse_total(rolls, support, parity):
 
 
 def armageddon_dice(count):
-    return count // 2
+    # 올림 절반 (n+1)/2 (Dice.dll 0x2710/0x2790/0x2810).
+    return (count + 1) // 2
 
 
 def tick(remaining):
@@ -88,6 +90,8 @@ def main():
     check("발키리 단독", valkyrie_dice(3, 4, True, False) == (5, 4))
     check("발키리 양쪽", valkyrie_dice(3, 4, True, True) == (5, 6))
     check("발키리 방어 단독", valkyrie_dice(5, 2, False, True) == (5, 4))
+    check("발키리 최소 1개", valkyrie_dice(3, 1, True, False) == (4, 1))
+    check("발키리 총 6개 상한", valkyrie_dice(5, 6, True, False) == (6, 6))
 
     # 홀수/짝수 저주: 최종값 홀짝이면 마지막 주사위 파괴
     check("홀수저주 발동", curse_total([6, 5], 2, 1) == 8)
@@ -100,24 +104,32 @@ def main():
     check("체인지로 역전", (defense, attack)[0] > (defense, attack)[1])
     check("오리발은 질 때만", attack < defense)
 
-    # 아마게돈 반감 (지력 제외, 소수점 버림)
+    # 아마게돈 반감 (지력 제외, 올림 절반)
     check("아마게돈 공/방 반감",
-          [armageddon_dice(n) for n in (5, 4, 3, 2, 1)] == [2, 2, 1, 1, 0])
+          [armageddon_dice(n) for n in (5, 4, 3, 2, 1)] == [3, 2, 2, 1, 1])
     check("아마게돈 이동 2->1", max(1, armageddon_dice(2)) == 1)
     # 지속: 사용자 3턴, 상대는 턴 시작 감소를 감안해 3으로 넣어 2턴
     check("지속 턴 세기", tick(1) == 1 and tick(2) == 2 and tick(3) == 3
           and tick(5) == 5)
 
-    # 게이지 충전 속도 순서 GS < ExWarp < 순간이동 < 특수 < 등급
-    charge = {56: 2, 58: 3, 30: 4, 31: 5, 21: 6}
-    check("게이지 충전 순서",
-          charge[56] < charge[58] < charge[30] < charge[31] < charge[21])
-    check("게이지 100 도달 칸수",
-          all(-(-100 // rate) * rate >= 100 for rate in charge.values()))
+    # 게이지: 체스맨별 cap(ABL +252), 이동 1칸당 원시값 +1.
+    cap = {56: 74, 58: 66, 30: 55, 31: 50, 21: 40, 28: 30}
+    check("게이지 cap 순서",
+          cap[56] > cap[58] > cap[30] > cap[31] > cap[21] > cap[28])
+    # 가중 뽑기: 가중치 합 64, 첫 카드만 4/65 (0x15e40).
+    weights = [3, 4, 3, 1, 3, 4, 2, 4, 3, 3, 3, 3, 3, 4, 3, 1, 3, 4, 4, 2, 4]
+    check("카드 가중치 합 64", sum(weights) == 64)
+    # 이동 주사위 가중치와 순간이동 분포.
+    check("6면체 가중치 합 11", sum([1, 2, 2, 2, 2, 2]) == 11)
+    check("4면체 가중치 합 19", sum([5, 5, 5, 4]) == 19)
+    teleport = [r - 10 if r > 15 else r for r in range(1, 21)]
+    check("순간이동 6~10 확률 두 배",
+          all(teleport.count(n) == 2 for n in range(6, 11))
+          and teleport.count(1) == 1 and teleport.count(15) == 1)
 
     # 키퍼 방어 주사위와 이동 카드 범위
-    keeper = {"A": (6, 4), "B": (3,), "C": (2,)}
-    check("키퍼 방어 주사위", keeper["B"] == (3,) and keeper["C"] == (2,))
+    keeper = {"A": (6, 4), "B": (3, 3, 3), "C": (1, 1, 2, 2)}
+    check("키퍼 방어 주사위", keeper["B"] == (3, 3, 3) and keeper["C"] == (1, 1, 2, 2))
     check("날개 1~12 / 전후진 1~4", 1 <= 12 and 4 <= 4)
 
     # 등급 어빌리티 수치 (웹 확인값)
