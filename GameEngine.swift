@@ -1497,14 +1497,15 @@ struct GameEngine {
             land(player: player)
             return
         }
-        // 이동을 시작하는 칸에 상대 말/키퍼/폭탄이 이미 있으면
-        // 먼저 조우 판정을 한다. 비둘기로 전투를 피한 착지,
-        // 키퍼 소환, 같은 좌표 합류 지점 등에서 몬스터를
-        // 뚫고 출발하는 경로를 막는다. 비둘기 효과 중 상대는
-        // encounterCheck가 예외로 지나가게 한다.
+        // 이동을 시작하는 칸에 배치 몬스터/키퍼/폭탄/강제
+        // 전투 상대가 이미 있으면 먼저 조우 판정을 한다.
+        // 일반 상대 체스맨은 주사위 숫자가 상대 위치보다
+        // 크면 그냥 지나가고 위치에 딱 맞게 착지할 때만
+        // 전투하므로(사용자 확인 원작 규칙), 출발 칸에
+        // 겹친 일반 상대와는 전투 없이 출발한다.
         if skipStartEncounterOnce {
             skipStartEncounterOnce = false
-        } else if hasCellEncounter(player: player) {
+        } else if hasCellEncounter(player: player, passing: true) {
             encounterCheck(
                 player: player,
                 rest: [.movement(player: player,
@@ -1547,7 +1548,7 @@ struct GameEngine {
             players[player].units[players[player].activeUnitIndex]
                 .hasLeftStart = true
         }
-        log("", sound: .move,
+        log("",
             presentation: present(.move, player: player,
                                   from: from, to: ref))
         players[player].history.append(ref)
@@ -1986,7 +1987,11 @@ struct GameEngine {
 
     // 현재 칸에 조우 판정이 필요한 상대가 있는지. 비둘기
     // 효과로 피할 수 있는 상대만 있으면 false다.
-    private func hasCellEncounter(player: Int) -> Bool {
+    // passing(이동 중 통과/출발)이면 일반 상대 체스맨은
+    // 판정 대상이 아니다. 배치 몬스터/키퍼/폭탄/강제
+    // 전투 상대(Raider/Keeper)와 싸움 타일 상대만 막는다.
+    private func hasCellEncounter(player: Int,
+                                  passing: Bool = false) -> Bool {
         if isStartCell(player: player) { return false }
         let position = players[player].position
         if bombs.contains(where: {
@@ -1996,15 +2001,22 @@ struct GameEngine {
         if keepers.contains(where: {
             graph.sameCell($0.position, position) && $0.owner != player
         }) { return true }
+        let onArena = tile(at: position) == .arena
         return encounterCandidates(player: player).contains {
-            $0.forced || (!players[player].activeUnit.hasPeace
-                          && !$0.unit.hasPeace)
+            $0.forced
+                || (!players[player].activeUnit.hasPeace
+                    && !$0.unit.hasPeace
+                    && (!passing || onArena))
         }
     }
 
     // 한 칸 이동 뒤 판정: 골 > 폭탄 > 키퍼 > 상대 말 전투.
-    // 상대 말이 있는 칸은 잡지 않으면 지나갈 수 없다(사용자
-    // 확인 원작 규칙). 비둘기 효과 중에는 예외로 지나간다.
+    // 맵 배치 몬스터와 소환 키퍼는 못 지나가고 무조건
+    // 전투다. 일반 상대 체스맨은 주사위 숫자가 상대
+    // 위치보다 크면 그냥 지나가고, 위치에 딱 맞게
+    // 착지할 경우에만 전투다(사용자 확인 원작 규칙).
+    // 싸움 타일/Raider/Keeper 강제 전투는 통과 중에도
+    // 걸리고, 비둘기 효과 중 일반 상대는 착지해도 피한다.
     private mutating func encounterCheck(player: Int,
                                          rest: [Continuation]) {
         if winner != nil { return }
@@ -2023,6 +2035,18 @@ struct GameEngine {
                 return steps
             }
             return nil
+        }()
+        // 통과 중인지 착지인지. 이 칸에 들어온 뒤 남은
+        // 이동/후퇴가 있으면 통과, 없으면 정확한 착지다.
+        // 턴 종료 등 이동이 아닌 후속 처리는 착지로 본다.
+        let passing: Bool = {
+            switch rest.first {
+            case .movement(_, let steps, _),
+                 .retreat(_, let steps):
+                return steps > 0
+            default:
+                return false
+            }
         }()
         if let keeper = keepers.first(where: {
             graph.sameCell($0.position, players[player].position)
@@ -2051,6 +2075,9 @@ struct GameEngine {
         let ordered = candidates.filter { $0.forced }
             + candidates.filter { !$0.forced }
         for opponent in ordered {
+            if passing, !opponent.forced {
+                continue // 일반 상대 체스맨은 통과한다.
+            }
             if !opponent.forced,
                players[player].activeUnit.hasPeace
                 || opponent.unit.hasPeace {
@@ -2059,7 +2086,9 @@ struct GameEngine {
             log(opponent.forced
                     && players[player].activeUnit.hasEffect(.raiderAura)
                     ? "Raider 어빌리티로 강제 전투"
-                    : "몬스터와 조우, 잡아야 지나갈 수 있다",
+                    : opponent.forced
+                        ? "Keeper 어빌리티로 강제 전투"
+                        : "상대 체스맨과 같은 칸에 착지, 전투",
                 sound: .battle)
             startBattle(attacker: player,
                         defenderPlayer: opponent.player,
@@ -2565,15 +2594,16 @@ struct GameEngine {
                 log("키퍼 \(context.keeperName ?? "") 격파", sound: .win)
             } else if let defender = context.defenderPlayer {
                 setActiveUnit(player: defender, unitID: context.defenderUnitID)
-                // 같은 칸에 다른 상대가 또 있으면 그 상대도
-                // 잡아야 지나간다. 후퇴 뒤 조우 판정을 다시 한다.
+                // 같은 칸에 다른 상대가 또 있으면 후퇴 뒤
+                // 조우 판정을 다시 한다. 남은 이동이 있으면
+                // 일반 상대는 통과하고 착지일 때만 전투다.
                 retreatLoser(
                     player: defender, diff: diff,
                     continuation: [.encounter(player: attacker,
                                               rest: continuation)])
                 return
             }
-            // 키퍼를 잡은 뒤에도 같은 칸 상대가 있으면 전투한다.
+            // 키퍼를 잡은 뒤 같은 칸 상대는 남은 이동이 없을 때만 전투한다.
             encounterCheck(
                 player: attacker,
                 rest: resume.map {
@@ -2619,7 +2649,7 @@ struct GameEngine {
                 sound: .lose)
             returnToStart(player: player, continuation: continuation)
         } else {
-            log("\(name(player)) \(diff)칸 후진", sound: .move)
+            log("\(name(player)) \(diff)칸 후진")
             retreat(player: player, steps: diff, continuation: continuation)
         }
     }
@@ -2711,7 +2741,7 @@ struct GameEngine {
             players[player].history.removeLast()
             remaining -= 1
             players[player].position = players[player].history.last ?? graph.start
-            log("", sound: .move,
+            log("",
                 presentation: present(.retreat, player: player,
                                       from: from,
                                       to: players[player].position))

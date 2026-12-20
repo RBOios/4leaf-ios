@@ -2,9 +2,9 @@
 """이동 페이드/방향과 BATTLE 화면 순서 검증.
 
 FourLeafApp.swift의 표시 규칙을 수치 모델로 미러링한다:
-- 이동은 말판 끝자락까지 걸어가 사라지고 다음 말판
-  끝자락에 나타나 중심까지 걸어온다.
-  워프/시작 귀환만 중심에서 사라졌다 나타난다.
+- 이어진 말판 이동은 불투명도 1로 연속 걷고, 끊긴
+  구간에서만 끝자락에서 사라져 다음 말판 끝자락에
+  나타난다. 워프/시작 귀환만 중심에서 사라졌다 나타난다.
 - 방향은 이동 방향 쪽 옆을 보고 걷는다(아래만 앞).
 - 전투 순서는 내 캐릭터 앞 빛 -> 공격 -> 내 주사위 -> 내 합계
   카운트업 -> 상대 앞 빛 -> 공격 -> 상대 주사위 -> 상대 합계
@@ -41,18 +41,20 @@ def _smooth(t):
     return t * t * (3 - 2 * t)
 
 
-def move_state(progress, big=False):
+def move_state(progress, big=False, distance=180.0, fade=True):
     """Swift MoveSegment.moveState 미러: (중심 벡터 비율, 불투명도).
 
-    일반 이동은 끝자락(38%)까지 걸어가 사라지고 다음
-    말판 끝자락(62%)에 나타나 중심까지 걷는다.
+    이어진 말판은 연속 걷고, 끊긴 구간만 끝자락까지
+    걸어가 사라지고 다음 말판 끝자락에 나타난다.
     """
     p = min(1, max(0, progress))
     if big:
         if p < 0.5:
             return 0.0, 1 - _smooth(p * 2)
         return 1.0, _smooth((p - 0.5) * 2)
-    edge = 0.38
+    if not fade:
+        return p, 1
+    edge = min(0.38, 64 / distance)
     if p < 0.35:
         return edge * (p / 0.35), 1
     if p < 0.5:
@@ -62,13 +64,18 @@ def move_state(progress, big=False):
     return (1 - edge) + edge * ((p - 0.65) / 0.35), 1
 
 def test_move_fade():
-    # 일반 이동: 끝자락까지 걷고 사라졌다 다음 말판
+    # 이어진 말판: 매 칸 사라지지 않고 연속으로 걷는다.
+    for i in range(101):
+        pos, op = move_state(i / 100, fade=False)
+        assert op == 1 and abs(pos - i / 100) < 1e-9
+    # 끊긴 구간: 끝자락까지 걷고 사라졌다 다음 말판
     # 끝자락에 나타나 중심까지 걷는다.
+    edge = min(0.38, 64 / 180)
     assert move_state(0) == (0.0, 1)
     assert move_state(1) == (1.0, 1)
-    assert abs(move_state(0.35)[0] - 0.38) < 1e-9
-    assert move_state(0.5) == (0.62, 0)
-    assert abs(move_state(0.65)[0] - 0.62) < 1e-9
+    assert abs(move_state(0.35)[0] - edge) < 1e-9
+    assert move_state(0.5) == (1 - edge, 0)
+    assert abs(move_state(0.65)[0] - (1 - edge)) < 1e-9
     assert move_state(0.2)[1] == 1 and move_state(0.8)[1] == 1
     assert 0 < move_state(0.425)[1] < 1
     assert 0 < move_state(0.575)[1] < 1
@@ -661,9 +668,12 @@ def test_ability_slot_upper_body_and_glow_sound_support():
     assert "memberID: support.member.id)" in app
     assert "effectAnimations[slot].sounds" in app
     assert "2121" in app
-    # 빛 중심은 머리 위로 안 올라간다(프레임 윗변+24
-    # 하한), 서포트 빛은 본체와 같은 0.92배다.
-    assert "frame.anchorY + 24" in app
+    # 빛 중심은 머리 위/얼굴로 안 올라간다. 슬롯 13/1
+    # 윗변+24 하한 결합, 앞방향 통일, 앞쪽 경계까지
+    # 밀어 몸 앞 빈 공간에 둔다(흑태자 dx -3 -> -30).
+    # 서포트 빛은 본체와 같은 0.92배다.
+    assert "max(poseFrame.anchorY, displayFrame.anchorY) + 24" in app
+    assert "adjustedDX = -max(abs(step.dx), frontEdge)" in app
     assert "battleSpriteScale * 0.92" in app
     # 서포트 +@는 빛 뒤 멈춤 없이 올라가며 더해진다.
     bonus = app.split("private func playBattleBonus")[1].split(

@@ -8,9 +8,15 @@
 - 시작 칸에서는 한쪽이 출발했거나 돌아온 말이어도
   전투를 걸지 않는다(빌드 #35 피드백). 원본 DMO 배치
   몬스터 501개 중 시작 칸 배치는 0개다.
-- 일반 이동은 말판 끝자락까지 걸어가 사라지고 다음
-  말판 끝자락에 나타나 중심까지 걷는다. 워프/귀환만
+- 이어진 말판 이동은 불투명도 1로 연속 걷고, 말판이
+  끊긴 구간(방향값 12/격자 델타 2 이상)에서만 끝자락에서
+  사라져 다음 말판 끝자락에 나타난다. 워프/귀환만
   중심 큰 페이드다.
+- 일반 상대 체스맨은 주사위 숫자가 상대 위치보다 크면
+  그냥 지나가고 딱 맞게 착지할 때만 전투다. 배치
+  몬스터/키퍼/싸움 타일/Raider/Keeper는 통과 중에도 막는다.
+- 칸 이동 소리는 없다. 주사위 착지 소리 3000은 맵
+  주사위 착지 순간에만 낸다.
 - 말판에 배치된 적: DMO 보조값은 CHR 번호이고 분류 3
   몬스터(슬라임 등)가 경로 칸에 배치돼 있다. 엔진은
   owner -1 키퍼로 씨딩해 그 칸에서 전투해야 지나간다.
@@ -37,14 +43,17 @@ def smooth(t):
     return t * t * (3 - 2 * t)
 
 
-def move_state(p):
+def move_state(p, distance=180.0, fade=True):
     """Swift MoveSegment.moveState 미러. (위치 비율, 불투명도).
 
-    끝자락(38%)까지 걷고 사라졌다 다음 말판 끝자락
-    (62%)에 나타나 중심까지 걷는다.
+    이어진 말판(fade=False)은 불투명도 1로 연속 걷는다.
+    끊긴 구간만 끝자락(벡터 38%와 64px 중 작은 쪽)까지
+    걷고 사라졌다 다음 말판 끝자락에 나타나 중심까지 걷는다.
     """
     p = min(1, max(0, p))
-    edge = 0.38
+    if not fade:
+        return p, 1.0
+    edge = min(0.38, 64 / distance)
     if p < 0.35:
         return edge * (p / 0.35), 1.0
     if p < 0.5:
@@ -123,7 +132,8 @@ def encounter_at_start(opponents, peace, forced=False,
         return False
     if peace and not forced:
         return False
-    return True
+    # 출발 칸 일반 상대는 전투 없이 출발한다. 강제 전투만 막는다.
+    return forced
 
 
 def test_duplicate_coords_exist():
@@ -199,9 +209,10 @@ def test_placed_monsters_in_dmo():
 
 
 def test_start_encounter():
-    # 같은 칸 몬스터는 잡아야 출발한다.
-    assert encounter_at_start(1, peace=False)
-    assert encounter_at_start(2, peace=False)
+    # 출발 칸 일반 상대 체스맨은 전투 없이 출발한다.
+    assert not encounter_at_start(1, peace=False)
+    assert not encounter_at_start(2, peace=False)
+    assert encounter_at_start(1, peace=False, forced=True)
     # 비둘기 효과 중에는 지나간다. 강제 전투는 무시한다.
     assert not encounter_at_start(1, peace=True)
     assert encounter_at_start(1, peace=True, forced=True)
@@ -216,13 +227,19 @@ def test_start_encounter():
 
 
 def test_fade_continuity():
-    # 끝자락에서 사라지고 다음 말판 끝자락에 나타난다.
-    # 위치는 단조롭게 앞으로만 가고, 불투명도는
-    # smoothstep이라 갑자기 튀지 않는다.
+    # 이어진 말판은 매 칸 사라지지 않는다(깜빡임 없음).
+    for i in range(101):
+        pos, op = move_state(i / 100, fade=False)
+        assert op == 1.0 and abs(pos - i / 100) < 1e-9
+    # 끊긴 구간만 끝자락에서 사라지고 다음 말판
+    # 끝자락에 나타난다. 먼 구간도 끝자락은 64px 이내다.
     assert move_state(0) == (0.0, 1.0)
     assert move_state(1) == (1.0, 1.0)
-    assert abs(move_state(0.35)[0] - 0.38) < 1e-9
-    assert move_state(0.5) == (0.62, 0.0)
+    edge = min(0.38, 64 / 180)
+    assert abs(move_state(0.35)[0] - edge) < 1e-9
+    assert move_state(0.5) == (1 - edge, 0.0)
+    far_edge = move_state(0.35, distance=2704)[0]
+    assert abs(far_edge * 2704 - 64) < 1e-6
     prev_pos = 0.0
     prev_op = 1.0
     for i in range(601):
@@ -353,8 +370,19 @@ def test_swift_source():
     assert "let baseX = 350 + 240 * travel" in swift
     assert "let baseY = 205 + 125 * travel" in swift
     assert "620 - 300 * travel" not in swift
-    # 일반 이동은 끝자락 페이드다.
-    assert "let edge: CGFloat = 0.38" in swift
+    # 끊긴 구간만 끝자락 페이드다. 이어진 말판은 연속 걷기.
+    assert "min(0.38, 64 / distance)" in swift
+    assert "fade: isGap" in swift
+    assert "directionValue(to) == 12" in swift
+    assert "segment.fade {" not in swift
+    # 칸 이동 소리는 없다. 3000은 주사위 착지 전용이다.
+    assert "sound: .move" not in engine
+    # 일반 상대는 통과, 착지/강제만 전투다.
+    assert "if passing, !opponent.forced" in engine
+    assert "hasCellEncounter(player: player, passing: true)" in engine
+    # 빛 중심은 몸 앞 빈 공간으로 도출한다(흑태자 얼굴 방지).
+    assert "frontEdge" in swift
+    assert "adjustedDX = -max(abs(step.dx), frontEdge)" in swift
     assert "cameraProgress" in swift
     assert "duration = 0.6; bigFade = false" in swift
     # 카메라가 칸마다 중심을 맞추지 않고, 화면 안쪽이면
@@ -403,6 +431,33 @@ def test_placed_monster_victory_stops_movement():
     # 소환 키퍼는 남은 이동을 이어간다.
     assert resume_after_keeper_victory(1, 4) == 4
 
+def opponent_battle(remaining, forced=False, peace=False,
+                    arena=False, keeper=False):
+    """Swift encounterCheck 상대 판정 미러."""
+    if keeper or arena:
+        return True
+    if remaining > 0 and not forced:
+        return False
+    if peace and not forced:
+        return False
+    return True
+
+
+def test_opponent_passing_vs_landing():
+    # 주사위 숫자가 상대 위치보다 크면 그냥 지나간다.
+    assert not opponent_battle(remaining=3)
+    assert not opponent_battle(remaining=1)
+    # 위치에 딱 맞게 착지하면 전투다.
+    assert opponent_battle(remaining=0)
+    # 강제 전투/싸움 타일/배치 몬스터는 통과 중에도 막는다.
+    assert opponent_battle(remaining=3, forced=True)
+    assert opponent_battle(remaining=3, arena=True)
+    assert opponent_battle(remaining=3, keeper=True)
+    # 비둘기는 착지 전투만 피하고 강제 전투는 못 피한다.
+    assert not opponent_battle(remaining=0, peace=True)
+    assert opponent_battle(remaining=0, peace=True, forced=True)
+
+
 def main():
     test_duplicate_coords_exist()
     test_placed_monsters_in_dmo()
@@ -412,6 +467,7 @@ def main():
     test_battle_dice_roll()
     test_swift_source()
     test_placed_monster_victory_stops_movement()
+    test_opponent_passing_vs_landing()
     print("test_encounter_fade_dice: 전부 통과")
     return 0
 

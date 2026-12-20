@@ -172,6 +172,10 @@ final class SoundManager: NSObject, ObservableObject {
         // 고역(중심 약 2598Hz)이라 전기 소리로 들렸고
         // 카드 소리다. 전투 주사위 2125와도 분리한다.
         case .dice: return "SND/3000.snd"
+        // .move는 엔진이 더 이상 내지 않는다. 칸 이동마다
+        // 주사위 착지와 같은 3000이 반복돼 이동 중 주사위
+        // 튀는 소리로 들렸다(빌드 #44 피드백). 케이스는
+        // 구버전 저장/이벤트 호환용으로만 남긴다.
         case .move: return "SND/3000.snd"
         case .branch: return "SND/2171.snd"
         case .joinPrompt: return "SND/2160.snd"

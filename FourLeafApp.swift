@@ -1640,9 +1640,11 @@ struct MoveSegment {
     let start: Date
     let duration: Double
     // 원작 이동(사용자 설명 + 참고 영상 프레임 대조):
-    // 말판 중심에서 끝자락까지 걸어가 사라지고, 다음
-    // 말판 끝자락에 나타나 중심까지 걸어온다. fade가
-    // false인 구간은 카메라 이동 전용이다.
+    // 이어진 말판은 중심에서 중심까지 연속으로 걷고
+    // 깜빡이지 않는다. 말판이 끊긴 구간에서만 끝자락까지
+    // 걸어가 사라지고 다음 말판 끝자락에 나타나 중심까지
+    // 걸어온다. fade가 false인 구간은 연속 걷기/카메라
+    // 이동 전용이다.
     var fade: Bool = false
     // 워프/시작 귀환은 중심에서 더 길고 크게 사라졌다
     // 나타난다(끝자락 걷기 없음).
@@ -1656,10 +1658,12 @@ struct MoveSegment {
     }
 
     // 진행도 -> (발밑 위치, 불투명도).
-    // 일반 이동/후퇴: 중심 -> 끝자락(벡터 38%) 걷기
-    // 35%, 끝자락에서 사라짐 15%, 다음 말판 끝자락
-    // (62%)에 나타남 15%, 중심까지 걷기 35%다. 사라짐과
-    // 나타남은 smoothstep이라 칸마다 깜빡이지 않는다.
+    // 이어진 말판 이동/후퇴는 불투명도 1로 중심에서
+    // 중심까지 연속으로 걷는다. 끊긴 구간만 중심 ->
+    // 끝자락 걷기 35%, 사라짐 15%, 다음 말판 끝자락
+    // 나타남 15%, 중심까지 걷기 35%다. 끝자락 거리는
+    // 벡터 38%와 64px 중 작은 쪽이라, 먼 구간에서도
+    // 빈 공간을 걸어가지 않고 말판 끝에서 사라진다.
     // 큰 페이드(워프/귀환)만 중심에서 사라져 다음
     // 중심에 나타난다.
     func moveState(progress: CGFloat)
@@ -1676,7 +1680,9 @@ struct MoveSegment {
                 x: from.x + (to.x - from.x) * p,
                 y: from.y + (to.y - from.y) * p), 1)
         }
-        let edge: CGFloat = 0.38
+        let distance = hypot(to.x - from.x, to.y - from.y)
+        let edge: CGFloat = distance > 0
+            ? min(0.38, 64 / distance) : 0.38
         let fraction: CGFloat
         let opacity: CGFloat
         if p < 0.35 {
@@ -3981,6 +3987,14 @@ struct BoardView: View {
         let key = PawnKey(player: presentation.player, unitID: unitID)
         let fromNode = graph.node(from)
         let toNode = graph.node(to)
+        // 같은 좌표 합류 구간(전 맵 51개)은 사라질 이유가
+        // 없다. 방향도 바꾸지 않고 표시 위치만 즉시 바꾼다.
+        if fromNode.x == toNode.x, fromNode.y == toNode.y,
+           presentation.kind == .move
+            || presentation.kind == .retreat {
+            displayPositions[key] = to
+            return
+        }
         let fromCenter = MapData.center(x: fromNode.x, y: fromNode.y)
         let toCenter = MapData.center(x: toNode.x, y: toNode.y)
         // 방향은 실제 화면 이동 벡터로 정한다. 노드 방향값은
@@ -3991,9 +4005,27 @@ struct BoardView: View {
             dx: toCenter.x - fromCenter.x,
             dy: toCenter.y - fromCenter.y)
         displayPositions[key] = from
-        // 원작 이동: 끝자락까지 걸어가 사라지고 다음
-        // 말판 끝자락에 나타나 중심까지 걷는다. 한 칸
-        // 시간은 이동 슬롯 18틱 / 30틱·초 = 0.6초다.
+        // 원작 이동: 이어진 말판은 연속으로 걷고, 말판이
+        // 끊긴 구간에서만 끝자락에서 사라져 다음 말판
+        // 끝자락에 나타난다. 끊김 판정은 원본 MVE다.
+        // 도달 가능 간선 2,970개 전수 대조에서 정상
+        // 인접(격자 델타 양축 1 이하, 방향값 0~5)은
+        // 2,780개, 방향값 12 특수 구간은 139개다.
+        // 방향값 12 중 4개는 격자상 인접이라 거리만으로
+        // 놓치므로 방향값을 함께 본다. 후퇴로 역방향
+        // 건너는 경우를 위해 출발 노드 방향값도 본다.
+        // 한 칸 시간은 이동 슬롯 18틱 / 30틱·초 = 0.6초다.
+        func directionValue(_ ref: NodeRef) -> Int? {
+            guard nodeDirections.indices.contains(ref.route),
+                  nodeDirections[ref.route].indices
+                      .contains(ref.index)
+            else { return nil }
+            return nodeDirections[ref.route][ref.index]
+        }
+        let isGap = abs(toNode.x - fromNode.x) > 1
+            || abs(toNode.y - fromNode.y) > 1
+            || directionValue(to) == 12
+            || directionValue(from) == 12
         let duration: Double
         let bigFade: Bool
         switch presentation.kind {
@@ -4018,7 +4050,7 @@ struct BoardView: View {
         activeSegment = MoveSegment(
             key: key, from: fromCenter, to: toCenter,
             start: start, duration: duration * playbackSpeed,
-            fade: true, bigFade: bigFade,
+            fade: isGap, bigFade: bigFade,
             fromOffset: offset, toOffset: targetOffset)
         await waitUntil(end)
         displayPositions[key] = to
@@ -4900,15 +4932,23 @@ struct BoardView: View {
         }
     }
 
-    // 빛 중심이 머리 위로 올라가지 않게 하는 하한.
-    // 슬롯 13 dx/dy를 발밑 원점에 그대로 얹으면
-    // 상당수 체스맨은 중심이 슬롯 13 프레임
-    // 윗변(머리 위)보다 위에 온다(전수 대조:
-    // dy-anchorY 중앙값 +10, 최소 -29). 참고
-    // 영상(battle-light.mp4) 빛 중심은 몸 앞
-    // 가슴 높이라, 중심을 프레임 윗변+24px
-    // 아래로는 내리지 않는다. dx와 효과 그림은
-    // 원본 그대로다.
+    // 빛 위치 보정. 슬롯 13 dx/dy는 슬롯 13 포즈용이라
+    // 표시 중인 슬롯 1 옆 대기 자세에 그대로 얹으면
+    // 캐릭마다 어긋난다(전수 대조, CHR 119명 중 슬롯 13
+    // 효과 88명). 효과 그림 1099와 시작/길이 틱은 원본
+    // 그대로 두고 중심만 원본 프레임 경계에서 도출한다.
+    // 세로: 중심이 슬롯 13/슬롯 1 어느 윗변보다도
+    // 24px 아래로 내려가지 않는다. 한쪽만 쓰면 란/
+    // 케이트호크/롤랑은 머리 위에 남고, 슬롯 1만 쓰면
+    // 흑태자(dy -61)가 얼굴로 복귀한다. +24는 참고
+    // 영상(battle-light.mp4, 크리스티앙2) 빛 중심이
+    // 몸 앞 목~가슴 높이라는 측정에서 온 근사다.
+    // 가로: 슬롯 13 포즈 방향을 따라 dx 부호가 양수인
+    // 27명은 빛이 등 뒤에 뜨므로, 표시 자세(왼쪽을 보는)
+    // 앞방향으로 통일한다. |dx|가 표시 프레임 앞쪽
+    // 경계보다 작은 캐릭(흑태자 dx -3, 프레임 앞끝 -30)은
+    // 중심이 몸 위에 얹혀 얼굴/어깨에 빛나므로 앞쪽
+    // 경계까지만 밀어 몸 앞 빈 공간에 둔다.
     private func battleGlowAdjustedStep(
         _ battle: BattleScreenState, side: Int,
         memberID: Int? = nil
@@ -4933,27 +4973,33 @@ struct BoardView: View {
         } else {
             return step
         }
-        guard animations.indices.contains(13),
-              let first = animations[13].steps.first
-        else { return step }
-        let frame: SpriteFrame?
-        if let member {
-            frame = store.chessmanFrame(
-                member, frameIndex: first.frame)
-        } else if let objectID = battle.keeperObjectID {
-            frame = store.objectFrame(
-                objectID: objectID, sprite: first.sprite,
-                frameIndex: first.frame)
-        } else {
-            frame = nil
+        func frame(slot: Int) -> SpriteFrame? {
+            guard animations.indices.contains(slot),
+                  let first = animations[slot].steps.first
+            else { return nil }
+            if let member {
+                return store.chessmanFrame(
+                    member, frameIndex: first.frame)
+            }
+            if let objectID = battle.keeperObjectID {
+                return store.objectFrame(
+                    objectID: objectID, sprite: first.sprite,
+                    frameIndex: first.frame)
+            }
+            return nil
         }
-        guard let frame else { return step }
-        let floorDY = frame.anchorY + 24
-        guard step.dy < floorDY else { return step }
+        guard let poseFrame = frame(slot: 13) else { return step }
+        let displayFrame = frame(slot: 1) ?? poseFrame
+        let floorDY = max(poseFrame.anchorY, displayFrame.anchorY) + 24
+        let frontEdge = max(0, -displayFrame.anchorX)
+        let adjustedDX = -max(abs(step.dx), frontEdge)
+        let adjustedDY = max(step.dy, floorDY)
+        guard adjustedDX != step.dx || adjustedDY != step.dy
+        else { return step }
         return SpriteAnimation.EffectStep(
             start: step.start, duration: step.duration,
             effectID: step.effectID, variant: step.variant,
-            dx: step.dx, dy: floorDY)
+            dx: adjustedDX, dy: adjustedDY)
     }
 
     // 패배 섬광도 슬롯 7(없으면 6/8)에 붙은 원본 효과
@@ -6100,11 +6146,10 @@ struct BoardView: View {
                     var pawnScale: CGFloat = 1
                     var isMoving = false
                     var walkTime: Double? = nil
-                    if let segment = activeSegment, segment.key == key,
-                       segment.fade {
+                    if let segment = activeSegment, segment.key == key {
                         isMoving = true
                         let raw = segment.progress(at: now)
-                        // 끝자락 페이드 이동 상태다.
+                        // 연속 걷기/끊긴 구간 페이드 이동 상태다.
                         let state = segment.moveState(
                             progress: raw)
                         center = state.center
