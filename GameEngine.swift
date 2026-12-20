@@ -461,9 +461,9 @@ struct UnitState: Identifiable {
     var history: [NodeRef] // 지나온 칸, 후진에 쓴다
     var jailedTurns: Int
     var nextRollBias: Int // 1=높은 눈, -1=낮은 눈, 0=없음
-    // 시작 칸을 떠난 적이 있는지. 시작 칸 조우 예외는
-    // 아직 출발하지 않은 말끼리만 적용하고, 시작 칸으로
-    // 돌아온 적이나 시작 칸에 배치된 적은 무시하지 않는다.
+    // 시작 칸을 떠난 적이 있는지. 구버전 저장 호환용으로
+    // 남긴다. 시작 칸 조우는 이 값과 무관하게 판정하지
+    // 않는다(빌드 #35 피드백).
     var hasLeftStart: Bool = false
     var effects: [TimedEffect] = []
     // 순간이동 뒤 공/방 주사위 영구 감소. 체스맨 ID별 감소량이다.
@@ -1656,6 +1656,11 @@ struct GameEngine {
 
     private mutating func battleAndEnd(player: Int) {
         if winner != nil { return }
+        // 시작 칸에서는 전투를 걸지 않는다(빌드 #35 피드백).
+        if isStartCell(player: player) {
+            endTurn(after: player)
+            return
+        }
         // 착지 칸의 폭탄/키퍼가 먼저, 그다음 같은 칸 상대와 전투한다.
         if checkBomb(player: player) { return }
         if let keeper = keepers.first(where: {
@@ -1687,33 +1692,28 @@ struct GameEngine {
         }
     }
 
-    // 시작 칸 조우 예외인지. 전원이 겹쳐 출발하는 칸이라
-    // 아직 출발하지 않은 말끼리는 전투를 걸지 않는다.
-    // 걸리면 이겨도 같은 칸의 다음 상대와 또 전투해
-    // 체스맨이 출발하지 못한다(빌드 #28 피드백). 단,
-    // 시작 칸으로 돌아온 적(hasLeftStart)이나 이미 출발한
-    // 말이 시작 칸에 배치된 적과 만나는 경우는 예외가
-    // 아니다. 배치된 적을 무시하고 지나가지 않는다
-    // (빌드 #32 피드백).
-    private func isStartDeparture(attacker: Int,
-                                  defenderUnit: UnitState) -> Bool {
-        graph.sameCell(players[attacker].position, graph.start)
-            && !players[attacker].activeUnit.hasLeftStart
-            && !defenderUnit.hasLeftStart
+    // 시작 칸인지. 전원이 겹쳐 출발하는 칸이라 시작
+    // 칸에서는 상대 말/키퍼/폭탄 조우를 판정하지 않는다.
+    // 한쪽이 출발했거나 시작 칸으로 돌아온 말이어도
+    // 마찬가지다. 예외를 미출발 말끼리로 좁혔더니 2턴에
+    // 시작 칸에서 전투가 발생했다(빌드 #35 피드백).
+    // 원본 DMO 배치 몬스터 501개 중 시작 칸 배치는
+    // 0개라, 이 예외로 배치 몬스터를 놓치지 않는다.
+    private func isStartCell(player: Int) -> Bool {
+        graph.sameCell(players[player].position, graph.start)
     }
 
     // 현재 칸의 상대 말 전부. 플레이어당 첫 말만 보면 같은
     // 칸에 겹친 다른 말(강제 전투 말 포함)을 놓치고 지나간다.
     private func encounterCandidates(player: Int)
         -> [(player: Int, unit: UnitState, forced: Bool)] {
+        if isStartCell(player: player) { return [] }
         let position = players[player].position
         let raider = players[player].activeUnit.hasEffect(.raiderAura)
         var out: [(player: Int, unit: UnitState, forced: Bool)] = []
         for other in players.indices where other != player {
             for unit in players[other].units
-            where graph.sameCell(unit.position, position)
-                && !isStartDeparture(attacker: player,
-                                     defenderUnit: unit) {
+            where graph.sameCell(unit.position, position) {
                 out.append((other, unit,
                             raider || unit.keeperAuraActive
                                 || tile(at: position) == .arena))
@@ -1725,6 +1725,7 @@ struct GameEngine {
     // 현재 칸에 조우 판정이 필요한 상대가 있는지. 비둘기
     // 효과로 피할 수 있는 상대만 있으면 false다.
     private func hasCellEncounter(player: Int) -> Bool {
+        if isStartCell(player: player) { return false }
         let position = players[player].position
         if bombs.contains(where: {
             graph.sameCell($0.position, position) && $0.owner != player
@@ -1746,6 +1747,11 @@ struct GameEngine {
         if winner != nil { return }
         if tile(at: players[player].position) == .goal {
             finish(winner: player)
+            return
+        }
+        // 시작 칸에서는 전투 없이 남은 처리를 이어간다.
+        if isStartCell(player: player) {
+            execute(rest)
             return
         }
         if checkBomb(player: player) { return }
@@ -2340,8 +2346,8 @@ struct GameEngine {
         players[player].position = graph.start
         players[player].history = [graph.start]
         if from != graph.start {
-            // 시작 칸으로 돌아온 말은 미출발 말이 아니다.
-            // 다음 출발 때 시작 칸에 배치된 적과 조우한다.
+            // 시작 칸으로 돌아온 말도 시작 칸에서는
+            // 전투를 걸지 않는다(빌드 #35 피드백).
             players[player].units[players[player].activeUnitIndex]
                 .hasLeftStart = true
         }

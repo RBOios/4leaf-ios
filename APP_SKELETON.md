@@ -835,3 +835,13 @@ WIN/LOSE, 흰 섬광과 무릎 꿇은 자세를 재생한 뒤 보드로
   중심-중심 연속 걷기 0.45/0.4초. 경계 페이드 제거.
 - `followTarget`: 목적지가 화면 안쪽이면 카메라 고정.
   TimelineView 60fps 고정, 캔버스 화면 밖 컬링.
+
+## 시작 지점 전투 버그 (2026-12-20, 빌드 #35 피드백)
+
+- `GameEngine.isStartCell`: 시작 칸에서는 출발/귀환
+  여부(`hasLeftStart`)와 무관하게 조우를 판정하지 않는다.
+  `encounterCandidates`는 빈 배열, `hasCellEncounter`는
+  false, `encounterCheck`는 남은 처리 실행, `battleAndEnd`는
+  턴 종료로 이어진다.
+- `UnitState.hasLeftStart`는 구버전 저장 호환용으로만
+  남긴다. 조우 판정에 쓰지 않는다.

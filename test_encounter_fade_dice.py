@@ -5,6 +5,9 @@
   경로/인덱스가 달라도 좌표가 같은 노드가 전 맵에 있어,
   NodeRef 동등성만으로는 상대 말을 뚫고 지나갔다.
 - 이동 시작 칸 조우, 비둘기 예외, 무효화 예외를 미러링한다.
+- 시작 칸에서는 한쪽이 출발했거나 돌아온 말이어도
+  전투를 걸지 않는다(빌드 #35 피드백). 원본 DMO 배치
+  몬스터 501개 중 시작 칸 배치는 0개다.
 - 일반 이동은 사라지지 않고 중심에서 중심까지 연속으로
   걷는다(불투명도 1). 칸마다 투명도를 내리면 깜빡인다.
   워프/귀환만 중심 큰 페이드다.
@@ -89,12 +92,16 @@ def test_battle_dice_spin():
 
 
 def encounter_at_start(opponents, peace, forced=False,
-                       skip_once=False):
+                       skip_once=False, at_start_cell=False):
     """이동 시작 칸 조우 판정 미러.
 
     opponents: 같은 좌표 상대 수. peace: 비둘기 효과 여부.
     skip_once: 오리발 무효화 직후 한 번만 지나간다.
+    at_start_cell: 시작 칸이면 출발/귀환 여부와 무관하게
+    전투를 걸지 않는다(빌드 #35 피드백).
     """
+    if at_start_cell:
+        return False
     if skip_once:
         return False
     if opponents == 0:
@@ -146,13 +153,16 @@ def test_placed_monsters_in_dmo():
     from dice_parse import parse_chr, parse_dmo, parse_mve
     dmp = dict(read_pak(base / "DMP.pak"))
     chrpak = dict(read_pak(base / "CHR.pak"))
-    monsters = on_route = 0
+    monsters = on_route = on_start = 0
     for name in sorted(dmp):
         if not name.endswith(".dmo"):
             continue
+        routes = parse_mve(dmp[name[:-4] + ".mve"])
         cells = {(n["x"], n["y"])
-                 for r in parse_mve(dmp[name[:-4] + ".mve"])
+                 for r in routes
                  for n in r["nodes"]}
+        start = (routes[0]["nodes"][0]["x"],
+                 routes[0]["nodes"][0]["y"])
         for obj in parse_dmo(dmp[name]):
             chr_file = f"{obj['value']:04d}.chr"
             if chr_file not in chrpak:
@@ -165,8 +175,12 @@ def test_placed_monsters_in_dmo():
             assert info["stats"][2] > 0, info
             if (obj["x"], obj["y"]) in cells:
                 on_route += 1
+            if (obj["x"], obj["y"]) == start:
+                on_start += 1
     assert monsters >= 400, monsters
     assert on_route >= 400, on_route
+    # 시작 칸 조우 예외로 배치 몬스터를 놓치지 않는다.
+    assert on_start == 0, on_start
 
 
 def test_start_encounter():
@@ -179,6 +193,11 @@ def test_start_encounter():
     # 오리발 무효화 직후 한 번만 지나간다.
     assert not encounter_at_start(1, peace=False, skip_once=True)
     assert not encounter_at_start(0, peace=False)
+    # 시작 칸에서는 상대가 겹쳐 있어도, 강제 전투여도
+    # 전투가 발생하지 않는다(2턴 시작 지점 전투 버그).
+    assert not encounter_at_start(1, peace=False, at_start_cell=True)
+    assert not encounter_at_start(3, peace=False, forced=True,
+                                  at_start_cell=True)
 
 
 def test_fade_continuity():
@@ -240,10 +259,13 @@ def test_swift_source():
     # 상대 말 위치 비교는 전부 좌표 판정을 쓴다.
     assert "$0.position == players[player].position" not in engine
     assert "unit.position == position" not in engine
-    # 시작 칸 예외는 아직 출발하지 않은 말끼리만이다.
-    # 시작 칸에 배치된 적/돌아온 적은 무시하지 않는다.
-    assert "isStartDeparture" in engine
-    assert "hasLeftStart" in engine
+    # 시작 칸에서는 출발/귀환 여부와 무관하게 전투를
+    # 걸지 않는다. 모든 조우 경로가 같은 판정을 쓴다.
+    assert "isStartDeparture" not in engine
+    assert "func isStartCell" in engine
+    assert engine.count("isStartCell(player: player)") >= 4
+    assert "if isStartCell(player: player) { return [] }" in engine
+    assert "if isStartCell(player: player) { return false }" in engine
     assert "sameCell(players[player].position, graph.start) {\n            execute(rest)" not in engine
     # 착지/후퇴 도착 조우도 막는다.
     assert "타일 효과" in engine and "먼저 조우 판정" in engine
