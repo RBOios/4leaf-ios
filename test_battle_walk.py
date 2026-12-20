@@ -797,6 +797,7 @@ def test_ability_slot_upper_body_and_glow_sound_support():
     assert "frame(width: 92, height: 72)" in slot
     assert "frame(width: 92, height: 96)" not in slot
     assert "76 / CGFloat" in slot
+    assert "92 / CGFloat" in slot  # 오라 프레임 높이 제한
     assert "CGFloat(frame.width)" in slot
     assert "CGFloat(frame.height)" in slot
     assert ".padding(.top, 12)" in slot

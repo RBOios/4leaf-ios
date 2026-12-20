@@ -1033,6 +1033,8 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
         146: 122, 147: 123, 157: 125, 158: 60, 159: 126, 160: 127, 161: 61, 162: 128,
         163: 129, 164: 62, 165: 130, 166: 131, 167: 132, 168: 133, 169: 63, 170: 135,
         171: 134,
+        // 베라모드(각성)는 기존 베라모드 초상을 재사용한다.
+        507: 507,
     ]
 
     // 플레이어 아바타. 양옆 패널은 체스맨 초상이 아니라 자기
@@ -3958,9 +3960,14 @@ struct BoardView: View {
                         // 어느 체스맨도 칸 안에 들어간다.
                         Group {
                             if let frame = store.chessmanFrame(member) {
+                                // 오라를 두른 베라모드(각성)처럼
+                                // 높은 프레임은 높이 92px 기준으로
+                                // 줄여 칸 위로 튀어나오지 않게 한다.
                                 let scale = min(
                                     1, 76 / CGFloat(
-                                        max(1, frame.width)))
+                                        max(1, frame.width)),
+                                    92 / CGFloat(
+                                        max(1, frame.height)))
                                 Image(uiImage: frame.image)
                                     .resizable()
                                     .interpolation(.none)

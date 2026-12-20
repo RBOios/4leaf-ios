@@ -217,6 +217,9 @@ enum AbilityKind: Int, Codable, CaseIterable {
     case duckFeet = 49, evenCurse = 50, armageddon = 51, valkyrie = 52
     case peace = 53, oddCurse = 54, curseTile = 55, gs = 56
     case keeperC = 57, exWarp = 58
+    // 원작에 없는 베라모드(각성) 전용. 철가면 Destroy와
+    // 데미안 Block을 한 번에 발동한다.
+    case destroyBlock = 900
 
     var displayName: String {
         switch self {
@@ -254,6 +257,7 @@ enum AbilityKind: Int, Codable, CaseIterable {
         case .gs: return "GS"
         case .keeperC: return "키퍼 C"
         case .exWarp: return "ExWarp"
+        case .destroyBlock: return "Destroy+Block"
         }
     }
 
@@ -292,6 +296,7 @@ enum AbilityKind: Int, Codable, CaseIterable {
         case .gs: return "2턴간 공격/방어 주사위 전부 6"
         case .keeperC: return "지금 칸에 키퍼 C 소환"
         case .exWarp: return "후방 6칸~전방 6칸 자유 이동 (0칸 제외)"
+        case .destroyBlock: return "2턴간 공격 주사위 4개 전부 6, 3턴간 방어 주사위 4개 전부 6 (아마게돈 중 각 2개)"
         case .ggg: return "배정된 체스맨 없음"
         }
     }
@@ -320,7 +325,7 @@ enum AbilityKind: Int, Codable, CaseIterable {
         case .valkyrie: return 52
         case .oddCurse: return 37
         case .curseTile: return 43
-        case .gs: return 74
+        case .gs, .destroyBlock: return 74
         case .exWarp: return 66
         }
     }
@@ -1565,6 +1570,16 @@ struct GameEngine {
             let defender = unitState.members.count > 1
                 ? unitState.members[1] : unitState.members[0]
             guard defender.id == member.id else { return false }
+        case .destroyBlock:
+            // 단독이면 공격/방어 모두, 파티에서는 참가 위치에
+            // 맞는 쪽이 적용된다. 세 번째 서포트에서는 둘 다
+            // 닿지 않으므로 발동을 막는다.
+            let defender = unitState.members.count > 1
+                ? unitState.members[1] : unitState.members[0]
+            guard unitState.members[0].id == member.id
+                    || defender.id == member.id else {
+                return false
+            }
         default:
             break
         }
@@ -1695,7 +1710,8 @@ struct GameEngine {
                 case .teleport, .moveA, .moveB, .moveC, .moveD,
                      .attackA, .attackB, .attackC, .defenseA, .defenseB,
                      .defenseC, .intellectA, .intellectB, .intellectC,
-                     .teamIntellect, .destroy, .block, .gs, .valkyrie,
+                     .teamIntellect, .destroy, .block, .gs,
+                     .destroyBlock, .valkyrie,
                      .duckFeet, .change, .oddCurse, .evenCurse, .raider,
                      .keeper, .peace, .gaugeMinus50, .armageddon:
                     return .useAbility(memberID: member.id, unit: unit,
@@ -4108,6 +4124,14 @@ struct GameEngine {
                       magnitude: 4, sourceMemberID: memberID)
         case .block:
             // ABL +324 지속값 3.
+            addEffect(player: player, kind: .fixedDefense, turns: 3,
+                      magnitude: 4, sourceMemberID: memberID)
+        case .destroyBlock:
+            // 철가면 Destroy(2턴)와 데미안 Block(3턴)을
+            // 그대로 함께 건다. 각 4개 전부 6이라 단독
+            // 베라모드(각성)는 공격/방어 주사위 합이 24다.
+            addEffect(player: player, kind: .fixedAttack, turns: 2,
+                      magnitude: 4, sourceMemberID: memberID)
             addEffect(player: player, kind: .fixedDefense, turns: 3,
                       magnitude: 4, sourceMemberID: memberID)
         case .gs:
