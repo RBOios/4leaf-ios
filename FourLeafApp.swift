@@ -1794,6 +1794,9 @@ struct BattleScreenState {
     var bonusStartedAt: Date? = nil
     var bonusSide: Int? = nil
     var bonusValue: Int? = nil
+    // 지력 지원 멤버의 속성. +@가 올라가는 동안 원본
+    // 속성 아이콘(Gif/Attribute.gif)을 함께 보여준다.
+    var bonusAttribute: ChessmanAttribute? = nil
     // 양쪽 주사위 합 뒤 지력 지원 +@를 이미 보여줬는지.
     // 결과 단계에서 같은 보정을 두 번 보여주지 않는다.
     var bonusShown: Bool = false
@@ -2165,32 +2168,59 @@ struct BoardView: View {
         .clipped()
     }
 
+    // 파티/콤비 합류 창. 원본 영상(video4 0:12, 0:17)과
+    // 참고 사진 party-dialog.png: dialog.bmp(292x110) 틀에
+    // "이름 - 이름 - 이름 / 파티로 진행하겠습니까?" 두 줄이
+    // 검은 글자로 뜨고, 아래 확인/취소 버튼은 원본
+    // okcancelbut.bmp(256x36, 64x18 칸 4열x2행)에서 잘라 쓴다.
     @ViewBuilder
     private func comboDialog(prompt: JoinPrompt) -> some View {
+        let names = prompt.candidateNames + prompt.activeNames
         ZStack {
             DiceResourceImage(entry: "IMG/dialog.bmp")
                 .scaledToFill()
-                .frame(width: 340, height: 150)
-            VStack(spacing: 8) {
-                Text("콤비로 진행합니까?")
-                    .font(.system(size: 19, weight: .heavy))
-                    .foregroundStyle(Color(red: 0.2, green: 0.15,
-                                           blue: 0.45))
-                Text(prompt.candidateNames.joined(separator: ", ")
-                     + "와(과) 합류")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(.gray)
+                .frame(width: 380, height: 143)
+            VStack(spacing: 6) {
+                Text(names.joined(separator: " - "))
+                    .font(.system(size: 20, weight: .heavy))
+                    .foregroundStyle(.black)
                     .lineLimit(1)
-                HStack(spacing: 14) {
-                    Button("예") { apply(.chooseJoin(true)) }
-                        .buttonStyle(.borderedProminent)
-                    Button("아니오") { apply(.chooseJoin(false)) }
-                        .buttonStyle(.bordered)
+                    .minimumScaleFactor(0.6)
+                Text(names.count >= 3
+                     ? "파티로 진행하겠습니까?"
+                     : "콤비로 진행하겠습니까?")
+                    .font(.system(size: 20, weight: .heavy))
+                    .foregroundStyle(.black)
+                HStack(spacing: 44) {
+                    Button {
+                        apply(.chooseJoin(true))
+                    } label: {
+                        DiceResourceImage(
+                            entry: "IMG/okcancelbut.bmp",
+                            crop: CGRect(x: 128, y: 0,
+                                         width: 64, height: 18))
+                            .frame(width: 96, height: 27)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("확인")
+                    Button {
+                        apply(.chooseJoin(false))
+                    } label: {
+                        DiceResourceImage(
+                            entry: "IMG/okcancelbut.bmp",
+                            crop: CGRect(x: 128, y: 18,
+                                         width: 64, height: 18))
+                            .frame(width: 96, height: 27)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("취소")
                 }
+                .padding(.top, 6)
             }
-            .padding(.top, 18)
+            .padding(.top, 22)
+            .frame(width: 360)
         }
-        .frame(width: 340, height: 150)
+        .frame(width: 380, height: 143)
         .shadow(color: .black.opacity(0.5), radius: 10)
     }
 
@@ -3015,10 +3045,22 @@ struct BoardView: View {
                         // 근처에서 멈춘다. 왼쪽 위로 날아가지
                         // 않는다.
                         let travel = 1 - pow(1 - progress, 2)
-                        let baseX = 350 + 240 * travel
-                            + Double(index) * 104
-                        let baseY = 205 + 125 * travel
-                        DieView(value: value, size: 92,
+                        // 원본 영상(video4)과 map-roll-dice.png:
+                        // 주사위는 맵 ROLL 버튼(중심 x 637,
+                        // 보드 y 358) 위에 놓인다. 삼각 2개를
+                        // 기존 간격(104)으로 두면 두 번째가
+                        // 오른쪽 아바타 열(x 704~) 밖으로
+                        // 나가므로, ROLL 중심에 대칭으로
+                        // 모으고 크기를 줄인다.
+                        let count = overlay.displayed.count
+                        let dieSize: CGFloat = count > 1 ? 64 : 76
+                        let finalX = 637
+                            + (Double(index)
+                               - Double(count - 1) / 2) * 66
+                        let baseX = 350
+                            + (finalX - 350) * travel
+                        let baseY = 205 + 101 * travel
+                        DieView(value: value, size: dieSize,
                                 triangular: overlay.sides == 4,
                                 rollProgress: isRolling
                                     ? progress : nil,
@@ -3036,7 +3078,7 @@ struct BoardView: View {
                         .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(.white)
                         .shadow(color: .black, radius: 3)
-                        .position(x: 400, y: 392)
+                        .position(x: 637, y: 392)
                 }
             }
         }
@@ -3874,7 +3916,8 @@ struct BoardView: View {
                 battleScreen?.glowMemberID = nil
                 battleScreen?.glowStartedAt = nil
                 await playBattleBonus(
-                    side: side, value: support.value)
+                    side: side, value: support.value,
+                    attribute: support.member.attribute)
                 shown += support.value
             }
             let residual = total - diceSum - shown
@@ -3888,13 +3931,17 @@ struct BoardView: View {
     }
 
     @MainActor
-    private func playBattleBonus(side: Int, value: Int) async {
+    private func playBattleBonus(
+        side: Int, value: Int,
+        attribute: ChessmanAttribute? = nil
+    ) async {
         // 서포트 빛이 사라진 뒤 +@가 올라오면서
         // 합계에 바로 더해진다. 빛과 숫자 사이에
         // 멈춤을 두지 않는다(battle-death.mp4:
         // +3이 합계로 올라가며 15 -> 18).
         battleScreen?.bonusSide = side
         battleScreen?.bonusValue = value
+        battleScreen?.bonusAttribute = attribute
         battleScreen?.bonusStartedAt = Date()
         let current = side == 0
             ? (battleScreen?.attackCountUp ?? 0)
@@ -3904,6 +3951,7 @@ struct BoardView: View {
         battleScreen?.bonusStartedAt = nil
         battleScreen?.bonusSide = nil
         battleScreen?.bonusValue = nil
+        battleScreen?.bonusAttribute = nil
         await wait(0.25)
     }
 
@@ -4592,10 +4640,17 @@ struct BoardView: View {
                             .foregroundStyle(.red)
                             .shadow(color: .black, radius: 3)
                     }
+                    // 원본 winBattle.spr #1(355x113)의 양쪽
+                    // 대좌 중심은 스프라이트 중심에서
+                    // ±107.5px다. 너비 450으로 그리면
+                    // ±136이 되어 체스맨 위치와 맞고,
+                    // 적이랑 발판 위치가 똑같아진다.
+                    // 기존 560 너비는 대좌 중심이 ±169라
+                    // 체스맨(±145)이 대좌 안쪽에 서 있었다.
                     DiceResourceImage(entry: "IMG/winBattle.spr",
                                       frame: 1)
                         .scaledToFit()
-                        .frame(width: 560, height: 178)
+                        .frame(width: 450, height: 143)
                 }
                 .position(x: boardSize.width / 2, y: 218)
                 // BATTLE 글자 (winBattle.spr #0)
@@ -4640,16 +4695,16 @@ struct BoardView: View {
                     .position(x: boardSize.width / 2 + 145, y: 112)
                 // 대좌 위 체스맨 (합류 멤버는 뒤에 작게)
                 battleChessmen(battle, side: 0, now: now)
-                    .position(x: boardSize.width / 2 - 145, y: 187)
+                    .position(x: boardSize.width / 2 - 136, y: 187)
                 battleChessmen(battle, side: 1, now: now)
-                    .position(x: boardSize.width / 2 + 145, y: 187)
+                    .position(x: boardSize.width / 2 + 136, y: 187)
                 // 진 쪽 흰 빛 섬광(효과 OBS 1112 변이 1).
                 if let deathSide = battle.deathSide {
                     battleDeathFlashView(battle, side: deathSide,
                                          now: now)
                         .position(
                             x: boardSize.width / 2
-                                + (deathSide == 0 ? -145 : 145),
+                                + (deathSide == 0 ? -136 : 136),
                             y: 187)
                 }
                 // 공격 직전 빛은 대좌/체스맨 위 최상위에 그린다.
@@ -4659,7 +4714,7 @@ struct BoardView: View {
                     battleGlowView(battle, side: glowSide, now: now)
                         .position(
                             x: boardSize.width / 2
-                                + (glowSide == 0 ? -145 : 145),
+                                + (glowSide == 0 ? -136 : 136),
                             y: 187)
                 }
                 // WIN/LOSE 글자는 합계 아래, 캐릭 머리 위에
@@ -4688,7 +4743,7 @@ struct BoardView: View {
                         battle, side: attackingSide, now: now)
                         .position(
                             x: boardSize.width / 2
-                                + (attackingSide == 0 ? -145 : 145),
+                                + (attackingSide == 0 ? -136 : 136),
                             y: 187)
                 }
                 // 양쪽 주사위
@@ -4707,6 +4762,55 @@ struct BoardView: View {
                 // 왼쪽 카드 손패
                 battleCardHand(battle, engine: engine)
                     .position(x: 52, y: 250)
+                // 전투 ROLL 위 큰 주사위. 원본 영상(video4)과
+                // battle-roll-dice.png: ROLL을 누르기 전부터
+                // 분홍 ROLL 위에 큰 주사위가 돌아가고,
+                // 굴리는 동안에도 그 자리에서 돈다.
+                // 그림은 원본 OBS 1171 슬롯 12다.
+                if battle.resultWinSide == nil,
+                   battle.attackingSide == nil,
+                   battle.glowSide == nil {
+                    let rollProgress: Double = {
+                        if let started = battle.rollingStartedAt,
+                           battle.rollingSide != nil {
+                            return min(1, now
+                                .timeIntervalSince(started)
+                                / max(0.1, (32.0 / 30.0)
+                                      * playbackSpeed))
+                        }
+                        return Double(Int(now
+                            .timeIntervalSinceReferenceDate
+                            * 30) % 32) / 32
+                    }()
+                    DieView(value: 1, size: 84,
+                            rollProgress: rollProgress,
+                            battleRoll: true)
+                        .shadow(color: .black.opacity(0.4),
+                                radius: 6, y: 8)
+                        .position(x: boardSize.width / 2, y: 292)
+                        .allowsHitTesting(false)
+                }
+                // 지력 지원 속성 아이콘. 원본 영상(video4
+                // 0:44~0:47): 서포트 머리 위에 속성 그림
+                // (컵이면 컵, 칼이면 칼)이 크게 뜨고, 그 뒤
+                // +@가 합계 아래에서 올라와 더해진다.
+                // 그림은 원본 Gif/Attribute.gif(20x110,
+                // 디스크/검/완드/컵/무 22px 행)를 잘라 쓴다.
+                if let icon = battleSupportIcon(battle) {
+                    DiceResourceImage(
+                        entry: "Gif/Attribute.gif",
+                        crop: CGRect(
+                            x: 0,
+                            y: CGFloat(icon.attribute.rawValue * 22),
+                            width: 20, height: 22))
+                        .frame(width: 60, height: 66)
+                        .blendMode(.screen)
+                        .position(
+                            x: boardSize.width / 2
+                                + (icon.side == 0 ? -170 : 170),
+                            y: 128)
+                        .allowsHitTesting(false)
+                }
                 // 상태 문구
                 Text(battleStatusText(battle, engine: engine))
                     .font(.system(size: 15, weight: .bold))
@@ -4720,6 +4824,24 @@ struct BoardView: View {
             .frame(width: boardSize.width, height: boardSize.height)
             .clipped()
         }
+    }
+
+    // 지금 보여줄 지력 지원 속성 아이콘. 빛 단계에서는
+    // 서포트 멤버 속성, +@ 단계에서는 저장해 둔 속성이다.
+    private func battleSupportIcon(
+        _ battle: BattleScreenState
+    ) -> (side: Int, attribute: ChessmanAttribute)? {
+        if let side = battle.glowSide,
+           let memberID = battle.glowMemberID,
+           let member = battleUnit(battle, side: side)?
+            .members.first(where: { $0.id == memberID }) {
+            return (side, member.attribute)
+        }
+        if let side = battle.bonusSide,
+           let attribute = battle.bonusAttribute {
+            return (side, attribute)
+        }
+        return nil
     }
 
     @ViewBuilder
@@ -4784,7 +4906,7 @@ struct BoardView: View {
         let participant = side == 1 ? 1 : 0
         let inward: CGFloat = side == 0 ? 1 : -1
         if unit.members[participant].id == member.id {
-            return CGPoint(x: 18 * inward, y: 6)
+            return CGPoint(x: 18 * inward, y: 0)
         }
         let supports = unit.members.enumerated()
             .filter { $0.offset != participant }
@@ -6116,6 +6238,10 @@ struct BoardView: View {
                    "\(object.x),\(object.y)") {
                 continue // 격파된 배치 몬스터
             }
+            // 텔레포트 구체(OBS 1162)는 여기서 그리지 않는다.
+            // 말보다 뒤에 반투명으로 겹쳐야 구체 안에 들어간
+            // 모습이 된다(아래 두 번째 패스).
+            if object.objectID == 1162 { continue }
             guard let frame = store.objectFrame(objectID: object.objectID) else { continue }
             items.append(Item(depth: object.x + object.y, order: 1,
                               x: object.x, y: object.y, frame: frame))
@@ -6342,6 +6468,41 @@ struct BoardView: View {
                         at: CGPoint(x: badgeRect.midX,
                                     y: badgeRect.midY))
                 }
+            }
+            // 텔레포트 구체(원본 OBS 1162, DMO 게이트웨이
+            // 197개): 31프레임 슬롯 0 애니메이션을 30틱/초로
+            // 돌리고 반투명하게 말 위에 겹친다. 첫 프레임만
+            // 불투명하게 그리면 검은 구체로 보이고, 원본
+            // 영상(video4)처럼 투명 구체 안에 체스맨이
+            // 들어가 사라졌다 다음 말판에서 나타나는 모습이
+            // 안 된다. 워프 이동 자체는 bigFade가 담당한다.
+            for object in data.objects
+            where object.objectID == 1162 {
+                let center = MapData.center(
+                    x: object.x, y: object.y)
+                guard visibleRect.contains(center)
+                else { continue }
+                let animations = store.effectAnimations(
+                    effectID: 1162)
+                let tick = Int(now
+                    .timeIntervalSinceReferenceDate * 30)
+                let frameIndex = animations.first?.isUsable
+                    == true
+                    ? (animations[0].frameIndex(
+                        atTick: tick, loop: true) ?? 0)
+                    : tick % 31
+                guard let frame = store.objectFrame(
+                    objectID: 1162, frameIndex: frameIndex)
+                else { continue }
+                var sphere = context
+                sphere.opacity = 0.55
+                sphere.draw(
+                    Image(uiImage: frame.image),
+                    in: CGRect(
+                        x: center.x + CGFloat(frame.anchorX),
+                        y: center.y + CGFloat(frame.anchorY),
+                        width: CGFloat(frame.width),
+                        height: CGFloat(frame.height)))
             }
             for keeper in engine.keepers where keeper.owner >= 0 {
                 // 배치 몬스터(owner -1)는 DMO 스프라이트로

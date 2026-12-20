@@ -366,9 +366,17 @@ def test_swift_source():
     assert "pipOffsets" not in swift
     assert "rollProgress: rollingProgress" in swift
     assert "battleRoll: true" in swift
-    # 이동 주사위는 우측 하단으로 내려와 멈춘다.
-    assert "let baseX = 350 + 240 * travel" in swift
-    assert "let baseY = 205 + 125 * travel" in swift
+    # 이동 주사위는 맵 ROLL 버튼(중심 x 637) 위에 놓인다.
+    # 삼각 2개가 오른쪽 아바타 열(x 704~) 밖으로 나가지
+    # 않게 ROLL 중심 대칭 + 작은 크기로 모은다(video4).
+    assert "let finalX = 637" in swift
+    assert "let baseY = 205 + 101 * travel" in swift
+    assert "Double(index) * 104" not in swift
+    # 텔레포트 구체(OBS 1162)는 31프레임 애니메이션을
+    # 반투명으로 말 위에 겹친다. 검은 정지 구체가 아니다.
+    assert "object.objectID == 1162" in swift
+    assert "sphere.opacity = 0.55" in swift
+    assert "effectAnimations(\n                    effectID: 1162)" in swift or "effectID: 1162" in swift
     assert "620 - 300 * travel" not in swift
     # 끊긴 구간만 끝자락 페이드다. 이어진 말판은 연속 걷기.
     assert "min(0.38, 64 / distance)" in swift

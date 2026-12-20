@@ -471,10 +471,23 @@ def test_battle_facing():
         assert "triangular: overlay.sides == 4" in swift
         assert "triangular ? 1223 : 1171" in swift
         assert "struct TriangleShape" not in swift
-        assert "size: 92" in swift
+        assert "size: dieSize" in swift
         # Your Turn START와 콤비 확인 창.
         assert '"Your Turn!!"' in swift and '"START!"' in swift
-        assert "콤비로 진행합니까?" in swift
+        assert "콤비로 진행하겠습니까?" in swift
+        assert "파티로 진행하겠습니까?" in swift
+        assert '"IMG/okcancelbut.bmp"' in swift
+        assert 'joined(separator: " - ")' in swift
+        # 대좌 중심(±136)과 체스맨 위치가 맞고 양쪽 발판
+        # 높이가 같다. 전투 ROLL 위 큰 주사위가 돈다.
+        assert ".frame(width: 450, height: 143)" in swift
+        assert "side: 0, now: now)\n                    .position(x: boardSize.width / 2 - 136" in swift
+        assert "return CGPoint(x: 18 * inward, y: 0)" in swift
+        assert "DieView(value: 1, size: 84" in swift
+        # 지력 지원 속성 아이콘(원본 Attribute.gif 행).
+        assert '"Gif/Attribute.gif"' in swift
+        assert "bonusAttribute" in swift
+        assert "attribute: support.member.attribute" in swift
         assert '"IMG/dialog.bmp"' in swift
         # 결과 뒤 대응 카드가 없으면 ROLL을 한 번 더 누르지 않고
         # 자동 판정한다(빌드 #29 키퍼전 15 vs 11 멈춤 버그).
@@ -537,7 +550,7 @@ def test_win_lose_above_head_and_party_layout():
     # WIN/LOSE는 머리 위(y 108), 앞 메인 위치에 맞춘다.
     assert "y: 108" in app
     # 앞 메인 y +6, 뒤 서포트 y -10.
-    assert "CGPoint(x: 18 * inward, y: 6)" in app
+    assert "CGPoint(x: 18 * inward, y: 0)" in app
     assert "y: -10" in app
     # ABILITY 퍼센트 숫자는 보여주지 않는다.
     # 우측 하단 ABILITY 칸에 체스맨 이름은 없다.
