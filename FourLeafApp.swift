@@ -307,6 +307,11 @@ enum DiceParser {
                 guard x < map.width, y < map.height else {
                     throw ArchiveError.parseFailed("MVE 좌표 범위 초과")
                 }
+                // 연결노드는 원본 값 그대로 둔다. 분기
+                // 워프/합류의 전체 번호 -> 저장 인덱스
+                // 변환은 RouteGraph.linkTarget에서만 한다.
+                // 그래프를 정규화해 버리면 구버전 저장의
+                // 그래프와 달라져 이어하기가 거부된다.
                 nodes.append(RouteNode(
                     x: x, y: y,
                     tile: TileKind(tileName: map.cells[y * map.width + x]),
@@ -548,9 +553,10 @@ enum SpriteDecoder {
     // u32 레코드 수, 레코드 18바이트(i16 9개:
     // 시작틱, 길이, 종류, 매개변수, 프레임/변이, dx, dy, ?, ?).
     // 종류 0만 스프라이트 프레임이고, 나머지는 효과/소리 등
-    // 이벤트라 여기서는 버린다. 1221/1256처럼 스프라이트 뒤에
-    // 896바이트(헤더 128+팔레트 768) 블록이 끼는 파일은 그
-    // 뒤에서 다시 시도한다. 검증에 실패하면 빈 배열이다.
+    // 이벤트라 여기서는 버린다. 1221/1256/1097/1251처럼
+    // 스프라이트 뒤에 896바이트(헤더 128+팔레트 768)
+    // 빈 블록이 끼는 파일은 그 뒤에서 다시 시도한다.
+    // 검증에 실패하면 빈 배열이다.
     static func animations(in data: Data) -> [SpriteAnimation] {
         let layouts = spriteLayouts(in: data)
         guard let last = layouts.last else { return [] }
@@ -558,15 +564,16 @@ enum SpriteDecoder {
         // 1223 슬롯 21~26처럼 없는 스프라이트를 가리키는
         // 템플릿 잔재가 있어도 표 전체를 버리지 않는다.
         let maxFrames = layouts.map(\.frameCount).max() ?? 0
-        if let parsed = parseAnimationTable(
-            in: data, at: last.endOffset,
-            frameCount: maxFrames) {
-            return parsed
-        }
-        if let parsed = parseAnimationTable(
-            in: data, at: last.endOffset + 896,
-            frameCount: maxFrames) {
-            return parsed
+        // 1097/1251은 빈 스프라이트 블록(896바이트)이
+        // 다섯 개 이어진 뒤에 테이블이 온다. 한 개만
+        // 건너뛰면 공격 효과/소리(2119/2195)를 잃는다.
+        for blockCount in 0...8 {
+            if let parsed = parseAnimationTable(
+                in: data,
+                at: last.endOffset + blockCount * 896,
+                frameCount: maxFrames) {
+                return parsed
+            }
         }
         return []
     }
@@ -2392,7 +2399,7 @@ struct BoardView: View {
                 focusCurrentPawn(resetScale: false, animated: true)
             }
         }
-        .task(id: "\(engine?.events.count ?? -1)-\(isAnimating)") {
+        .task(id: "\(engine?.nextEventID ?? -1)-\(isAnimating)") {
             await runComputerTurns()
         }
         .toolbar(.hidden, for: .navigationBar)
@@ -3064,7 +3071,11 @@ struct BoardView: View {
                         }
                     }
                     if isAnimating {
-                        Button("건너뛰기") { skipRequested = true }
+                        Button("건너뛰기") {
+                            skipRequested = true
+                            playbackGeneration += 1
+                            store.audio.cancelQueuedCues()
+                        }
                             .buttonStyle(.borderedProminent)
                         Text("보드를 탭해도 건너뛰어")
                             .font(.caption)
@@ -3852,10 +3863,15 @@ struct BoardView: View {
                         if delay <= 0.01 {
                             store.audio.playSoundID(sound.soundID)
                         } else {
+                            let generation = playbackGeneration
                             Task { @MainActor in
                                 try? await Task.sleep(
                                     nanoseconds: UInt64(
                                         delay * 1_000_000_000))
+                                guard !skipRequested,
+                                      generation == playbackGeneration,
+                                      winOverlayWinner == winner
+                                else { return }
                                 store.audio.playSoundID(
                                     sound.soundID)
                             }
@@ -3887,9 +3903,10 @@ struct BoardView: View {
     // 연출 중에는 아직 재생하지 않은 이벤트를 숨긴다.
     private func visibleEvents(_ engine: GameEngine,
                                limit maxCount: Int = 3) -> [GameEvent] {
-        let limit = visibleEventLimit ?? engine.events.count
-        return Array(engine.events.prefix(limit)
-            .filter { !$0.text.isEmpty }.suffix(maxCount))
+        let limit = visibleEventLimit ?? Int.max
+        return Array(engine.events
+            .filter { $0.id <= limit && !$0.text.isEmpty }
+            .suffix(maxCount))
     }
 
     @ViewBuilder
@@ -4241,6 +4258,7 @@ struct BoardView: View {
         diceOverlay = nil
         bannerText = nil
         battleScreen = nil
+        store.audio.cancelQueuedCues()
         selectedBattleCardID = nil
         pendingBattleTotals = nil
         pendingBattleResult = nil
@@ -4271,8 +4289,7 @@ struct BoardView: View {
             },
             mapKeepers: mapData.map {
                 mapMonsterKeepers(graph: graph, data: $0)
-            } ?? [],
-            teamAssignments: setup.teamAssignments)
+            } ?? [])
         syncDisplayPositions()
         persistSave()
         announcedTurnKey = ""
@@ -4300,8 +4317,8 @@ struct BoardView: View {
                                     broadcast: Bool) -> Bool {
         guard !isAnimating, var probe = engine else { return false }
         if displayPositions.isEmpty { syncDisplayPositions() }
-        let before = probe.events.count
-        let logBefore = probe.actionLog.count
+        let before = probe.events.last?.id ?? -1
+        let logBefore = probe.totalActionCount
         presentationSnapshot = probe
         // 컴퓨터 행동 연출은 인원이 많을수록 빠르게 재생한다.
         if let actor = probe.currentPlayer,
@@ -4311,7 +4328,7 @@ struct BoardView: View {
             playbackSpeed = 1
         }
         probe.apply(action)
-        guard probe.actionLog.count > logBefore else {
+        guard probe.totalActionCount > logBefore else {
             presentationSnapshot = nil
             return false
         }
@@ -4326,7 +4343,7 @@ struct BoardView: View {
                 0, probe.players[localPlayerID].units.count - 1)
         }
         let engine = probe
-        let newEvents = Array(engine.events.dropFirst(before))
+        let newEvents = engine.events.filter { $0.id > before }
         captureBattleOutcome(newEvents: newEvents,
                              battleEnded: !isAwaitingBattle(probe))
         let steps = newEvents.filter { $0.presentation != nil }
@@ -4537,7 +4554,7 @@ struct BoardView: View {
                 await showBattleResultThenClose()
                 if skipRequested || Task.isCancelled { break }
             }
-            visibleEventLimit = event.id + 1
+            visibleEventLimit = event.id
             // 주사위 소리는 굴리기 시작에 맞춰 따로 낸다.
             // 전투는 양쪽 순서대로, 이동은 주사위마다 한 번씩이다.
             let isDice = presentation.kind == .dice
@@ -5185,9 +5202,10 @@ struct BoardView: View {
             default:
                 // 감옥/DOA 원본 창은 0.45초 번쩍임으로
                 // 끝나지 않게 1초 보여준다.
-                if presentation.label.contains("감옥")
-                    || presentation.label.contains("DOA")
-                    || presentation.label.contains("사느냐") {
+                let label = presentation.label ?? ""
+                if label.contains("감옥")
+                    || label.contains("DOA")
+                    || label.contains("사느냐") {
                     return 1.0
                 }
                 return 0.45
@@ -5376,9 +5394,13 @@ struct BoardView: View {
             if delay <= 0.01 {
                 store.audio.playSoundID(sound.soundID)
             } else {
+                let generation = playbackGeneration
                 Task { @MainActor in
                     try? await Task.sleep(
                         nanoseconds: UInt64(delay * 1_000_000_000))
+                    guard !skipRequested,
+                          generation == playbackGeneration,
+                          battleScreen != nil else { return }
                     store.audio.playSoundID(sound.soundID)
                 }
             }
@@ -5550,6 +5572,7 @@ struct BoardView: View {
             }
         }
         battleScreen = nil
+        store.audio.cancelQueuedCues()
         selectedBattleCardID = nil
         pendingBattleTotals = nil
         pendingBattleResult = nil
@@ -6108,10 +6131,14 @@ struct BoardView: View {
             if delay <= 0.01 {
                 store.audio.playSoundID(sound.soundID)
             } else {
+                let generation = playbackGeneration
                 Task { @MainActor in
                     try? await Task.sleep(
                         nanoseconds: UInt64(
                             delay * 1_000_000_000))
+                    guard !skipRequested,
+                          generation == playbackGeneration,
+                          battleScreen != nil else { return }
                     store.audio.playSoundID(sound.soundID)
                 }
             }
@@ -6214,12 +6241,13 @@ struct BoardView: View {
     // 효과 OBS 프레임 하나를 발밑 원점 + 원본 dx/dy에,
     // 프레임 앵커를 적용해 원본 배율로 그린다. 왼쪽 진영은
     // 캐릭터와 같은 기준으로 거울상이다.
-    @ViewBuilder
+    // 재귀 호출(효과가 다시 스폰하는 효과)이라 불투명
+    // 타입으로는 추론할 수 없어 AnyView로 지운다.
     private func battleEffectImage(
         step: SpriteAnimation.EffectStep, localTick: Int,
         side: Int, offset: CGPoint = .zero,
         scaleOverride: CGFloat? = nil, depth: Int = 0
-    ) -> some View {
+    ) -> AnyView {
         let effectAnimations = store.effectAnimations(
             effectID: step.effectID)
         let slot = effectAnimations.indices.contains(step.variant)
@@ -6237,8 +6265,8 @@ struct BoardView: View {
             }
             return nil
         }()
-        if let frame {
-            let scale = scaleOverride ?? battleSpriteScale
+        guard let frame else { return AnyView(EmptyView()) }
+        let scale = scaleOverride ?? battleSpriteScale
             let width = CGFloat(frame.width) * scale
             let height = CGFloat(frame.height) * scale
             let foot = CGPoint(x: battleFoot.x + offset.x,
@@ -6250,6 +6278,7 @@ struct BoardView: View {
                 + CGFloat(frame.anchorX) * scale + width / 2
             let centerY = origin.y
                 + CGFloat(frame.anchorY) * scale + height / 2
+        return AnyView(Group {
             Image(uiImage: frame.image)
                 .resizable()
                 .interpolation(.none)
@@ -6284,7 +6313,7 @@ struct BoardView: View {
                     }
                 }
             }
-        }
+        })
     }
 
     @ViewBuilder
@@ -6950,10 +6979,10 @@ struct BoardView: View {
               let action = current.computerAction() {
             try? await Task.sleep(nanoseconds: 200_000_000)
             if Task.isCancelled || isAnimating { return }
-            let before = engine?.events.count ?? 0
+            let before = engine?.nextEventID ?? 0
             apply(action)
             if isAnimating { return }
-            if (engine?.events.count ?? 0) == before { return }
+            if (engine?.nextEventID ?? 0) == before { return }
         }
     }
 
@@ -7050,7 +7079,8 @@ struct BoardView: View {
             playerNames: setup.names,
             mapKeepers: mapData.map {
                 mapMonsterKeepers(graph: graph, data: $0)
-            } ?? [])
+            } ?? [],
+            teamAssignments: setup.teamAssignments)
         syncDisplayPositions()
         announcedTurnKey = ""
         finishPlaybackSideEffects()
@@ -7201,6 +7231,11 @@ struct BoardView: View {
             if isMoving, let walkTime {
                 atTick = Int(walkTime * 30)
                     + key.player * 7 + key.unitID * 3
+            } else if !isMoving, slot == 3 + direction {
+                // 신세대 35명은 뒷모습 대기 슬롯 0이 비고
+                // 이동 슬롯 3만 있다. 정지 중 이동 동작을
+                // 반복하지 않게 첫 프레임에 고정한다.
+                atTick = 0
             } else {
                 atTick = tick
             }
@@ -7261,9 +7296,12 @@ struct BoardView: View {
             let area = bounds.insetBy(dx: -tileW, dy: -tileH)
                 .intersection(visibleRect.insetBy(
                     dx: -tileW, dy: -tileH))
-            var ty = area.minY
+            // 반복 시작점을 월드 원점에 고정한다. 보이는
+            // 영역 기준으로 잡으면 카메라 이동 때 무늬가
+            // 미끄러진다. 원본 지형은 어둡게 덮지 않는다.
+            var ty = floor(area.minY / tileH) * tileH
             while ty < area.maxY {
-                var tx = area.minX
+                var tx = floor(area.minX / tileW) * tileW
                 while tx < area.maxX {
                     context.draw(Image(uiImage: terrain),
                                  in: CGRect(x: tx, y: ty,
@@ -7272,8 +7310,6 @@ struct BoardView: View {
                 }
                 ty += tileH
             }
-            context.fill(Path(area),
-                         with: .color(DiceTheme.deep.opacity(0.18)))
         }
 
         // 타일(발판)은 바닥 레이어라 항상 말 아래에 그린다.
@@ -7951,7 +7987,7 @@ struct AbilityView: View {
                             ? "자유 이동 후방 \(-warpSteps)칸"
                             : "자유 이동 전방 \(warpSteps)칸",
                             value: $warpSteps, in: -6...6)
-                        .onChange(of: warpSteps) { _, value in
+                        .onChange(of: warpSteps) { value in
                             if value == 0 { warpSteps = 1 }
                         }
                 }
@@ -7981,11 +8017,11 @@ struct AbilityView: View {
             }
             .navigationTitle("어빌리티")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
+            .toolbar(content: {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("닫기") { dismiss() }
                 }
-            }
+            })
         }
     }
 
@@ -8095,7 +8131,7 @@ struct RoomPanel<Content: View>: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity,
                alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: 8)
-            .fill(DiceTheme.panel.opacity(0.94)))
+            .fill(DiceTheme.panel.opacity(0.82)))
         .overlay(RoundedRectangle(cornerRadius: 8)
             .stroke(DiceTheme.panelLight.opacity(0.85),
                     lineWidth: 1.5))
@@ -8380,15 +8416,15 @@ struct PartySelectionView: View {
     private var partyStage: some View {
         ZStack {
             DiceTheme.deep
+            // 원본 800x540을 상단 바 아래 원본 비율로
+            // 둔다. scaledToFill로 늘리면 패널 위치가
+            // 원본 행과 어긋난다.
             DiceResourceImage(entry: "Gif/D1WaitRoom.gif")
-                .scaledToFill()
-                .frame(width: stageWidth,
-                       height: StageMetrics.designHeight)
-                .clipped()
-                // 완성된 원본 배경 글자가 패널과 겹쳐
-                // 유령처럼 보이지 않게 옅게만 깐다.
-                .opacity(0.18)
-            Rectangle().fill(DiceTheme.deep.opacity(0.55))
+                .scaledToFit()
+                .frame(width: 800, height: 540)
+                .offset(y: 25)
+                .opacity(0.85)
+            Rectangle().fill(DiceTheme.deep.opacity(0.18))
             VStack(spacing: 0) {
                 RoomTopBar(status: roomMode ? "방 대전 파티" : "컴퓨터 대전") {
                     dismiss()

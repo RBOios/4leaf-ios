@@ -52,6 +52,7 @@ final class SoundManager: NSObject, ObservableObject {
     private var bgmLoopStart: TimeInterval?
     private var currentBGM: String?
     private var bgmRenderToken = 0
+    private var queuedCueGeneration = 0
     private var sessionConfigured = false
 
     override init() {
@@ -98,10 +99,9 @@ final class SoundManager: NSObject, ObservableObject {
     // 12가 스폰하는 효과 OBS 안의 소리(1096->2118,
     // 1098->2120, 1101->2122, 1225->2175, 1228->2181,
     // 1238->2184, 1273->2179 등)가 캐릭터/몬스터별
-    // 공격 소리다. 전수 대조: CHR 119명 중 98명이
-    // 이 경로로 원본 소리가 난다. 효과 1097처럼 소리
-    // 이벤트가 없는 경우와 애니메이션 없는 특수
-    // 데이터는 아래 속성 기반 추정으로 폴백한다.
+    // 공격 소리다. 1097(2119)/1251(2195)도 빈 블록
+    // 뒤 테이블에서 읽는다. 애니메이션 없는 특수
+    // 데이터만 아래 속성 기반 추정으로 폴백한다.
     func playSoundID(_ soundID: Int, volume: Float = 0.85) {
         for prefix in ["SND", "SND2", "SND3"] {
             let entry = "\(prefix)/\(soundID).snd"
@@ -174,17 +174,27 @@ final class SoundManager: NSObject, ObservableObject {
         for cue in cues where deduped.last != cue {
             deduped.append(cue)
         }
-        for (index, cue) in deduped.prefix(5).enumerated() {
+        // 전부 재생한다. 건너뛰기 때는 세대를 올려
+        // 아직 안 나온 큐를 버린다.
+        let generation = queuedCueGeneration
+        for (index, cue) in deduped.enumerated() {
             if index == 0 {
                 play(cue)
             } else {
                 Task { [weak self] in
                     try? await Task.sleep(
                         nanoseconds: UInt64(160_000_000 * index))
-                    self?.play(cue)
+                    guard let self,
+                          generation == self.queuedCueGeneration
+                    else { return }
+                    self.play(cue)
                 }
             }
         }
+    }
+
+    func cancelQueuedCues() {
+        queuedCueGeneration += 1
     }
 
     private static func effectEntry(for cue: SoundCue) -> String? {

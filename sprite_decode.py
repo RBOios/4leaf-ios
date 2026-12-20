@@ -237,10 +237,11 @@ def _parse_animation_table(data, start, frame_count):
         records = [struct.unpack_from("<9h", data, pos + i * 18)
                    for i in range(count)]
         pos += count * 18
-        if total == -1:
-            if count != 0:
+        if total in (-1, 0):
+            # 마장기 1092 등 8종은 빈 슬롯을 0틱으로 적는다.
+            if total == -1 and count != 0:
                 return None
-        elif total <= 0 or total > 100000:
+        elif total < 0 or total > 100000:
             return None
         for r in records:
             if not (0 <= r[2] <= 9) or r[0] < 0:
@@ -258,14 +259,14 @@ def parse_animations(data):
     """OBS 파일 바이트에서 애니메이션 슬롯 목록을 꺼낸다.
 
     첫 스프라이트 뒤 꼬리에서 파싱하고, 실패하면 896바이트
-    블록 뒤에서 다시 시도한다. 둘 다 실패하면 빈 목록이다.
+    빈 블록(1097/1251은 다섯 개) 뒤에서 다시 시도한다.
     """
     sprites, tail = parse_sprites(data)
     if not sprites:
         return []
     # 다중 스프라이트 OBS는 가장 큰 스프라이트 기준이다.
     frame_count = max(len(s.frames) for s in sprites)
-    for start in (tail, tail + 896):
+    for start in (tail + n * 896 for n in range(9)):
         parsed = _parse_animation_table(data, start, frame_count)
         if parsed is not None:
             return parsed

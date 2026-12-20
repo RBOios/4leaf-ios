@@ -91,8 +91,17 @@ def parse_mve(data: bytes):
         for _ in range(count):
             d, x, y, link_type, link_route, link_node = ints[pos:pos + 6]
             pos += 6
+            # 분기 경로는 공유 시작 노드를 빼고 저장되지만
+            # 워프(10)/합류(14) 연결노드는 공유 시작 포함
+            # 전체 번호라 저장 배열 인덱스로 -1 한다.
+            stored_link_node = (link_node - 1
+                                if link_type in (10, 14)
+                                and link_route > 0 and link_node > 0
+                                else link_node)
             nodes.append({"dir": d, "x": x, "y": y, "link_type": link_type,
-                          "link_route": link_route, "link_node": link_node})
+                          "link_route": link_route,
+                          "link_node": stored_link_node,
+                          "raw_link_node": link_node})
         return nodes
 
     routes = [{"id": 0, "start_node": 0, "nodes": take_nodes(main_count)}]

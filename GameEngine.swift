@@ -399,6 +399,19 @@ struct RouteGraph: Codable, Equatable {
         routes[ref.route][ref.index]
     }
 
+    // 워프(10)/합류(14) 도착 노드. 분기 경로는 공유
+    // 시작 노드를 빼고 저장되지만 연결노드는 공유 시작
+    // 포함 전체 번호라, 분기 도착만 저장 인덱스로 -1
+    // 한다(원본 맵 25개 전수: 합류 좌표 66/66, 워프
+    // 도착 타일 일치). 그래프 자체는 원본 값을 유지해
+    // 구버전 저장과 그래프 동등 검사가 깨지지 않는다.
+    func linkTarget(_ node: RouteNode) -> NodeRef {
+        let index = (node.linkType == 10 || node.linkType == 14)
+            && node.linkRoute > 0 && node.linkNode > 0
+            ? node.linkNode - 1 : node.linkNode
+        return NodeRef(route: node.linkRoute, index: index)
+    }
+
     func contains(_ ref: NodeRef) -> Bool {
         routes.indices.contains(ref.route)
             && routes[ref.route].indices.contains(ref.index)
@@ -432,7 +445,7 @@ struct RouteGraph: Codable, Equatable {
             return [NodeRef(route: ref.route, index: ref.index + 1)]
         }
         if node.linkType == 14 {
-            let merged = NodeRef(route: node.linkRoute, index: node.linkNode)
+            let merged = linkTarget(node)
             return contains(merged) ? [merged] : []
         }
         return []
@@ -742,6 +755,18 @@ enum PartyRules {
         chessman.summonPoint >= 50 && chessman.moveDice > 0
     }
 
+    // ID 목록 검증. 카탈로그에 없는 ID가 있으면 개수가
+    // 줄어드는 compactMap 함정을 피하려고 먼저 거른다.
+    static func isValid(rosterIDs: [Int],
+                        catalog: [Int: Chessman],
+                        budget: Int) -> Bool {
+        guard !catalog.isEmpty,
+              rosterIDs.allSatisfy({ catalog[$0] != nil })
+        else { return false }
+        return isValid(roster: rosterIDs.compactMap { catalog[$0] },
+                       budget: budget)
+    }
+
     static func isValid(roster: [Chessman], budget: Int) -> Bool {
         !roster.isEmpty
             && roster.count <= maxRoster
@@ -975,6 +1000,12 @@ struct GameEngine {
     private(set) var turn: Int
     private(set) var actionLog: [GameAction]
     private(set) var events: [GameEvent]
+    // 로그는 최근 것만 들고, 전체 개수는 따로 센다. 긴
+    // 게임에서 스냅샷/저장/체크섬이 무한히 커지지 않게 한다.
+    private(set) var totalActionCount = 0
+    private(set) var nextEventID = 0
+    static let maxRetainedActions = 2048
+    static let maxRetainedEvents = 2048
     private(set) var mapAttribute: ChessmanAttribute
     private(set) var keepers: [KeeperState] = []
     private(set) var bombs: [BombState] = []
@@ -1242,7 +1273,7 @@ struct GameEngine {
     var syncChecksum: String {
         var parts: [String] = [
             "turn=\(turn)", "rng=\(rng.stateValue)",
-            "actions=\(actionLog.count)", "events=\(events.count)",
+            "actions=\(totalActionCount)", "events=\(nextEventID)",
             "attr=\(mapAttribute.rawValue)",
         ]
         switch phase {
@@ -1401,12 +1432,20 @@ struct GameEngine {
 
     // MARK: 행동 적용 (행동 로그 재현의 진입점)
 
+    private mutating func recordAction(_ action: GameAction) {
+        actionLog.append(action)
+        totalActionCount += 1
+        if actionLog.count > Self.maxRetainedActions {
+            actionLog.removeFirst(actionLog.count - 1536)
+        }
+    }
+
     mutating func apply(_ action: GameAction) {
         switch action {
         case .roll(let unit):
             guard case .awaitingRoll(let player) = phase,
                   players[player].units.indices.contains(unit) else { return }
-            actionLog.append(action)
+            recordAction(action)
             declinedJoins = []
             players[player].activeUnitIndex = unit
             roll(player: player)
@@ -1414,7 +1453,7 @@ struct GameEngine {
             guard case .awaitingBranch(let player, let unit, let options, let remaining) = phase,
                   options.indices.contains(choice) else { return }
             players[player].activeUnitIndex = unit
-            actionLog.append(action)
+            recordAction(action)
             // 연결 종류 12 더미 노드 진입은 칸수를 세지 않는다.
             let remainingAfter = remaining
                 - graph.stepCost(to: options[choice])
@@ -1433,14 +1472,14 @@ struct GameEngine {
             }
         case .chooseJoin(let join):
             guard case .awaitingJoin(let player, let prompt) = phase else { return }
-            actionLog.append(action)
+            recordAction(action)
             resolveJoin(player: player, prompt: prompt, join: join)
         case .useCard(let cardID, let unit, let parameter):
             guard case .awaitingRoll(let player) = phase,
                   players[player].units.indices.contains(unit) else { return }
             players[player].activeUnitIndex = unit
             if useCard(player: player, cardID: cardID, parameter: parameter) {
-                actionLog.append(action)
+                recordAction(action)
             }
         case .useAbility(let memberID, let unit, let parameter):
             guard case .awaitingRoll(let player) = phase,
@@ -1448,16 +1487,16 @@ struct GameEngine {
             players[player].activeUnitIndex = unit
             if useAbility(player: player, memberID: memberID,
                           parameter: parameter) {
-                actionLog.append(action)
+                recordAction(action)
             }
         case .battleCard(let cardID):
             guard case .awaitingBattle(let player, _) = phase else { return }
             if useBattleCard(player: player, cardID: cardID) {
-                actionLog.append(action)
+                recordAction(action)
             }
         case .passBattle:
             guard case .awaitingBattle(let player, _) = phase else { return }
-            actionLog.append(action)
+            recordAction(action)
             passBattle(player: player)
         }
     }
@@ -2049,6 +2088,17 @@ struct GameEngine {
                     chargesGauge: chargesGauge)])
     }
 
+    // 설치한 칸을 떠나면 왕폭탄 설치 직후 예외를 푼다.
+    // 일반 이동뿐 아니라 후퇴/귀환/착지 워프도 마찬가지다.
+    private mutating func clearJustInstalledBomb(
+        player: Int, at destination: NodeRef) {
+        for index in bombs.indices
+        where bombs[index].justInstalledBy == player
+            && !graph.sameCell(bombs[index].position, destination) {
+            bombs[index].justInstalledBy = nil
+        }
+    }
+
     // 텔레포트성 이동(날개/순간이동/FreeWarp/ExWarp). 중간 칸의
     // 조우/합류/폭탄/키퍼/아레나에 개입하지 않고 착지 칸만
     // 처리한다. 분기에서는 경로 선택만 묻는다. 원본 근거는
@@ -2104,11 +2154,7 @@ struct GameEngine {
             players[player].position = destination
             remaining -= graph.stepCost(to: destination)
             skipEncounterKey = nil
-            for index in bombs.indices
-            where bombs[index].justInstalledBy == player
-                && !graph.sameCell(bombs[index].position, destination) {
-                bombs[index].justInstalledBy = nil
-            }
+            clearJustInstalledBomb(player: player, at: destination)
         }
         log("", presentation: present(.warp, player: player,
                                       from: from,
@@ -2128,11 +2174,7 @@ struct GameEngine {
                 .hasLeftStart = true
         }
         players[player].history.append(ref)
-        for index in bombs.indices
-        where bombs[index].justInstalledBy == player
-            && !graph.sameCell(bombs[index].position, ref) {
-            bombs[index].justInstalledBy = nil
-        }
+        clearJustInstalledBomb(player: player, at: ref)
         if remainingSteps > 0 {
             // 중간 칸은 지나칠 뿐 판정하지 않는다. 연출은
             // 구간 전체를 한 번의 워프로 보여준다.
@@ -2181,12 +2223,7 @@ struct GameEngine {
             chargeTeam(player: player,
                        unit: players[player].activeUnit, raw: 1)
         }
-        // 설치한 칸을 떠나면 왕폭탄 설치 직후 예외를 푼다.
-        for index in bombs.indices
-        where bombs[index].justInstalledBy == player
-            && !graph.sameCell(bombs[index].position, ref) {
-            bombs[index].justInstalledBy = nil
-        }
+        clearJustInstalledBomb(player: player, at: ref)
         // 합류 선택 뒤 폭탄/키퍼/강제 전투를 판정하고 남은 처리를 잇는다.
         attemptJoin(player: player,
                     continuation: [.encounter(player: player, rest: continuation)])
@@ -2455,13 +2492,14 @@ struct GameEngine {
             return
         case .warp1, .warp3, .warp4:
             let node = graph.node(players[player].position)
-            let target = NodeRef(route: node.linkRoute, index: node.linkNode)
+            let target = graph.linkTarget(node)
             let chain = (consecutiveWarpCount ?? 0) + 1
             if graph.contains(target), chain <= 16 {
                 consecutiveWarpCount = chain
                 let from = players[player].position
                 players[player].position = target
                 skipEncounterKey = nil
+                clearJustInstalledBomb(player: player, at: target)
                 if !graph.sameCell(target, graph.start) {
                     players[player].units[
                         players[player].activeUnitIndex]
@@ -3770,6 +3808,7 @@ struct GameEngine {
             remaining -= graph.stepCost(to: destination)
             players[player].position = destination
             skipEncounterKey = nil
+            clearJustInstalledBomb(player: player, at: destination)
             log("",
                 presentation: present(.retreat, player: player,
                                       from: from,
@@ -3786,6 +3825,8 @@ struct GameEngine {
             return
         }
         players[player].position = players[player].history.last ?? graph.start
+        clearJustInstalledBomb(
+            player: player, at: players[player].position)
         attemptJoin(
             player: player,
             continuation: [.encounter(player: player,
@@ -3798,6 +3839,7 @@ struct GameEngine {
         players[player].position = graph.start
         players[player].history = [graph.start]
         skipEncounterKey = nil
+        clearJustInstalledBomb(player: player, at: graph.start)
         if from != graph.start {
             // 시작 칸으로 돌아온 말도 시작 칸에서는
             // 전투를 걸지 않는다(빌드 #35 피드백).
@@ -4211,8 +4253,12 @@ struct GameEngine {
 
     private mutating func log(_ text: String, sound: SoundCue? = nil,
                               presentation: PresentationEvent? = nil) {
-        events.append(GameEvent(id: events.count, text: text,
+        events.append(GameEvent(id: nextEventID, text: text,
                                 sound: sound, presentation: presentation))
+        nextEventID += 1
+        if events.count > Self.maxRetainedEvents {
+            events.removeFirst(events.count - 1536)
+        }
     }
 
     // 현재 활성 말 위치를 기준으로 연출 이벤트를 만든다.
@@ -4378,7 +4424,7 @@ extension GameEngine: Codable {
         case battleResumeChargesGauge, branchChargesGauge
         case branchTeleport, skipEncounterKey
         case battleLoserContinuation, consecutiveWarpCount
-        case skipStartEncounterOnce
+        case skipStartEncounterOnce, totalActionCount, nextEventID
     }
 
     init(from decoder: Decoder) throws {
@@ -4425,6 +4471,18 @@ extension GameEngine: Codable {
             Int.self, forKey: .consecutiveWarpCount)
         skipStartEncounterOnce = try container.decodeIfPresent(
             Bool.self, forKey: .skipStartEncounterOnce) ?? false
+        totalActionCount = try container.decodeIfPresent(
+            Int.self, forKey: .totalActionCount) ?? actionLog.count
+        nextEventID = try container.decodeIfPresent(
+            Int.self, forKey: .nextEventID)
+            ?? ((events.map(\.id).max() ?? -1) + 1)
+        // 구버전의 긴 로그도 불러올 때 상한으로 줄인다.
+        if actionLog.count > Self.maxRetainedActions {
+            actionLog = Array(actionLog.suffix(Self.maxRetainedActions))
+        }
+        if events.count > Self.maxRetainedEvents {
+            events = Array(events.suffix(Self.maxRetainedEvents))
+        }
         goalDistances = graph.goalDistances()
     }
 
@@ -4437,6 +4495,8 @@ extension GameEngine: Codable {
         try container.encode(turn, forKey: .turn)
         try container.encode(actionLog, forKey: .actionLog)
         try container.encode(events, forKey: .events)
+        try container.encode(totalActionCount, forKey: .totalActionCount)
+        try container.encode(nextEventID, forKey: .nextEventID)
         try container.encode(mapAttribute, forKey: .mapAttribute)
         try container.encode(keepers, forKey: .keepers)
         try container.encode(bombs, forKey: .bombs)
@@ -4513,10 +4573,12 @@ struct GameSaveSnapshot: Codable {
         guard (0...10_000).contains(budget) else {
             return "소환 수치 정보가 깨졌어"
         }
-        guard engine.events.count <= 200_000,
-              engine.actionLog.count <= 200_000 else {
-            return "기록이 너무 커"
-        }
+        guard engine.events.count <= GameEngine.maxRetainedEvents,
+              engine.actionLog.count <= GameEngine.maxRetainedActions,
+              (0...10_000_000).contains(engine.totalActionCount),
+              (0...10_000_000).contains(engine.nextEventID),
+              engine.events.allSatisfy({ $0.id < engine.nextEventID })
+        else { return "기록이 너무 커" }
         // 팀 배정은 전부 없거나(노멀), 전원 배정되고 팀이
         // 둘 이상이어야 한다(팀플레이).
         let teams = players.compactMap(\.team)

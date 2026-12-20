@@ -226,6 +226,8 @@ def test_swift_source():
         "kind: .fixedDefense, turns: 3",              # Block
         "kind: .peace, turns: 3",                     # Peace
         "흑태자", "철가면", "데미안",
+        "clearJustInstalledBomb", "maxRetainedEvents",
+        "maxRetainedActions", "totalActionCount", "nextEventID",
     ]
     for needle in needles:
         assert needle in engine, f"엔진에 없음: {needle}"

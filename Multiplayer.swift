@@ -362,10 +362,12 @@ struct RoomGameSetup: Codable, Equatable {
         try c.encode(roomNumber, forKey: .roomNumber)
     }
 
-    // 시작 전에 깨진 셋업을 걸러낸다. validChessmanIDs가 비어
-    // 있으면 ID 존재 검사는 건너뛰고 구조 검사만 한다.
+    // 시작 전에 깨진 셋업을 걸러낸다. chessmenByID가 비어
+    // 있으면 존재/예산 검사는 건너뛰고 구조 검사만 한다.
+    // 호스트가 프로토콜로 받은 파티도 소환수치 예산과
+    // 선택 가능 여부를 여기서 강제한다.
     func validationError(validMapIDs: Set<Int>,
-                         validChessmanIDs: Set<Int>) -> String? {
+                         chessmenByID: [Int: Chessman]) -> String? {
         guard (2...8).contains(parties.count) else {
             return "인원수가 범위를 벗어났어"
         }
@@ -388,12 +390,19 @@ struct RoomGameSetup: Codable, Equatable {
             else { return "파티 인원이 범위를 벗어났어" }
             for id in party {
                 guard id > 0 else { return "체스맨 번호가 깨졌어" }
-                if !validChessmanIDs.isEmpty,
-                   !validChessmanIDs.contains(id) {
+                if !chessmenByID.isEmpty,
+                   chessmenByID[id] == nil {
                     return "지금 dice.pak에 없는 체스맨이 들어 있어"
                 }
                 guard seen.insert(id).inserted else {
                     return "같은 체스맨이 중복돼 있어"
+                }
+            }
+            if !chessmenByID.isEmpty {
+                guard PartyRules.isValid(
+                    rosterIDs: party, catalog: chessmenByID,
+                    budget: budget) else {
+                    return "파티가 소환수치 제한을 넘었거나 선택할 수 없는 체스맨이 들어 있어"
                 }
             }
         }
@@ -759,7 +768,9 @@ enum RoomMessage: Codable {
 }
 
 struct RoomEnvelope: Codable {
-    static let currentVersion = 1
+    // 로그 상한/카운터 도입으로 구 빌드와 체크섬이
+    // 어긋나므로 봉투 버전을 올려 명시적으로 거부한다.
+    static let currentVersion = 2
     var version: Int = RoomEnvelope.currentVersion
     // 중복 방지용. 재전송해도 같은 ID라 받는 쪽이 한 번만
     // 처리하고 ack만 다시 보낸다.
@@ -983,7 +994,8 @@ enum RoomSnapshotValidator {
         expectedPlayerCount: Int?,
         validChessmanIDs: Set<Int>,
         validCardIDs: Set<Int>,
-        expectedHumanCount: Int? = nil) -> String? {
+        expectedHumanCount: Int? = nil,
+        chessmenByID: [Int: Chessman] = [:]) -> String? {
         guard seq >= 0 else { return "순서 번호가 깨졌어" }
         let players = engine.players
         guard (2...8).contains(players.count) else {
@@ -1000,10 +1012,13 @@ enum RoomSnapshotValidator {
         guard (1...1_000_000).contains(engine.turn) else {
             return "턴 정보가 깨졌어"
         }
-        guard engine.actionLog.count <= 100_000,
-              engine.events.count <= 100_000 else {
-            return "스냅샷이 너무 커"
-        }
+        guard engine.actionLog.count
+                <= GameEngine.maxRetainedActions,
+              engine.events.count <= GameEngine.maxRetainedEvents,
+              (0...10_000_000).contains(engine.totalActionCount),
+              (0...10_000_000).contains(engine.nextEventID),
+              engine.events.allSatisfy({ $0.id < engine.nextEventID })
+        else { return "스냅샷이 너무 커" }
         let graph = engine.graph
         let nodeCount = graph.routes.reduce(0) { $0 + $1.count }
         guard !graph.routes.isEmpty, nodeCount <= 100_000,
@@ -1094,6 +1109,12 @@ enum RoomSnapshotValidator {
                     if !validChessmanIDs.isEmpty,
                        !validChessmanIDs.contains(member.id) {
                         return "지금 dice.pak에 없는 체스맨이 들어 있어"
+                    }
+                    // 능력치 위조 방지: 카탈로그 원본과
+                    // 체스맨 값이 정확히 같아야 한다.
+                    if !chessmenByID.isEmpty,
+                       chessmenByID[member.id] != member {
+                        return "체스맨 정보가 원본과 달라"
                     }
                     guard seenChessmen.insert(member.id).inserted else {
                         return "같은 체스맨이 중복돼 있어"
@@ -1416,6 +1437,7 @@ final class RoomSession: NSObject, ObservableObject {
     private var pendingSnapshotSlots: [Int] = []
     private var validMapIDs: Set<Int> = []
     private var validChessmanIDs: Set<Int> = []
+    private var chessmenByID: [Int: Chessman] = [:]
     private var validCardIDs: Set<Int> = []
 
     // 전송 신뢰성: ack 대기, 중복 방지, 하트비트.
@@ -1462,13 +1484,21 @@ final class RoomSession: NSObject, ObservableObject {
     var allHumansConnected: Bool {
         !isHost || connectedHumanCount >= humanCapacity
     }
+    // 준비 완료는 예산/선택가능까지 통과한 파티만이다.
+    func partyIsValid(_ ids: [Int]) -> Bool {
+        PartyRules.isValid(rosterIDs: ids,
+                           catalog: chessmenByID,
+                           budget: settings.budget)
+    }
+
     var allHumansReady: Bool {
-        guard myReady, !myPartyIDs.isEmpty else { return false }
+        guard myReady, partyIsValid(myPartyIDs) else { return false }
         return (1..<humanCapacity).allSatisfy { slot in
             let fingerprintOK = localFingerprint.isEmpty
                 || guestFingerprints[slot] == localFingerprint
             return fingerprintOK && (guestStates[slot].map {
-                $0.connected && $0.ready && !$0.partyIDs.isEmpty
+                $0.connected && $0.ready
+                    && partyIsValid($0.partyIDs)
             } ?? false)
         }
     }
@@ -1481,6 +1511,7 @@ final class RoomSession: NSObject, ObservableObject {
     func prepare(deviceName: String, fingerprint: String,
                  validMapIDs: Set<Int> = [],
                  validChessmanIDs: Set<Int> = [],
+                 chessmenByID: [Int: Chessman] = [:],
                  validCardIDs: Set<Int> = [],
                  avatarIndex: Int? = nil) {
         let name = RoomLimits.cleanedName(deviceName)
@@ -1489,6 +1520,7 @@ final class RoomSession: NSObject, ObservableObject {
         localFingerprint = fingerprint
         self.validMapIDs = validMapIDs
         self.validChessmanIDs = validChessmanIDs
+        self.chessmenByID = chessmenByID
         self.validCardIDs = validCardIDs
         // 아바타 선택은 파티 화면이 @AppStorage("avatarIndex")에
         // 저장하므로, 연동 전에도 그 값을 읽어 동기화한다.
@@ -1798,8 +1830,10 @@ final class RoomSession: NSObject, ObservableObject {
     }
 
     func setReady(_ ready: Bool) {
-        if ready, myPartyIDs.isEmpty {
-            statusMessage = "파티를 먼저 골라줘."
+        if ready, !partyIsValid(myPartyIDs) {
+            statusMessage = myPartyIDs.isEmpty
+                ? "파티를 먼저 골라줘."
+                : "파티가 소환수치 제한을 넘었어."
             myReady = false
             sendPartyUpdate()
             return
@@ -1972,6 +2006,12 @@ final class RoomSession: NSObject, ObservableObject {
             statusMessage = "시작할 수 없어. 인원수가 방 설정과 달라."
             return false
         }
+        guard setup.budget == settings.budget,
+              setup.mapID == settings.mapID,
+              setup.humanCount == settings.humanCount else {
+            statusMessage = "시작할 수 없어. 방 설정과 달라."
+            return false
+        }
         guard allHumansConnected, allHumansReady else {
             statusMessage = "시작할 수 없어. 사람 \(settings.humanCount)명이 다 들어와 준비해야 해."
             return false
@@ -1987,7 +2027,7 @@ final class RoomSession: NSObject, ObservableObject {
         }
         if let error = setup.validationError(
             validMapIDs: validMapIDs,
-            validChessmanIDs: validChessmanIDs) {
+            chessmenByID: chessmenByID) {
             statusMessage = "시작할 수 없어. \(error)."
             return false
         }
@@ -2538,7 +2578,7 @@ final class RoomSession: NSObject, ObservableObject {
             state.partyIDs = Self.cleanedRoster(
                 rosterIDs, validChessmanIDs: validChessmanIDs)
             // 빈 파티로 준비 완료가 될 수는 없다.
-            state.ready = ready && !state.partyIDs.isEmpty
+            state.ready = ready && partyIsValid(state.partyIDs)
             if avatarIndex >= 0 {
                 state.avatarIndex = RoomLimits.sanitizedAvatar(
                     avatarIndex)
@@ -2564,7 +2604,7 @@ final class RoomSession: NSObject, ObservableObject {
             clean.partyIDs = Self.cleanedRoster(
                 participant.partyIDs,
                 validChessmanIDs: validChessmanIDs)
-            clean.ready = participant.ready && !clean.partyIDs.isEmpty
+            clean.ready = participant.ready && partyIsValid(clean.partyIDs)
             clean.team = team(ofSlot: participant.slot)
             guestStates[participant.slot] = clean
             mirrorPeerState()
@@ -2584,7 +2624,7 @@ final class RoomSession: NSObject, ObservableObject {
             if !isHost, senderSlot == 0 {
                 if let error = setup.validationError(
                     validMapIDs: validMapIDs,
-                    validChessmanIDs: validChessmanIDs) {
+                    chessmenByID: chessmenByID) {
                     statusMessage = "게임을 시작할 수 없어. \(error)."
                     return
                 }
@@ -2651,7 +2691,8 @@ final class RoomSession: NSObject, ObservableObject {
                 expectedPlayerCount: expected,
                 validChessmanIDs: validChessmanIDs,
                 validCardIDs: validCardIDs,
-                expectedHumanCount: expectedHumans) {
+                expectedHumanCount: expectedHumans,
+                chessmenByID: chessmenByID) {
                 statusMessage = "스냅샷을 받지 못했어. \(error)."
                 if snapshotReRequestCount < 3 {
                     snapshotReRequestCount += 1
@@ -3138,10 +3179,9 @@ struct RoomLobbyView: View {
             DiceTheme.deep
             // 원작 대기실 배경(D1WaitRoom.gif). 없으면 보라색 폴백.
             DiceResourceImage(entry: "Gif/D1WaitRoom.gif")
-                .scaledToFill()
-                .frame(width: stageWidth,
-                       height: StageMetrics.designHeight)
-                .clipped()
+                .scaledToFit()
+                .frame(width: 800, height: 540)
+                .offset(y: 25)
                 .opacity(0.85)
             Rectangle().fill(DiceTheme.deep.opacity(0.18))
             VStack(spacing: 0) {
@@ -3993,6 +4033,10 @@ struct RoomLobbyView: View {
             fingerprint: store.archive?.fingerprint ?? "",
             validMapIDs: Set(store.maps.map(\.id)),
             validChessmanIDs: Set(store.chessmen().map(\.id)),
+            chessmenByID: Dictionary(
+                uniqueKeysWithValues: store.chessmen().map {
+                    ($0.id, $0)
+                }),
             validCardIDs: Set(store.cardPool().map(\.id)))
     }
 

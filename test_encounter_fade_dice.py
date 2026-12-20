@@ -446,7 +446,7 @@ def test_swift_source():
     assert "sameCell(players[player].position, graph.start) {\n            execute(rest)" not in engine
     # 착지/후퇴 도착 조우도 막는다.
     assert "타일 효과" in engine and "먼저 조우 판정" in engine
-    assert "후퇴 도착 칸에 배치된 적" in engine
+    assert "후퇴 경로/도착 칸 조우를 판정" in engine
     # 보드/전투 배경 탭 건너뛰기는 없다. ROLL 탭이 함께 인식돼
     # 이동/빛/주사위 연출이 시작하자마자 건너뛰어지는 것을 막는다.
     assert swift.count("skipRequested = true") == 1
@@ -549,9 +549,13 @@ def test_swift_source():
     assert "keeperObjectID" in swift
     assert "mapKeepers: [KeeperState] = []" in engine
     assert "self.keepers = mapKeepers" in engine
-    assert "memberCount > 1 ? 0.95 : 1.15" in swift
+    assert "1.05 * pawn.scale" in swift
+    # 방어 쪽 앞자리는 members[1](데미안), 공격 쪽은 members[0](살라딘)
+    assert "battleParticipantIndex" in swift
+    assert "side == 1 && memberCount > 1 ? 1 : 0" in swift
+    assert "데미안이 앞자리" in swift
     assert "encounterCandidates" in engine
-    assert "후퇴 중간 칸도 그냥 지나가지 않는다" in engine
+    assert "중간 칸은 통과 판정" in engine
     assert "to.x - from.x) * p" in swift
     # 이동 주사위는 개별로 하나씩 튀어 나온다.
     assert "rollingIndex" in swift
@@ -608,12 +612,58 @@ def test_opponent_passing_vs_landing():
     assert opponent_battle(remaining=0, peace=True, forced=True)
 
 
+def test_mve_link_node_full_numbering():
+    """분기 워프/합류 연결노드는 공유 시작 포함 전체 번호다.
+
+    저장 배열 인덱스로 -1 해야 워프1->워프1, 워프3->워프3,
+    합류 좌표가 맞는다(원본 맵 25개 전수).
+    """
+    here = Path(__file__).parent
+    candidates = [here.parents[1] / "extracted/4LEAF/Dice/DMP.pak",
+                  here.parents[2] / "extracted/4LEAF/Dice/DMP.pak"]
+    pak = next((c for c in candidates if c.exists()), None)
+    if pak is None:
+        return
+    dmp = dict(read_pak(pak))
+    warp1 = warp3 = merges = branch_links = 0
+    for name in sorted(n for n in dmp if n.endswith(".mve")
+                       and n != "0170.mve"):
+        routes = parse_mve(dmp[name])
+        data = parse_dmp(dmp[name[:-4] + ".dmp"])
+        w, cells = data["width"], data["cells"]
+        def tile(nd):
+            return cells[nd["y"] * w + nd["x"]]
+        for route in routes:
+            for nd in route["nodes"]:
+                if nd["link_type"] not in (10, 14):
+                    continue
+                if nd["link_route"] > 0:
+                    branch_links += 1
+                    assert nd["link_node"] == nd["raw_link_node"] - 1
+                target = routes[nd["link_route"]]["nodes"][
+                    nd["link_node"]]
+                if tile(nd) == "워프1":
+                    warp1 += 1
+                    assert tile(target) == "워프1", (name, nd, target)
+                elif tile(nd) == "워프3":
+                    warp3 += 1
+                    assert tile(target) == "워프3", (name, nd, target)
+                if nd["link_type"] == 14:
+                    merges += 1
+                    assert (target["x"], target["y"]) == (
+                        nd["x"], nd["y"]), (name, nd, target)
+    assert branch_links == 96, branch_links
+    assert warp1 >= 90 and warp3 >= 50, (warp1, warp3)
+    assert merges == 66, merges
+
+
 def main():
     test_duplicate_coords_exist()
     test_placed_monsters_in_dmo()
     test_start_encounter()
     test_fade_continuity()
     test_gap_edges_in_original_mve()
+    test_mve_link_node_full_numbering()
     test_dice_drop_bounce()
     test_battle_dice_roll()
     test_swift_source()

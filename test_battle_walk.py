@@ -724,12 +724,19 @@ def test_attack_sounds_from_original_obs_events():
             covered += 1
             for sound_id in sounds:
                 assert sound_id in snd_ids, (name, sound_id)
-    # 119명 중 98명이 원본 소리 이벤트(효과 OBS 안
-    # 소리 + 슬롯 12 직접 소리)로 커버된다. 효과
-    # 1097처럼 소리 이벤트가 없는 경우와 애니메이션
-    # 없는 특수 데이터는 속성 폴백을 쓴다.
+    # 1097/1251은 빈 블록 다섯 개 뒤 테이블까지 읽어
+    # 소리 2119/2195가 나온다. 애니메이션 없는 특수
+    # 데이터만 속성 폴백을 쓴다.
     assert total == 119, total
     assert covered >= 98, covered
+    for pak_name, obs_name, sound_id in (
+            ("OBS.pak", "1097.obs", 2119),
+            ("OBS2.pak", "1251.obs", 2195)):
+        entries = dict(read_pak(
+            Path(os.path.join(dice_dir, pak_name))))
+        anims = parse_animations(entries[obs_name])
+        assert any(r[2] == 1 and r[3] == sound_id
+                   for a in anims for r in a.records), obs_name
     # 대표 대응: 슬라임 직접 2158, 고렘 직접 2159.
     assert 2158 in slot12_sounds(1084)
     assert 2159 in slot12_sounds(1088)

@@ -127,14 +127,15 @@ def test_hardening_surface():
         "D1CBack.gif", "D1Lobby.gif",
         # 검증
         "RoomSnapshotValidator", "validationError", "sanitized",
+        "chessmenByID", "PartyRules.isValid",
         "cleanedRoster", "maxEnvelopeBytes",
         # 전송 복구/중복 방지/하트비트
         "needsAck", "pendingAcks", "seenMessageIDSet",
         "retryOverdueSends", "retryPendingSends", "heartbeatStale",
         "case ack", "case ping", "case pong", "messageID",
         # 정원/재연결 식별/암호화
-        "shouldAcceptInvitation", "reservedGuestToken",
-        "knownGuestToken", "playerToken", "roomID",
+        "shouldAcceptInvitation", "reservedSlots",
+        "knownGuestSlots", "playerToken", "roomID",
         "encryptionPreference: .required", "RoomJoinContext",
         "RoomLimits", "cleanedName",
     ):
