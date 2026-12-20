@@ -150,6 +150,9 @@ def test_swift_sources():
         "value: $playerCount, in: 2...8",
         "SaveStore.delete(slot: saveSlot)",
         "options: [.atomic]",
+        "resumeSlot = slot",
+        ".navigationDestination(item: $resumeSlot)",
+        ".padding(.leading, 102)",
     ]:
         assert needle in app, f"앱에 없음: {needle}"
     print("Swift 소스 정적 확인: 직렬화/슬롯/인원 설정 선언 존재")

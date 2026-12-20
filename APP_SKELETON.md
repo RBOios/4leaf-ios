@@ -1737,3 +1737,5 @@ MD5 `cb63aa54874674d8d7dfae5aa21a9348` 그대로다.
 - `GameEngine.swift` 4239행 지역 변수 `skipKey`가 메서드 `skipKey(keeperID:attacker:)`를 가려 클로저 안에서 추론이 깨졌다. `skipEncounterKey`로 바꿨다.
 - `test_battle_walk.py`에 guard 트레일링 클로저와 이름 가림 정적 검사를 추가했다. 테스트 8종, 맵 25개 시뮬레이션 실패 0건.
 - dice.pak 재포장 없음: 850항목, 24,176,030바이트. 업로드·빌드는 하지 않았다.
+
+- 빌드 #78 실기기 수정: 이어하기 행을 NavigationLink에서 버튼으로 나눠 휴지통 탭이 보드 진입으로 먹히지 않게 했고, 체스맨 선택 시작 버튼을 하단 패널 가운데로, 손패를 아바타 기둥(96) 오른쪽 x=102로 옮겼다(board-screen.png·video4 대조).

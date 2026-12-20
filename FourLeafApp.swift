@@ -2568,6 +2568,7 @@ struct ContentView: View {
     @State private var showingSettings = false
     @State private var showingLoading = true
     @State private var deletingSlot: Int?
+    @State private var resumeSlot: Int?
 
     var body: some View {
         NavigationStack {
@@ -2688,6 +2689,13 @@ struct ContentView: View {
                 }
             }
             .onAppear { saveRefresh += 1 }
+            .navigationDestination(item: $resumeSlot) { slot in
+                if let snapshot = SaveStore.load(slot: slot).snapshot,
+                   let info = store.maps.first(
+                       where: { $0.id == snapshot.mapID }) {
+                    BoardView(info: info, resumeSlot: slot)
+                }
+            }
             .confirmationDialog(
                 "저장을 삭제할까?",
                 isPresented: Binding(
@@ -2697,6 +2705,8 @@ struct ContentView: View {
                 Button("삭제", role: .destructive) {
                     if let deletingSlot {
                         SaveStore.delete(slot: deletingSlot)
+                        GameLogStore.record(
+                            "이어하기 슬롯 \(deletingSlot) 삭제")
                         saveRefresh += 1
                     }
                     deletingSlot = nil
@@ -2744,8 +2754,11 @@ struct ContentView: View {
         } else if let snapshot = summary.snapshot,
            let info = store.maps.first(where: { $0.id == snapshot.mapID }) {
             HStack {
-                NavigationLink {
-                    BoardView(info: info, resumeSlot: slot)
+                // 행 전체가 NavigationLink면 휴지통 탭까지
+                // 보드 진입으로 먹혀 삭제가 안 된다.
+                // 이어하기와 삭제를 각각 버튼으로 나눈다.
+                Button {
+                    resumeSlot = slot
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("슬롯 \(slot) · \(snapshot.mapName)")
@@ -2754,7 +2767,10 @@ struct ContentView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 deleteButton(slot: slot)
             }
         } else if let errorMessage = summary.errorMessage {
@@ -3525,7 +3541,7 @@ struct BoardView: View {
                     .frame(maxWidth: .infinity,
                            maxHeight: .infinity,
                            alignment: .topLeading)
-                    .padding(.leading, 59)
+                    .padding(.leading, 102)
                     .padding(.top, 14)
             }
             if let turnBannerPlayer, effectiveBattleScreen == nil {
@@ -4080,6 +4096,7 @@ struct BoardView: View {
                 }
                 if !isRoomGame {
                     HStack {
+                        Spacer()
                         Button("체스맨 선택하고 게임 시작") {
                             showingPartySelection = true
                         }
@@ -4252,9 +4269,10 @@ struct BoardView: View {
             "\(player.displayName.isEmpty ? "플레이어 \(player.id + 1)" : player.displayName)\(isCurrent ? ", 현재 차례" : "")")
     }
 
-    // 왼쪽 카드 손패. 원본 중심 x 약 87, 중심 간격
-    // 약 50, 기울기는 CRD 프레임 1에 구워져 있어
-    // 추가 회전을 하지 않는다(video4).
+    // 왼쪽 카드 손패. 원본은 아바타 기둥(96) 바로
+    // 오른쪽에 붙는다(board-screen.png, video4).
+    // 기울기는 CRD 프레임 1에 구워져 있어 추가
+    // 회전을 하지 않는다.
     @ViewBuilder
     private func cardHandStrip(_ engine: GameEngine) -> some View {
         let cards = engine.players[localPlayerID].cards
@@ -4293,7 +4311,7 @@ struct BoardView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity,
                        alignment: .topLeading)
-                .padding(.leading, 59)
+                .padding(.leading, 102)
                 .padding(.top, 14)
                 .offset(x: -90 * (1 - entryProgress))
                 .opacity(entryProgress)
