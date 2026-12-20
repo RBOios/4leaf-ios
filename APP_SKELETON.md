@@ -1731,3 +1731,9 @@ MD5 `cb63aa54874674d8d7dfae5aa21a9348` 그대로다.
 - 보고된 오류 행(5625, 5760, 5828, 5946 등)과 로컬 `FourLeafApp.swift` 행이 맞지 않는다. 로컬본에는 `BattleEnemy.stage6/stage7` 참조가 없고, `chroma:` 실제 호출은 `.green`/`.purple`뿐이라 전부 `DiceChromaKey` 케이스 안에 있다. `.pink/.gray/.indigo/.orange/.yellow/.blue`는 Color 멤버라 크로마키로 쓰지 않는다.
 - 업로드본이 로컬본인지 대조할 수 있게 파일 맨 위에 "빌드 #76 오류 수정본 표식" 주석을 넣었고, `test_battle_walk.py`가 chroma 호출 값 전부를 정적으로 검사한다.
 - dice.pak 재포장 없음: 850항목, 24,176,030바이트. 업로드·빌드는 하지 않았다.
+
+## 빌드 #77 컴파일 오류 수정 (2026-12-21)
+- 원인은 두 가지다. guard 조건 목록 최상위에 괄호 없는 트레일링 클로저(`.map { } ?? false`, `.allSatisfy { }`)를 넣으면 else 파싱이 깨진다. `GameEngine.swift` 5627행과 `Multiplayer.swift` 1475/1478행을 `({ })`로 감쌌다. 괄호 안 클로저 본문의 트레일링 클로저는 정상이라 건드리지 않았다.
+- `GameEngine.swift` 4239행 지역 변수 `skipKey`가 메서드 `skipKey(keeperID:attacker:)`를 가려 클로저 안에서 추론이 깨졌다. `skipEncounterKey`로 바꿨다.
+- `test_battle_walk.py`에 guard 트레일링 클로저와 이름 가림 정적 검사를 추가했다. 테스트 8종, 맵 25개 시뮬레이션 실패 0건.
+- dice.pak 재포장 없음: 850항목, 24,176,030바이트. 업로드·빌드는 하지 않았다.

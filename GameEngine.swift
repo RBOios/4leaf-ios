@@ -4236,7 +4236,7 @@ struct GameEngine {
                 context: &context, by: context.attacker)
             battleLoserContinuation = nil
             log("전투 무효화, 아무도 물러나지 않음", sound: .card)
-            let skipKey = context.keeperID.map {
+            let skipEncounterKey = context.keeperID.map {
                     skipKey(keeperID: $0, attacker: attacker)
                 }
                 ?? context.defenderPlayer.map {
@@ -4246,7 +4246,8 @@ struct GameEngine {
                 }
             finishBattle(attackerWon: true, attacker: attacker,
                          continuation: continuation,
-                         resumeMovement: resume, skipKey: skipKey)
+                         resumeMovement: resume,
+                         skipKey: skipEncounterKey)
             return
         }
         if let by = context.selfDestructBy {
@@ -5624,10 +5625,10 @@ struct GameSaveSnapshot: Codable {
                       (0...10).contains(unit.jailedTurns),
                       (-1...1).contains(unit.nextRollBias),
                       unit.effects.count <= 512,
-                      unit.permanentDicePenalty.allSatisfy { penalty in
+                      unit.permanentDicePenalty.allSatisfy({ penalty in
                           unit.members.map(\.id).contains(penalty.key)
                               && (0...100).contains(penalty.value)
-                      }
+                      })
                 else { return "말 위치가 맵 범위를 벗어났어" }
                 for effect in unit.effects {
                     let turnsOK = effect.kind == .wisdomRing

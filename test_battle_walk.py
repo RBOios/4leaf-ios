@@ -1110,6 +1110,43 @@ def test_chroma_argument_compiles():
     assert "빌드 #76 오류 수정본 표식" in app
 
 
+def test_guard_trailing_closure_compiles():
+    # 빌드 #77: guard 조건 목록에 괄호 없는 트레일링
+    # 클로저(.map { } ?? false, .allSatisfy { })를 넣으면
+    # else 파싱이 깨진다. 클로저는 ({ })로 감싼다.
+    # 또 지역 변수 이름이 메서드 skipKey와 겹치면 클로저
+    # 안에서 메서드가 가려져 추론이 깨진다.
+    import re
+    here = os.path.dirname(os.path.abspath(__file__))
+    for name in ("GameEngine.swift", "Multiplayer.swift",
+                 "FourLeafApp.swift", "SoundManager.swift"):
+        lines = open(os.path.join(here, name),
+                     encoding="utf-8").read().splitlines()
+        for i, line in enumerate(lines):
+            if not re.search(r"\bguard\b", line):
+                continue
+            depth = 0
+            for j in range(i, min(i + 40, len(lines))):
+                text = lines[j]
+                match = re.search(
+                    r"\.(map|allSatisfy|contains|first|filter"
+                    r"|sorted|reduce|compactMap)\s*\{", text)
+                # 괄호 안(클로저 본문 등)의 트레일링 클로저는
+                # 정상이다. guard 조건 최상위에서만 깨진다.
+                if match and depth == 0 \
+                        and not text.strip().startswith("(") \
+                        and "({" not in text[:match.end()]:
+                    raise AssertionError(
+                        f"{name}:{j + 1} guard 트레일링 클로저")
+                depth += text.count("(") - text.count(")")
+                if "else" in text and depth <= 0:
+                    break
+    engine = open(os.path.join(here, "GameEngine.swift"),
+                  encoding="utf-8").read()
+    assert "let skipKey =" not in engine
+    assert "let skipEncounterKey =" in engine
+
+
 if __name__ == "__main__":
     test_move_fade()
     test_facing()
@@ -1140,5 +1177,6 @@ if __name__ == "__main__":
     test_board_card_effect_not_screen_blended_or_truncated()
     test_defeated_monster_hidden_during_followup_move()
     test_chroma_argument_compiles()
+    test_guard_trailing_closure_compiles()
     print("test_battle_walk: 전부 통과")
 

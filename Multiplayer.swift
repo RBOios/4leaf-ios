@@ -1472,12 +1472,12 @@ enum RoomSnapshotValidator {
                       !unit.history.isEmpty,
                       unit.history.count <= 10_000,
                       unit.history.allSatisfy({ graph.contains($0) }),
-                      unit.history.first.map {
+                      unit.history.first.map({
                           graph.sameCell($0, graph.start)
-                      } ?? false,
-                      unit.history.last.map {
+                      }) ?? false,
+                      unit.history.last.map({
                           graph.sameCell($0, unit.position)
-                      } ?? false,
+                      }) ?? false,
                       (0...10).contains(unit.jailedTurns),
                       (-1...1).contains(unit.nextRollBias)
                 else { return "말 위치가 맵 범위를 벗어났어" }
