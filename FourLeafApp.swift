@@ -4885,6 +4885,12 @@ struct BoardView: View {
             return false
         }
         engine = probe
+        // 맵을 드래그해 둘러본 뒤에도 다음 행동의 이동
+        // 연출부터는 카메라가 말을 다시 따라간다.
+        // 전체 보기(overviewMode)만 명시적으로 유지한다.
+        if !overviewMode {
+            followSuspended = false
+        }
         GameLogStore.recordAction(
             action, accepted: true, broadcast: broadcast,
             newEvents: probe.events.filter { $0.id > before },
@@ -5806,6 +5812,25 @@ struct BoardView: View {
         }
     }
 
+    // 보드 카드/타일 강조 효과 OBS. 코드 호출형 효과 중
+    // 그림으로 대응이 확인되는 것(대응 추정, ID/틱 원본).
+    private static func boardHighlightEffectID(
+        label: String) -> Int {
+        if label.contains("상자") { return 1147 }
+        if label.contains("비둘기") { return 1155 }
+        if label.contains("클로버")
+            || label.contains("4리프") { return 1142 }
+        if label.contains("저주") { return 1149 }
+        if label.contains("워프")
+            || label.contains("텔레포트") { return 1127 }
+        if label.contains("운석")
+            || label.contains("아마게돈") { return 1121 }
+        if label.contains("3칸") { return 1131 }
+        if label.contains("4칸") { return 1176 }
+        if label.contains("창") { return 1160 }
+        return 1118
+    }
+
     @MainActor
     private func playHighlight(_ presentation: PresentationEvent) async {
         // 전투 시작: BATTLE 화면으로 전환한다. 합계는 00부터다.
@@ -5882,6 +5907,22 @@ struct BoardView: View {
                     || label.contains("DOA")
                     || label.contains("사느냐") {
                     return 1.0
+                }
+                // 카드/타일 효과는 원본 OBS 틱을 끝까지
+                // 재생한다. 0.45초(13틱)로 자르면 비둘기
+                // 1155(77틱)·상자 1147(63틱)·저주
+                // 1149(76틱)처럼 긴 효과가 중간에 끊겨
+                // 이미지가 깨져 보인다.
+                if presentation.kind == .card
+                    || presentation.kind == .tile {
+                    let effectID = Self
+                        .boardHighlightEffectID(label: label)
+                    let ticks = store
+                        .effectAnimations(effectID: effectID)
+                        .first?.totalTicks ?? 0
+                    if ticks > 0 {
+                        return max(0.45, Double(ticks) / 30)
+                    }
                 }
                 return 0.45
             }
@@ -6664,12 +6705,14 @@ struct BoardView: View {
     // -180,-4)는 중심 y 292에 두면 윗변 235.5,
     // 상판 프레임 y 5~45가 보드 y 240.5~280.5다.
     // 체스맨 컨테이너(중심 y 247, 높이 170) 안
-    // 발밑 원점 y 76은 보드 y 238이라 원본 원점과
-    // 같고, 슬롯 1 프레임 발밑(앵커Y+높이 중앙값
-    // 약 +10)은 보드 y 약 248로 상판에 밀착한다.
-    // 기존 컨테이너 y 187은 발밑이 보드 y 178이라
-    // 원본보다 약 60px 떠 있었다.
-    private var battleFoot: CGPoint { CGPoint(x: 110, y: 76) }
+    // 발밑 원점 y 84는 보드 y 246이다. 슬롯 1
+    // 프레임 발밑(불투명 픽셀 아래변, 중앙값 원점
+    // +10)은 보드 y 약 256으로 대좌 상판
+    // (보드 y 245.5~273.5) 가운데에 닿는다.
+    // 기존 y 76(발 보드 y 약 248)은 상판 뒤쪽
+    // 가장자리에 닿아 1:1 전투에서 떠 보였다
+    // (video4 전투 프레임 발 위치 대조).
+    private var battleFoot: CGPoint { CGPoint(x: 110, y: 84) }
 
     // 파티 멤버 자리(battle-party-three-original.png,
     // video4 전투, battle-death 2명 파티): 2명·3명 모두
@@ -7562,10 +7605,10 @@ struct BoardView: View {
     // 현재 말을 화면 중심에 둔다. 이동 연출마다 목적지 칸을
     // 중심으로 따라가고, 분기/합류/전투 결정 지점에서도 해당
     // 말이 중심에 온다.
-    // 사용자가 팬/줌하거나 전체 보기를 고르면 그 조작을
-    // 존중해 따라가기를 멈춘다. 다음 플레이어 차례가 되면
-    // 따라가기를 다시 켜고 기본 배율로 현재 말을 중심으로
-    // 돌아온다. 미니맵/돋보기 탭으로 전체 보기와 오간다.
+    // 사용자가 팬/줌해 둘러보는 동안만 따라가기를 멈추고,
+    // 손을 떼면 고정을 다시 켜 다음 이동/차례부터 현재
+    // 말을 따라간다. 전체 보기를 고른 경우만 유지한다.
+    // 미니맵/돋보기 탭으로 전체 보기와 오간다.
 
     private func cameraOffset(for center: CGPoint,
                               scaleValue: CGFloat) -> CGSize {
@@ -7684,7 +7727,10 @@ struct BoardView: View {
             // 배율로 현재 말을 중심으로 돌아온다.
             lastCameraTurnKey = turnKey
             // 차례마다 배율을 리셋하지 않는다(원본에 없음).
-            if !followSuspended, !overviewMode {
+            // 드래그로 둘러본 상태는 새 차례에 풀어 현재
+            // 말에 다시 고정한다. 전체 보기는 유지한다.
+            if !overviewMode {
+                followSuspended = false
                 focusCurrentPawn(resetScale: false, animated: true)
             }
             return
@@ -7738,7 +7784,13 @@ struct BoardView: View {
                     width: dragStart.width + value.translation.width,
                     height: dragStart.height + value.translation.height)
             }
-            .onEnded { _ in dragStart = offset }
+            .onEnded { _ in
+                dragStart = offset
+                // 둘러보기가 끝나면 고정만 다시 켠다.
+                // 화면은 그대로 두고 다음 이동/차례부터
+                // 말을 따라간다.
+                followSuspended = false
+            }
     }
 
     private var magnificationGesture: some Gesture {
@@ -7750,7 +7802,10 @@ struct BoardView: View {
                 scale = min(max(scaleStart * value,
                                 min(fitScale, 0.2)), 3)
             }
-            .onEnded { _ in scaleStart = scale }
+            .onEnded { _ in
+                scaleStart = scale
+                followSuspended = false
+            }
     }
 
     private func resumeGame(slot: Int, graph: RouteGraph) {
@@ -8423,33 +8478,62 @@ struct BoardView: View {
                 // 코드 호출형 효과 OBS(종류2 스폰으로 안
                 // 불리는 57개 중 타일/카드 대응이 그림으로
                 // 확인되는 것). 대응은 추정, ID/틱은 원본이다.
-                let labelForEffect = bannerText ?? ""
-                let effectID: Int = {
-                    if labelForEffect.contains("상자") { return 1147 }
-                    if labelForEffect.contains("비둘기") { return 1155 }
-                    if labelForEffect.contains("클로버") || labelForEffect.contains("4리프") { return 1142 }
-                    if labelForEffect.contains("저주") { return 1149 }
-                    if labelForEffect.contains("워프") || labelForEffect.contains("텔레포트") { return 1127 }
-                    if labelForEffect.contains("운석") || labelForEffect.contains("아마게돈") { return 1121 }
-                    if labelForEffect.contains("3칸") { return 1131 }
-                    if labelForEffect.contains("4칸") { return 1176 }
-                    if labelForEffect.contains("창") { return 1160 }
-                    return 1118
-                }()
-                let animations = store.effectAnimations(effectID: effectID)
-                let frameIndex = animations.first?.frameIndex(
-                    atTick: tick, loop: false) ?? 0
-                if let frame = store.objectFrame(
-                    objectID: effectID, frameIndex: frameIndex) {
-                    var effect = context
-                    effect.blendMode = .screen
-                    effect.draw(
-                        Image(uiImage: frame.image),
-                        in: CGRect(
-                            x: highlight.center.x + CGFloat(frame.anchorX),
-                            y: highlight.center.y - 60 + CGFloat(frame.anchorY),
-                            width: CGFloat(frame.width),
-                            height: CGFloat(frame.height)))
+                let effectID = Self.boardHighlightEffectID(
+                    label: bannerText ?? "")
+                // 효과 OBS가 스폰하는 자식 효과(비둘기
+                // 1155->1156 반짝임, 상자 1147->1148,
+                // 클로버 1142->1137/1138, 창 1160->1161)도
+                // 시작 틱·길이·dx/dy 그대로 겹쳐 그린다.
+                var effectStack: [(id: Int, tick: Int,
+                                   dx: Int, dy: Int,
+                                   depth: Int)] = [
+                    (effectID, tick, 0, 0, 0)]
+                while let current = effectStack.popLast() {
+                    let animations = store.effectAnimations(
+                        effectID: current.id)
+                    guard let animation = animations.first,
+                          animation.isUsable,
+                          let step = animation.step(
+                            atTick: current.tick, loop: false)
+                    else { continue }
+                    if let frame = store.objectFrame(
+                        objectID: current.id,
+                        sprite: step.sprite,
+                        frameIndex: step.frame) {
+                        var effect = context
+                        // screen 합성은 검은 배경 빛 효과인
+                        // 1118만이다. 비둘기·상자·클로버·
+                        // 저주·3칸 글자 같은 실물 그림에
+                        // screen을 걸면 어두운 외곽선·그림자가
+                        // 사라져 이미지가 깨져 보인다.
+                        if current.id == 1118 {
+                            effect.blendMode = .screen
+                        }
+                        effect.draw(
+                            Image(uiImage: frame.image),
+                            in: CGRect(
+                                x: highlight.center.x
+                                    + CGFloat(current.dx)
+                                    + CGFloat(frame.anchorX),
+                                y: highlight.center.y - 60
+                                    + CGFloat(current.dy)
+                                    + CGFloat(frame.anchorY),
+                                width: CGFloat(frame.width),
+                                height: CGFloat(frame.height)))
+                    }
+                    if current.depth < 2 {
+                        for child in animation.effects
+                        where current.tick >= child.start
+                            && current.tick
+                                < child.start + child.duration {
+                            effectStack.append((
+                                child.effectID,
+                                current.tick - child.start,
+                                current.dx + child.dx,
+                                current.dy + child.dy,
+                                current.depth + 1))
+                        }
+                    }
                 }
                 // OBS 1134: 0 ATTACK DICE,1 ATTACK,2 MOVE DICE,
                 // 3 MOVE,4 INT,5 DEFENSE DICE,6 DEFENSE (추정 대응)

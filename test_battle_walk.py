@@ -441,14 +441,19 @@ def test_battle_facing():
         assert "Capsule()" not in effect_src
         assert "RadialGradient" not in effect_src
         assert "step.dx" in effect_src and "step.dy" in effect_src
-        # 캐릭 발밑이 대좌 상판에 밀착한다. 원본
-        # winBattle #0 앵커(-112,-205)와 video4 대조로
-        # 전투 원점은 stage y 약 269, 보드 y 239다.
-        # 컨테이너 중심 y 247 안 발밑 y 76은 보드
-        # y 238이라 원본 원점과 같다. 기존 컨테이너
-        # y 187은 약 60px 떠 있었다.
-        assert "CGPoint(x: 110, y: 76)" in swift
+        # 캐릭 발밑이 대좌 상판에 밀착한다. 컨테이너
+        # 중심 y 247 안 발밑 y 84는 보드 y 246이고,
+        # 슬롯 1 발밑 중앙값(원점 +10)은 보드 y 약
+        # 256으로 상판(245.5~273.5) 가운데에 닿는다.
+        # 기존 y 76은 1:1 전투에서 떠 보였다.
+        assert "CGPoint(x: 110, y: 84)" in swift
+        assert "CGPoint(x: 110, y: 76)" not in swift
         assert "CGPoint(x: 110, y: 107)" not in swift
+        # 맵 드래그로 둘러본 뒤에는 고정을 다시 켜
+        # 다음 이동/차례부터 카메라가 말을 따라간다.
+        assert swift.count("followSuspended = false") >= 5
+        assert "둘러보기가 끝나면 고정만 다시 켠다" in swift
+        assert "다음 행동의 이동" in swift
         # 지원 멤버가 참가자와 겹치지 않고 나란히 선다.
         assert "battleMemberOffset" in swift
         assert "glowMemberID" in swift
@@ -1018,6 +1023,29 @@ def test_chained_battle_closes_previous_screen():
     assert 1 + 4 + 4 + 3 + 1 > 1 + 6 + 5
 
 
+def test_board_card_effect_not_screen_blended_or_truncated():
+    # 로그 재현: 여신의 신발(1118 빛)은 멀쩡한데 비둘기
+    # 카드(OBS 1155, 77틱)는 이미지가 깨져 보였다. 원인은
+    # 보드 강조 효과가 실물 그림에도 screen 합성을 걸어
+    # 어두운 외곽선·그림자가 사라진 것과, 재생 시간이
+    # 0.45초(13틱)로 잘려 자식 반짝임 1156도 빠진 것이다.
+    app = _swift_source("FourLeafApp.swift")
+    if app is None:
+        return
+    assert "boardHighlightEffectID" in app
+    assert 'label.contains("비둘기") { return 1155 }' in app
+    # screen은 빛 효과 1118에만 건다.
+    assert "if current.id == 1118" in app
+    assert "effect.blendMode = .screen" in app
+    # 자식 효과 스폰을 겹쳐 그린다.
+    assert "animation.effects" in app
+    assert "child.effectID" in app
+    # 카드/타일 재생 시간은 원본 OBS 틱 기준이다.
+    assert "Double(ticks) / 30" in app
+    assert 77 / 30 > 0.45 and 63 / 30 > 0.45
+    assert 76 / 30 > 0.45
+
+
 if __name__ == "__main__":
     test_move_fade()
     test_facing()
@@ -1045,5 +1073,6 @@ if __name__ == "__main__":
     test_diagnostic_log_file()
     test_party_selection_full_screen()
     test_chained_battle_closes_previous_screen()
+    test_board_card_effect_not_screen_blended_or_truncated()
     print("test_battle_walk: 전부 통과")
 
