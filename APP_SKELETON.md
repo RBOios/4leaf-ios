@@ -1726,3 +1726,8 @@ MD5 `cb63aa54874674d8d7dfae5aa21a9348` 그대로다.
 - `DiceResourceImage(chroma:)` 호출은 있는데 `chroma` 인자가 없어 깨졌다. `DiceChromaKey`(green/red/purple/brown) 열거형과 갈색 키잉(`keyingOutBrown`)을 추가해 호출부가 그대로 컴파일되게 했다. 기존 `greenChromaKey` 등 Bool 인자도 그대로 동작한다.
 - 보고된 `BattleEnemy.stage6/stage7` 참조와 `.brown` 호출은 로컬 파일에 없었다. 없는 참조가 다시 들어오지 않게 `test_battle_walk.py`에 정적 확인을 추가했다.
 - dice.pak 재포장 없음. 업로드·빌드는 하지 않았다.
+
+## 빌드 #76 컴파일 오류 대조 (2026-12-21)
+- 보고된 오류 행(5625, 5760, 5828, 5946 등)과 로컬 `FourLeafApp.swift` 행이 맞지 않는다. 로컬본에는 `BattleEnemy.stage6/stage7` 참조가 없고, `chroma:` 실제 호출은 `.green`/`.purple`뿐이라 전부 `DiceChromaKey` 케이스 안에 있다. `.pink/.gray/.indigo/.orange/.yellow/.blue`는 Color 멤버라 크로마키로 쓰지 않는다.
+- 업로드본이 로컬본인지 대조할 수 있게 파일 맨 위에 "빌드 #76 오류 수정본 표식" 주석을 넣었고, `test_battle_walk.py`가 chroma 호출 값 전부를 정적으로 검사한다.
+- dice.pak 재포장 없음: 850항목, 24,176,030바이트. 업로드·빌드는 하지 않았다.

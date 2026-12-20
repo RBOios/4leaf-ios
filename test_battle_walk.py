@@ -1098,6 +1098,16 @@ def test_chroma_argument_compiles():
     assert "BattleEnemy" not in app
     assert ".stage6" not in app
     assert ".stage7" not in app
+    # 빌드 #76: chroma: .pink/.gray 같은 Color 멤버를
+    # 크로마키로 넘기면 깨진다. 실제 호출 값은 전부
+    # DiceChromaKey 케이스 안에 있어야 한다(주석 제외).
+    import re
+    code = "\n".join(
+        line for line in app.splitlines()
+        if not line.strip().startswith("//"))
+    used = set(re.findall(r"chroma:\s*\.(\w+)", code))
+    assert used <= {"green", "red", "purple", "brown"}, used
+    assert "빌드 #76 오류 수정본 표식" in app
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 import Compression
 
 // 4LEAF iOS 오프라인 네이티브 재구현 - 앱 뼈대
+// 빌드 #76 오류 수정본 표식: chroma 호출은 .green/.purple만 쓴다.
 // dice.pak(4LPK) 불러오기, 맵 목록, 보드 렌더링, 규칙 엔진 1단계 연결.
 // 게임 로직은 GameEngine.swift에 UI와 분리되어 있고, 플레이어는
 // 사람/컴퓨터/원격으로 교체할 수 있다.
