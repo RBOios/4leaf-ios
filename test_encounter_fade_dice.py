@@ -9,9 +9,13 @@
   전투를 걸지 않는다(빌드 #35 피드백). 원본 DMO 배치
   몬스터 501개 중 시작 칸 배치는 0개다.
 - 이어진 말판 이동은 불투명도 1로 연속 걷고, 말판이
-  끊긴 구간(방향값 12/격자 델타 2 이상)에서만 끝자락에서
-  사라져 다음 말판 끝자락에 나타난다. 워프/귀환만
-  중심 큰 페이드다.
+  끊긴 구간에서만 끝자락에서 사라져 다음 말판 끝자락에
+  나타난다. 방향값 12는 도착 노드로 들어오는 간선이
+  끊겼다는 뜻이라 전진 진입 139개만 페이드하고,
+  방향값 12 노드에서 인접 말판으로 나가는 141개는
+  연속 걷기다(양쪽을 보면 두 번 사라진다). 후퇴는
+  거슬러 나가는 출발 노드 방향값으로 판정한다.
+  워프/귀환만 중심 큰 페이드다.
 - 일반 상대 체스맨은 주사위 숫자가 상대 위치보다 크면
   그냥 지나가고 딱 맞게 착지할 때만 전투다. 배치
   몬스터/키퍼/싸움 타일/Raider/Keeper는 통과 중에도 막는다.
@@ -43,24 +47,62 @@ def smooth(t):
     return t * t * (3 - 2 * t)
 
 
-def move_state(p, distance=180.0, fade=True):
+def edge_distance(unit_x, unit_y, distance):
+    """원본 타일 윗면 육각형 경계 92% 지점까지 거리."""
+    bounds = [(0, -1, 48), (0, 1, 24), (1, -1, 84),
+              (1, 1, 60), (-1, -1, 84), (-1, 1, 60)]
+    boundary = min(limit / (nx * unit_x + ny * unit_y)
+                   for nx, ny, limit in bounds
+                   if nx * unit_x + ny * unit_y > 0)
+    return min(distance * 0.38, boundary * 0.92)
+
+
+def move_state(p, distance=180.0, fade=True, dx=None, dy=0.0):
     """Swift MoveSegment.moveState 미러. (위치 비율, 불투명도).
 
     이어진 말판(fade=False)은 불투명도 1로 연속 걷는다.
-    끊긴 구간만 끝자락(벡터 38%와 64px 중 작은 쪽)까지
-    걷고 사라졌다 다음 말판 끝자락에 나타나 중심까지 걷는다.
+    끊긴 구간만 끝자락까지 걸으며 사라지고(0~0.4),
+    보이지 않는 구간(0.4~0.6)을 거쳐 다음 말판
+    끝자락에서 걸으며 나타난다(0.6~1).
     """
     p = min(1, max(0, p))
     if not fade:
         return p, 1.0
-    edge = min(0.38, 64 / distance)
-    if p < 0.35:
-        return edge * (p / 0.35), 1.0
-    if p < 0.5:
-        return edge, 1 - smooth((p - 0.35) / 0.15)
-    if p < 0.65:
-        return 1 - edge, smooth((p - 0.5) / 0.15)
-    return (1 - edge) + edge * ((p - 0.65) / 0.35), 1.0
+    if dx is None:
+        dx = distance
+    dist = math.hypot(dx, dy)
+    unit_x, unit_y = dx / dist, dy / dist
+    from_edge = edge_distance(unit_x, unit_y, dist) / dist
+    to_edge = edge_distance(-unit_x, -unit_y, dist) / dist
+    if p < 0.4:
+        opacity = 1.0 if p < 0.32 else 1 - smooth((p - 0.32) / 0.08)
+        return from_edge * (p / 0.4), opacity
+    if p < 0.6:
+        return (from_edge if p < 0.5 else 1 - to_edge), 0.0
+    opacity = smooth((p - 0.6) / 0.08) if p < 0.68 else 1.0
+    return (1 - to_edge) + to_edge * ((p - 0.6) / 0.4), opacity
+
+
+def camera_progress(p, fade=True):
+    """Swift MoveSegment.cameraProgress 미러."""
+    p = min(1, max(0, p))
+    if not fade:
+        return p
+    if p < 0.4:
+        return 0.0
+    if p > 0.6:
+        return 1.0
+    return smooth((p - 0.4) / 0.2)
+
+
+def is_gap(kind, dx, dy, from_dir, to_dir):
+    """Swift playMove 끊김 판정 미러."""
+    far = abs(dx) > 1 or abs(dy) > 1
+    if kind == "move":
+        return far or to_dir == 12
+    if kind == "retreat":
+        return far or from_dir == 12
+    return False
 
 def dice_transform(progress, index):
     """Swift diceRollTransform 미러."""
@@ -232,14 +274,37 @@ def test_fade_continuity():
         pos, op = move_state(i / 100, fade=False)
         assert op == 1.0 and abs(pos - i / 100) < 1e-9
     # 끊긴 구간만 끝자락에서 사라지고 다음 말판
-    # 끝자락에 나타난다. 먼 구간도 끝자락은 64px 이내다.
+    # 끝자락에 나타난다. 끝자락은 원본 타일 윗면
+    # 육각형 경계 안쪽이라 방향마다 다르다.
     assert move_state(0) == (0.0, 1.0)
     assert move_state(1) == (1.0, 1.0)
-    edge = min(0.38, 64 / 180)
-    assert abs(move_state(0.35)[0] - edge) < 1e-9
+    edge = edge_distance(1, 0, 180) / 180
+    assert abs(move_state(0.4)[0] - edge) < 1e-9
     assert move_state(0.5) == (1 - edge, 0.0)
-    far_edge = move_state(0.35, distance=2704)[0]
-    assert abs(far_edge * 2704 - 64) < 1e-6
+    # 앞쪽(아래) 경계는 24px, 뒤쪽(위)은 48px라
+    # 고정 64px면 앞쪽 허공에서 사라진다.
+    assert abs(edge_distance(0, 1, 360) - 24 * 0.92) < 1e-9
+    assert abs(edge_distance(0, -1, 360) - 48 * 0.92) < 1e-9
+    assert edge_distance(1, 0, 360) > edge_distance(0, 1, 360)
+    # 걸으며 사라지고 걸으며 나타난다(제자리 페이드 없음).
+    assert move_state(0.36)[0] < move_state(0.4)[0]
+    assert 0 < move_state(0.36)[1] < 1
+    assert move_state(0.6)[0] < move_state(0.64)[0]
+    assert 0 < move_state(0.64)[1] < 1
+    # 카메라는 끝자락 걷기 동안 고정, 보이지 않을 때만 팬.
+    assert camera_progress(0.2) == 0.0
+    assert camera_progress(0.4) == 0.0
+    assert camera_progress(0.6) == 1.0
+    assert camera_progress(0.8) == 1.0
+    assert camera_progress(0.2, fade=False) == 0.2
+    # 방향값 12 진입만 페이드, 진출 인접은 연속 걷기.
+    assert is_gap("move", 2, 0, 3, 12)
+    assert not is_gap("move", 1, 0, 12, 3)
+    assert not is_gap("move", 0, 1, 12, 4)
+    # 후퇴는 거슬러 나가는 출발 노드 방향값으로 판정.
+    assert is_gap("retreat", -2, 0, 12, 3)
+    assert not is_gap("retreat", -1, 0, 3, 12)
+    assert not is_gap("warp", 9, 9, 12, 12)
     prev_pos = 0.0
     prev_op = 1.0
     for i in range(601):
@@ -248,9 +313,77 @@ def test_fade_continuity():
         assert pos >= prev_pos
         assert pos - prev_pos < 0.01 or op == 0.0, \
             (i, pos, prev_pos, op)
-        assert abs(op - prev_op) < 0.02, (i, op, prev_op)
+        assert abs(op - prev_op) < 0.035, (i, op, prev_op)
         prev_pos = pos
         prev_op = op
+
+def test_gap_edges_in_original_mve():
+    """원본 MVE 전수: 방향값 12 진입 139개만 끊긴 구간.
+
+    방향값은 도착 노드에 붙은 들어오는 방향이다.
+    방향값 12 노드에서 나가는 간선은 대부분 인접
+    말판이라, 출발/도착 양쪽을 보면 진입과 진출에서
+    두 번 사라지는 버그가 된다.
+    """
+    here = Path(__file__).parent
+    candidates = [here.parents[1] / "extracted/4LEAF/Dice/DMP.pak",
+                  here.parents[2] / "extracted/4LEAF/Dice/DMP.pak"]
+    pak = next((c for c in candidates if c.exists()), None)
+    if pak is None:
+        return
+    dmp = dict(read_pak(pak))
+    total = forward_gap = exit_adjacent = far_without_12 = 0
+    for name in sorted(n for n in dmp if n.endswith(".mve")
+                       and n != "0170.mve"):
+        routes = parse_mve(dmp[name])
+
+        def successors(ref):
+            ri, i = ref
+            nd = routes[ri]["nodes"][i]
+            if nd["link_type"] == 11:
+                out = []
+                if i + 1 < len(routes[ri]["nodes"]):
+                    out.append((ri, i + 1))
+                if (nd["link_route"] < len(routes)
+                        and routes[nd["link_route"]]["nodes"]):
+                    out.append((nd["link_route"], 0))
+                return out
+            if i + 1 < len(routes[ri]["nodes"]):
+                return [(ri, i + 1)]
+            if nd["link_type"] == 14:
+                return [(nd["link_route"], nd["link_node"])]
+            return []
+
+        seen = {(0, 0)}
+        stack = [(0, 0)]
+        while stack:
+            for nxt in successors(stack.pop()):
+                if nxt not in seen:
+                    seen.add(nxt)
+                    stack.append(nxt)
+        for ri, route in enumerate(routes):
+            for i, nd in enumerate(route["nodes"]):
+                if (ri, i) not in seen:
+                    continue
+                for rr, ii in successors((ri, i)):
+                    to = routes[rr]["nodes"][ii]
+                    dx, dy = to["x"] - nd["x"], to["y"] - nd["y"]
+                    total += 1
+                    if is_gap("move", dx, dy, nd["dir"], to["dir"]):
+                        forward_gap += 1
+                    if (nd["dir"] == 12 and abs(dx) <= 1
+                            and abs(dy) <= 1):
+                        exit_adjacent += 1
+                        assert not is_gap(
+                            "move", dx, dy, nd["dir"], to["dir"])
+                    if ((abs(dx) > 1 or abs(dy) > 1)
+                            and nd["dir"] != 12 and to["dir"] != 12):
+                        far_without_12 += 1
+    assert total == 2970, total
+    assert forward_gap == 139, forward_gap
+    assert exit_adjacent == 141, exit_adjacent
+    assert far_without_12 == 0, far_without_12
+
 
 def test_dice_drop_bounce():
     for index in range(4):
@@ -379,9 +512,17 @@ def test_swift_source():
     assert "effectAnimations(\n                    effectID: 1162)" in swift or "effectID: 1162" in swift
     assert "620 - 300 * travel" not in swift
     # 끊긴 구간만 끝자락 페이드다. 이어진 말판은 연속 걷기.
-    assert "min(0.38, 64 / distance)" in swift
+    # 방향값 12는 진입 간선에만 붙으므로 전진은 도착,
+    # 후퇴는 출발 노드만 본다(진출에서 또 사라지지 않음).
+    assert "edgeDistance(" in swift
+    assert "boundary * 0.92" in swift
     assert "fade: isGap" in swift
-    assert "directionValue(to) == 12" in swift
+    assert "isGap = farStep || directionValue(to) == 12" in swift
+    assert "isGap = farStep || directionValue(from) == 12" in swift
+    assert "directionValue(to) == 12\n            || directionValue(from) == 12" not in swift
+    # 카메라는 보이지 않는 구간에만 팬한다.
+    assert "guard fade, !bigFade else { return p }" in swift
+    assert "return Self.smooth((p - 0.4) / 0.2)" in swift
     assert "segment.fade {" not in swift
     # 칸 이동 소리는 없다. 3000은 주사위 착지 전용이다.
     assert "sound: .move" not in engine
@@ -392,8 +533,9 @@ def test_swift_source():
     assert "frontEdge" in swift
     assert "adjustedDX = -max(abs(step.dx), frontEdge)" in swift
     assert "cameraProgress" in swift
-    assert "duration = 0.42; bigFade = false" in swift
-    assert "duration = 0.35; bigFade = false" in swift
+    assert ": 0.42" in swift
+    assert ": 0.35" in swift
+    assert "stepDistance / 1600" in swift
     # 카메라는 말을 중심에 두고 연속 팬한다(원본 영상).
     assert "followOffset" in swift or "cameraProgress" in swift
     assert "isAnimating\n                        ? 1.0 / 60.0" not in swift
@@ -471,6 +613,7 @@ def main():
     test_placed_monsters_in_dmo()
     test_start_encounter()
     test_fade_continuity()
+    test_gap_edges_in_original_mve()
     test_dice_drop_bounce()
     test_battle_dice_roll()
     test_swift_source()

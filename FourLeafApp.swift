@@ -1859,13 +1859,38 @@ struct MoveSegment {
         return t * t * (3 - 2 * t)
     }
 
+    // 원본 타일 스프라이트(145x97, 앵커 -72,-48)의 윗면
+    // 육각형 경계까지 거리. 중심 기준 꼭짓점은
+    // (-72,-12), (-36,-48), (36,-48), (72,-12),
+    // (36,24), (-36,24)다. 방향마다 끝 위치가 달라
+    // 고정 64px를 쓰면 앞쪽에서는 말판 밖 허공에서,
+    // 옆쪽에서는 말판 안쪽에서 사라진다. 경계의 92%
+    // 지점을 끝자락으로 잡아 발이 윗면 안에 남게 한다.
+    private static func edgeDistance(
+        unitX: CGFloat, unitY: CGFloat, distance: CGFloat
+    ) -> CGFloat {
+        let bounds: [(CGFloat, CGFloat, CGFloat)] = [
+            (0, -1, 48), (0, 1, 24),
+            (1, -1, 84), (1, 1, 60),
+            (-1, -1, 84), (-1, 1, 60),
+        ]
+        var boundary = CGFloat.greatestFiniteMagnitude
+        for (nx, ny, limit) in bounds {
+            let dot = nx * unitX + ny * unitY
+            if dot > 0 {
+                boundary = min(boundary, limit / dot)
+            }
+        }
+        return min(distance * 0.38, boundary * 0.92)
+    }
+
     // 진행도 -> (발밑 위치, 불투명도).
     // 이어진 말판 이동/후퇴는 불투명도 1로 중심에서
     // 중심까지 연속으로 걷는다. 끊긴 구간만 중심 ->
-    // 끝자락 걷기 35%, 사라짐 15%, 다음 말판 끝자락
-    // 나타남 15%, 중심까지 걷기 35%다. 끝자락 거리는
-    // 벡터 38%와 64px 중 작은 쪽이라, 먼 구간에서도
-    // 빈 공간을 걸어가지 않고 말판 끝에서 사라진다.
+    // 끝자락 걷기 40%(마지막 8%에서 걸으며 사라짐),
+    // 보이지 않는 구간 20%, 다음 말판 끝자락 ->
+    // 중심 걷기 40%(처음 8%에서 걸으며 나타남)다.
+    // 제자리에서 다리만 움직이며 페이드하지 않는다.
     // 큰 페이드(워프/귀환)만 중심에서 사라져 다음
     // 중심에 나타난다.
     func moveState(progress: CGFloat)
@@ -1882,36 +1907,52 @@ struct MoveSegment {
                 x: from.x + (to.x - from.x) * p,
                 y: from.y + (to.y - from.y) * p), 1)
         }
-        let distance = hypot(to.x - from.x, to.y - from.y)
-        let edge: CGFloat = distance > 0
-            ? min(0.38, 64 / distance) : 0.38
+        let dx = to.x - from.x
+        let dy = to.y - from.y
+        let distance = hypot(dx, dy)
+        guard distance > 0 else { return (to, 1) }
+        let unitX = dx / distance
+        let unitY = dy / distance
+        // 출발 말판과 도착 말판은 앞/뒤 경계가 달라
+        // 끝자락 거리를 각 방향으로 따로 잰다.
+        let fromEdge = Self.edgeDistance(
+            unitX: unitX, unitY: unitY,
+            distance: distance) / distance
+        let toEdge = Self.edgeDistance(
+            unitX: -unitX, unitY: -unitY,
+            distance: distance) / distance
         let fraction: CGFloat
         let opacity: CGFloat
-        if p < 0.35 {
-            fraction = edge * (p / 0.35)
-            opacity = 1
-        } else if p < 0.5 {
-            fraction = edge
-            opacity = 1 - Self.smooth((p - 0.35) / 0.15)
-        } else if p < 0.65 {
-            fraction = 1 - edge
-            opacity = Self.smooth((p - 0.5) / 0.15)
+        if p < 0.4 {
+            fraction = fromEdge * (p / 0.4)
+            opacity = p < 0.32
+                ? 1 : 1 - Self.smooth((p - 0.32) / 0.08)
+        } else if p < 0.6 {
+            fraction = p < 0.5 ? fromEdge : 1 - toEdge
+            opacity = 0
         } else {
-            fraction = (1 - edge)
-                + edge * ((p - 0.65) / 0.35)
-            opacity = 1
+            fraction = (1 - toEdge)
+                + toEdge * ((p - 0.6) / 0.4)
+            opacity = p < 0.68
+                ? Self.smooth((p - 0.6) / 0.08) : 1
         }
         return (CGPoint(
-            x: from.x + (to.x - from.x) * fraction,
-            y: from.y + (to.y - from.y) * fraction), opacity)
+            x: from.x + dx * fraction,
+            y: from.y + dy * fraction), opacity)
     }
 
-    // 카메라 이동 진행도. 이동과 같은 곡선으로 부드럽게
-    // 따라간다. 목적지가 이미 화면 안쪽이면 followTarget이
-    // 현재 오프셋을 그대로 돌려줘 카메라가 고정되고,
-    // 말이 화면에서 실제로 걷는 모습이 보인다.
+    // 카메라 이동 진행도. 이어진 말판은 이동과 같은
+    // 속도로 따라간다. 끊긴 구간은 끝자락까지 걷는
+    // 동안 카메라를 고정하고, 말이 보이지 않는
+    // 0.4~0.6 구간에만 다음 말판으로 팬한 뒤 다시
+    // 고정한다. 전 구간 선형 팬이면 페이드 중 말이
+    // 화면에서 뒤로 밀렸다 앞으로 튀어 보인다.
     func cameraProgress(progress: CGFloat) -> CGFloat {
-        min(1, max(0, progress))
+        let p = min(1, max(0, progress))
+        guard fade, !bigFade else { return p }
+        if p < 0.4 { return 0 }
+        if p > 0.6 { return 1 }
+        return Self.smooth((p - 0.4) / 0.2)
     }
 
     func progress(at now: Date) -> CGFloat {
@@ -4501,13 +4542,18 @@ struct BoardView: View {
         // 원작 이동: 이어진 말판은 연속으로 걷고, 말판이
         // 끊긴 구간에서만 끝자락에서 사라져 다음 말판
         // 끝자락에 나타난다. 끊김 판정은 원본 MVE다.
-        // 도달 가능 간선 2,970개 전수 대조에서 정상
-        // 인접(격자 델타 양축 1 이하, 방향값 0~5)은
-        // 2,780개, 방향값 12 특수 구간은 139개다.
-        // 방향값 12 중 4개는 격자상 인접이라 거리만으로
-        // 놓치므로 방향값을 함께 본다. 후퇴로 역방향
-        // 건너는 경우를 위해 출발 노드 방향값도 본다.
-        // 한 칸 시간은 이동 슬롯 18틱 / 30틱·초 = 0.6초다.
+        // 방향값은 도착 노드에 붙은 "들어오는 방향"이라
+        // 12는 그 노드로 들어오는 간선이 끊겼다는 뜻이다.
+        // 도달 가능 후계 간선 2,970개 전수 대조:
+        // 도착 방향값 12인 진입 간선은 139개(전부 화면
+        // 거리 180px 이상)이고, 방향값 12 노드에서 나가는
+        // 간선 142개 중 141개는 인접 말판으로의 정상
+        // 걷기다. 출발/도착 양쪽을 보면 진입과 진출에서
+        // 두 번 사라져 280개가 페이드 구간이 된다.
+        // 전진은 도착 방향값, 후퇴는 거슬러 나가는
+        // 출발 노드의 방향값만 본다. 격자 델타 2 이상은
+        // 방향값이 없을 때를 위한 안전망으로 남긴다
+        // (전수 대조에서 방향값 12 없는 먼 간선은 0개).
         func directionValue(_ ref: NodeRef) -> Int? {
             guard nodeDirections.indices.contains(ref.route),
                   nodeDirections[ref.route].indices
@@ -4515,10 +4561,20 @@ struct BoardView: View {
             else { return nil }
             return nodeDirections[ref.route][ref.index]
         }
-        let isGap = abs(toNode.x - fromNode.x) > 1
+        let farStep = abs(toNode.x - fromNode.x) > 1
             || abs(toNode.y - fromNode.y) > 1
-            || directionValue(to) == 12
-            || directionValue(from) == 12
+        let isGap: Bool
+        switch presentation.kind {
+        case .move:
+            isGap = farStep || directionValue(to) == 12
+        case .retreat:
+            isGap = farStep || directionValue(from) == 12
+        default:
+            isGap = false
+        }
+        let stepDistance = Double(hypot(
+            toCenter.x - fromCenter.x,
+            toCenter.y - fromCenter.y))
         let duration: Double
         let bigFade: Bool
         switch presentation.kind {
@@ -4529,9 +4585,18 @@ struct BoardView: View {
             duration = 1.1; bigFade = true
             bannerText = presentation.label
         case .retreat:
-            duration = 0.35; bigFade = false
+            // 끊긴 구간은 끝자락 걷기 + 보이지 않는 동안의
+            // 카메라 팬 + 다음 끝자락 걷기가 들어가 한 칸
+            // 시간보다 길게 잡는다(거리 비례, 상한 있음).
+            duration = isGap
+                ? min(0.85, max(0.52, 0.46 + stepDistance / 1800))
+                : 0.35
+            bigFade = false
         default:
-            duration = 0.42; bigFade = false
+            duration = isGap
+                ? min(0.95, max(0.6, 0.52 + stepDistance / 1600))
+                : 0.42
+            bigFade = false
         }
         let targetOffset = followTarget(for: toCenter) ?? offset
         // 연속 칸 이동은 이전 구간 종료 시각에 바로 이어

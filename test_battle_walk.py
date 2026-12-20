@@ -3,8 +3,10 @@
 
 FourLeafApp.swift의 표시 규칙을 수치 모델로 미러링한다:
 - 이어진 말판 이동은 불투명도 1로 연속 걷고, 끊긴
-  구간에서만 끝자락에서 사라져 다음 말판 끝자락에
-  나타난다. 워프/시작 귀환만 중심에서 사라졌다 나타난다.
+  구간(방향값 12 진입 139개)에서만 끝자락에서 사라져
+  다음 말판 끝자락에 나타난다. 방향값 12 노드에서
+  인접 말판으로 나가는 진출은 연속 걷기다.
+  워프/시작 귀환만 중심에서 사라졌다 나타난다.
 - 방향은 이동 방향 쪽 옆을 보고 걷는다(아래만 앞).
 - 전투 순서는 내 캐릭터 앞 빛 -> 공격 -> 내 주사위 -> 내 합계
   카운트업 -> 상대 앞 빛 -> 공격 -> 상대 주사위 -> 상대 합계
@@ -32,8 +34,8 @@ def move_style(kind):
     if kind == "returnToStart":
         return (1.1, True)
     if kind == "retreat":
-        return (0.55, False)
-    return (0.6, False)
+        return (0.35, False)
+    return (0.42, False)
 
 
 def _smooth(t):
@@ -41,11 +43,21 @@ def _smooth(t):
     return t * t * (3 - 2 * t)
 
 
-def move_state(progress, big=False, distance=180.0, fade=True):
+def _edge_distance(unit_x, unit_y, distance):
+    bounds = [(0, -1, 48), (0, 1, 24), (1, -1, 84),
+              (1, 1, 60), (-1, -1, 84), (-1, 1, 60)]
+    boundary = min(limit / (nx * unit_x + ny * unit_y)
+                   for nx, ny, limit in bounds
+                   if nx * unit_x + ny * unit_y > 0)
+    return min(distance * 0.38, boundary * 0.92)
+
+
+def move_state(progress, big=False, distance=180.0, fade=True,
+               dx=None, dy=0.0):
     """Swift MoveSegment.moveState 미러: (중심 벡터 비율, 불투명도).
 
     이어진 말판은 연속 걷고, 끊긴 구간만 끝자락까지
-    걸어가 사라지고 다음 말판 끝자락에 나타난다.
+    걸으며 사라지고 다음 말판 끝자락에서 걸으며 나타난다.
     """
     p = min(1, max(0, progress))
     if big:
@@ -54,14 +66,31 @@ def move_state(progress, big=False, distance=180.0, fade=True):
         return 1.0, _smooth((p - 0.5) * 2)
     if not fade:
         return p, 1
-    edge = min(0.38, 64 / distance)
-    if p < 0.35:
-        return edge * (p / 0.35), 1
-    if p < 0.5:
-        return edge, 1 - _smooth((p - 0.35) / 0.15)
-    if p < 0.65:
-        return 1 - edge, _smooth((p - 0.5) / 0.15)
-    return (1 - edge) + edge * ((p - 0.65) / 0.35), 1
+    if dx is None:
+        dx = distance
+    dist = math.hypot(dx, dy)
+    unit_x, unit_y = dx / dist, dy / dist
+    from_edge = _edge_distance(unit_x, unit_y, dist) / dist
+    to_edge = _edge_distance(-unit_x, -unit_y, dist) / dist
+    if p < 0.4:
+        opacity = 1 if p < 0.32 else 1 - _smooth((p - 0.32) / 0.08)
+        return from_edge * (p / 0.4), opacity
+    if p < 0.6:
+        return (from_edge if p < 0.5 else 1 - to_edge), 0
+    opacity = _smooth((p - 0.6) / 0.08) if p < 0.68 else 1
+    return (1 - to_edge) + to_edge * ((p - 0.6) / 0.4), opacity
+
+
+def camera_progress(progress, fade=True):
+    p = min(1, max(0, progress))
+    if not fade:
+        return p
+    if p < 0.4:
+        return 0
+    if p > 0.6:
+        return 1
+    return _smooth((p - 0.4) / 0.2)
+
 
 def test_move_fade():
     # 이어진 말판: 매 칸 사라지지 않고 연속으로 걷는다.
@@ -70,15 +99,18 @@ def test_move_fade():
         assert op == 1 and abs(pos - i / 100) < 1e-9
     # 끊긴 구간: 끝자락까지 걷고 사라졌다 다음 말판
     # 끝자락에 나타나 중심까지 걷는다.
-    edge = min(0.38, 64 / 180)
+    edge = _edge_distance(1, 0, 180) / 180
     assert move_state(0) == (0.0, 1)
     assert move_state(1) == (1.0, 1)
-    assert abs(move_state(0.35)[0] - edge) < 1e-9
+    assert abs(move_state(0.4)[0] - edge) < 1e-9
     assert move_state(0.5) == (1 - edge, 0)
-    assert abs(move_state(0.65)[0] - (1 - edge)) < 1e-9
+    assert abs(move_state(0.6)[0] - (1 - edge)) < 1e-9
     assert move_state(0.2)[1] == 1 and move_state(0.8)[1] == 1
-    assert 0 < move_state(0.425)[1] < 1
-    assert 0 < move_state(0.575)[1] < 1
+    assert 0 < move_state(0.36)[1] < 1
+    assert 0 < move_state(0.64)[1] < 1
+    assert _edge_distance(0, 1, 360) < _edge_distance(0, -1, 360)
+    assert camera_progress(0.2) == 0
+    assert camera_progress(0.8) == 1
     fracs = [move_state(p / 100)[0] for p in range(101)]
     assert all(a <= b for a, b in zip(fracs, fracs[1:]))
     # 큰 페이드(워프/귀환)는 중심에서 사라져 중심에 나타난다.
@@ -100,8 +132,8 @@ def test_battle_timing_original_ticks():
     assert max(27, 27) / 30 == 0.9  # 전형 공격
     assert abs(32 / 30 - 1.0667) < 0.001
     assert abs(13 / 30 - 0.4333) < 0.001
-    # 이동 한 칸은 이동 슬롯 18틱과 같은 0.6초다.
-    assert move_style("move")[0] == 18 / 30
+    # 일반 이동 한 칸은 진짜 원본 영상 측정 0.42초다.
+    assert move_style("move")[0] == 0.42
 
 
 def facing_from_node_direction(direction):
