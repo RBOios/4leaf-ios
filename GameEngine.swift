@@ -5703,18 +5703,20 @@ struct GameEngine {
         let attackerWon = context.attackTotal > context.defenseTotal
         let diff = abs(context.attackTotal - context.defenseTotal)
         if attackerWon {
-            // 말판에 배치된 적(owner -1)에게 이기면 남은
+            // 말판에 서 있는 몬스터에게 이기면 남은
             // 주사위 칸만큼 더 이동하지 않고 그 자리에
-            // 그대로 선다(2026-12-20 실기기 피드백).
-            // 소환 키퍼와 상대 말 전투는 기존대로 남은
-            // 이동을 이어간다. 배치된 적은 남은 칸을 0으로
-            // 만들어 그 칸에 착지 처리(타일/턴 종료)만 한다.
+            // 그대로 선다. DMO 배치 몬스터(owner -1)뿐
+            // 아니라 상대가 소환해 말판에 세운 키퍼도
+            // 같다(2026-12-21 실기기 로그: 4칸 전진 중
+            // 소환 좀비를 이긴 뒤 남은 칸을 걸어감).
+            // 상대 말 전투는 기존대로 남은 이동을
+            // 이어간다. 몬스터는 남은 칸을 0으로 만들어
+            // 그 칸에 착지 처리(타일/턴 종료)만 한다.
             var resume = resume
             if let keeperID = context.keeperID {
                 // 단 이동 시작 칸에서 걸린 전투는 굴린 칸을
                 // 아직 안 썼으므로 이기면 남은 이동을 잇는다.
-                if keepers.first(where: { $0.id == keeperID })?
-                    .owner == -1, resume != nil,
+                if resume != nil,
                    context.movementStartBattle != true {
                     resume = 0
                 }

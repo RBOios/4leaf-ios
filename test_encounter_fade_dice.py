@@ -590,14 +590,18 @@ def test_swift_source():
 
 
 
-def resume_after_keeper_victory(owner, resume):
+def resume_after_keeper_victory(owner, resume,
+                                movement_start=False):
     """Swift resolveBattle 미러.
 
-    배치된 적(owner -1)에게 이기면 남은 이동을 0으로
-    만들어 그 자리에 착지 처리만 한다. 소환 키퍼와
-    착지 전투(resume 없음)는 기존대로다.
+    말판 몬스터에게 이기면 남은 이동을 0으로 만들어
+    그 자리에 착지 처리만 한다. DMO 배치 몬스터
+    (owner -1)와 상대가 소환한 키퍼(owner >= 0) 모두
+    같다. 이동 시작 칸 전투는 굴린 칸을 아직 안 써서
+    남은 이동을 잇고, 착지 전투(resume 없음)는 원래
+    턴 종료 경로를 유지한다.
     """
-    if owner == -1 and resume is not None:
+    if resume is not None and not movement_start:
         return 0
     return resume
 
@@ -606,10 +610,21 @@ def test_placed_monster_victory_stops_movement():
     # 이동 중 배치된 적 격파: 남은 칸 이동 없음.
     assert resume_after_keeper_victory(-1, 4) == 0
     assert resume_after_keeper_victory(-1, 1) == 0
+    # 소환 키퍼 격파도 그 자리에 선다(2026-12-21 로그:
+    # 4칸 전진 중 소환 좀비 격파 뒤 남은 칸을 걸어감).
+    assert resume_after_keeper_victory(1, 4) == 0
+    assert resume_after_keeper_victory(1, 2) == 0
     # 착지 전투는 원래 턴 종료 경로(resume 없음) 유지.
     assert resume_after_keeper_victory(-1, None) is None
-    # 소환 키퍼는 남은 이동을 이어간다.
-    assert resume_after_keeper_victory(1, 4) == 4
+    assert resume_after_keeper_victory(1, None) is None
+    # 이동 시작 칸 전투는 남은 이동을 잇는다.
+    assert resume_after_keeper_victory(
+        1, 4, movement_start=True) == 4
+    # Swift 본체도 owner로 가르지 않는다.
+    engine = (Path(__file__).parent / "GameEngine.swift").read_text(
+        encoding="utf-8")
+    assert "상대가 소환해 말판에 세운 키퍼도" in engine
+    assert ".owner == -1, resume != nil" not in engine
 
 def opponent_battle(remaining, forced=False, peace=False,
                     arena=False, keeper=False):

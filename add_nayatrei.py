@@ -20,9 +20,12 @@ SpriteCode 1277 OBS(1277.obs) 원본 프레임만 주사위 OBS
 옆 021~026, 앞 039~044다.
 옆 027은 고개를 푹 숙이는 자세라 걷기 반복에 넣으면
 걷다가 고개를 숙였다 올리는 것처럼 보여 뺐다
-(2026-12-21 사용자 실기기 보고). 패배는 뒤 009,
-옆 052, 앞 045, 어빌리티/승리는 앞 특수 동작
-046~051이다.
+(2026-12-21 사용자 실기기 보고). 패배는 뒤·앞을
+삭제하고 옆 frame_027만 쓴다. 027 원본은 오른쪽
+전투용이고 왼쪽 전투에서는 앱이 거울상으로 뒤집는다.
+패배 슬롯 7에는 원본 패배 구체 효과 OBS 1112 변이 1을
+붙여 체스맨에도 몬스터와 같은 구체 번쩍임이 나온다.
+어빌리티/승리는 앞 특수 동작 046~051이다.
 
 방향 재정정(2026-12-21): 사용자가 준 frame_018.png가
 오른쪽 전투 자세(원본 그대로), 그 거울상이 왼쪽 전투
@@ -104,10 +107,15 @@ SLOTS = [
     ([(frame, 5) for frame in range(21, 27)], [], []),
     # 5 이동 앞.
     ([(frame, 5) for frame in range(39, 45)], [], []),
-    # 6~8 패배. 진 쪽 흰 섬광 1112 변이 1을 함께 둔다.
-    ([(9, 36)], [(0, 15, 1112, 1, -4, -30)], []),
-    ([(52, 36)], [(0, 15, 1112, 1, -4, -30)], []),
-    ([(45, 36)], [(0, 15, 1112, 1, 0, -30)], []),
+    # 6 패배 뒤·8 패배 앞은 사용자 지시로 삭제(빈 슬롯).
+    ([], [], []),
+    # 7 패배 옆만 frame_027. 원본은 오른쪽 전투용이고
+    # 왼쪽 전투에서는 앱이 거울상으로 뒤집는다. 원본
+    # 패배 구체 OBS 1112 변이 1(15틱, 소리 2124 포함)을
+    # 체스맨에도 그대로 붙인다. dx/dy는 원본 체스맨
+    # 슬롯 7에서 가장 흔한 값(-4,-30)이다.
+    ([(27, 36)], [(0, 15, 1112, 1, -4, -30)], []),
+    ([], [], []),
     # 9~11 상태이상. 저주 코어 1114를 함께 둔다.
     ([(0, 36)], [(0, 35, 1114, 0, -27, -55)], []),
     ([(18, 36)], [(0, 35, 1114, 0, -27, -55)], []),
@@ -199,10 +207,10 @@ def load_pc_frames(path):
 MIRRORED_FRAMES = set()
 
 
-# 패배 옆(052)과 어빌리티/승리(046~051)는 원본 프레임
-# 바닥 오프셋이 옆 대기(+9)보다 아래라 발이 가라앉는다.
-# 앵커 Y만 조정해 바닥을 +9에 맞춘다(그림 자체는 원본).
-BOTTOM_NORMALIZED_FRAMES = {46, 47, 48, 49, 50, 51, 52}
+# 어빌리티/승리(046~051)는 원본 프레임 바닥 오프셋이
+# 옆 대기(+9)보다 아래라 발이 가라앉는다. 앵커 Y만
+# 조정해 바닥을 +9에 맞춘다(그림 자체는 원본).
+BOTTOM_NORMALIZED_FRAMES = {46, 47, 48, 49, 50, 51}
 
 
 def converted_frame(source_frames, frame_id):
@@ -235,7 +243,9 @@ def build_obs(source_frames):
             converted.append((tick, duration, index_of[frame_id]))
             tick += duration
         slot_steps.append(converted)
-        slots.append((None, None, tick, None, effects, sounds))
+        # 빈 슬롯은 원본 규격대로 총 틱 -1로 적는다.
+        slots.append((None, None, tick if steps else -1,
+                      None, effects, sounds))
     obs, color_count = encode_obs(frames, slot_steps, slots)
 
     # 변환본을 다시 읽어 슬롯·타이밍·픽셀·앵커를 확인한다.
@@ -256,6 +266,17 @@ def build_obs(source_frames):
         list(range(21, 27))
     assert [selected[s[2]] for s in slot_steps[12]] == \
         list(range(31, 36))
+    # 패배는 옆 frame_027만 남기고 뒤(6)·앞(8)은
+    # 빈 슬롯이다. 구체 번쩍임은 원본 OBS 1112 변이 1.
+    assert slot_steps[6] == [] and slot_steps[8] == []
+    assert animations[6].total_ticks == -1
+    assert animations[8].total_ticks == -1
+    assert [selected[s[2]] for s in slot_steps[7]] == [27]
+    defeat_effects = [(r[0], r[1], r[3], r[4], r[5], r[6])
+                      for r in animations[7].records
+                      if r[2] == 2]
+    assert defeat_effects == [(0, 15, 1112, 1, -4, -30)], \
+        defeat_effects
     attack_sounds = [(r[0], r[1], r[3])
                      for r in animations[12].records if r[2] == 1]
     assert attack_sounds == [
@@ -406,7 +427,7 @@ def main():
     obs, frame_count, color_count = build_obs(source_frames)
 
     if args.preview:
-        picks = [36, 18, 0, 24, 32, 35, 45, 50]
+        picks = [36, 18, 0, 24, 32, 35, 27, 50]
         sheet = Image.new("RGBA", (130 * len(picks), 150),
                           (105, 112, 120, 255))
         for i, frame_id in enumerate(picks):
