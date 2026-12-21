@@ -152,10 +152,12 @@ def main():
     from add_veramod_awakened import (
         ATTACK_FIRE_EFFECTS, ATTACK_SOUNDS, ATTACK_STEPS,
         ATTACK_TOTAL_TICKS, AURA_COLOR_MAP, AURA_TICKS,
+        FIRE_SUMMON_DURATIONS, FIRE_SUMMON_FRAMES,
+        FIRE_SWING_DURATIONS, FIRE_SWING_FRAMES,
         IDLE_BOB, SLOTS, SWORD_REVEAL_THRESHOLDS,
         SWORD_VERTICAL_ANGLE,
-        attack_pose_frame, composite,
-        recolor_aura_frames)
+        attack_pose_frame, build_fire_obs, composite,
+        load_pc_fire_frames, recolor_aura_frames)
     from PIL import Image
     # 오라는 사진처럼 검은 외곽선 없는 연한 분홍 네온이다.
     # 진한 마젠타(녹색 0~68)가 남지 않게 녹색을 126 이상으로
@@ -198,7 +200,7 @@ def main():
     # 공격은 처음 영상 기준 손 똑바로 들고 검 일직선
     # 수직 등장 -> 수직 유지 -> 검만 조금씩 기울이기 ->
     # 이전 영상 frame_058~063 한 번 휘두르기 -> 역순으로
-    # 다시 수직 -> 검 소멸, 총 75틱이다. frame_068 원본
+    # 다시 수직 -> 검 소멸, 원래 75틱을 약 10% 늦춰 총 82틱이다. frame_068 원본
     # 검은 왼쪽으로 약 30도 기울어 있어 그대로 드러내면
     # 소환부터 틀어져 보인다. -30도가 수직이다.
     check("각성 공격 검 등장·휘두르기·소멸",
@@ -213,15 +215,14 @@ def main():
               + [('reveal', t) for t in
                  reversed(SWORD_REVEAL_THRESHOLDS)])
           and [duration for _, duration in ATTACK_STEPS] == (
-              [3] * 5
-              + [3, 2, 2, 2, 1, 2, 3, 3, 3, 3, 3, 6,
-                 2, 1, 2, 2, 2, 3]
-              + [3] * 5)
-          and ATTACK_TOTAL_TICKS == 75
+              [3, 4, 3, 3, 3, 4, 2, 2, 2, 2, 2,
+               3, 3, 4, 3, 3, 7, 2, 1, 2, 3, 2, 3,
+               3, 4, 3, 3, 3])
+          and ATTACK_TOTAL_TICKS == 82
           and SLOTS[12][0] == ATTACK_STEPS
           and SLOTS[12][2] == ATTACK_TOTAL_TICKS
-          and SLOTS[13][2] == 24
-          and SLOTS[13][4] == [(3, 10, 1099, 1, -30, -55)])
+          and SLOTS[13][2] == 26
+          and SLOTS[13][4] == [(3, 11, 1099, 1, -30, -55)])
     # 수직 검 중심선은 손 위 x≈32에 서고, 등장 단계가
     # 진행될수록 검 끝이 위로 올라간다. 합성 프레임
     # 좌표는 앵커를 더해 원본 프레임 좌표로 되돌린다.
@@ -251,31 +252,49 @@ def main():
           all(31 <= center <= 33 for center in band_centers)
           and reveal_tops == [36, 26, 16, 6, -4]
           and vertical_y + 135 == -7)
-    # 불 효과도 기존 베라모드 OBS2 1231 변이 0이다.
-    check("각성 공격 불 효과 1231",
-          ATTACK_FIRE_EFFECTS == [(27, 36, 1231, 0, 0, 0)]
-          and SLOTS[12][4] == ATTACK_FIRE_EFFECTS)
+    # 불 효과는 PC게임 OBS 0508 원본 프레임만 쓴다.
+    # 소환은 수직 검과 각도가 맞는 정면 50~52 수직
+    # 불기둥(슬롯 9, 0틱 30틱, dx=51/dy=-46으로 검
+    # 끝·손잡이에 맞춤), 휘두르기는 원본 PC 0507
+    # 슬롯 43 첫 휘두르기 frame_058~063에 대응하는
+    # 옆모습 슬롯 3 프레임 25~36(30틱 26틱)이다.
+    # 37~49는 두 번째·세 번째 휘두르기용이라 안 쓴다.
+    fire_frames = load_pc_fire_frames(
+        Path(__file__).parents[1] / "ios-port/custom/"
+        "veramod-awakened/0508.obs")
+    fire_obs, _ = build_fire_obs(fire_frames)
+    check("각성 공격 불 효과 0508",
+          FIRE_SUMMON_FRAMES == [50, 51, 52]
+          and FIRE_SUMMON_DURATIONS == [3, 4, 23]
+          and FIRE_SWING_FRAMES == list(range(25, 37))
+          and FIRE_SWING_DURATIONS == [2, 2, 3, 2, 2, 2, 3, 2, 2, 2, 2, 2]
+          and ATTACK_FIRE_EFFECTS == [
+              (0, 30, 508, 9, 51, -46),
+              (30, 26, 508, 3, 0, 0)]
+          and SLOTS[12][4] == ATTACK_FIRE_EFFECTS
+          and len(fire_obs) > 0)
     # 칼 휘두를 때(공격 슬롯 12)만 오라를 끄고, 선행
     # 연출 슬롯 13은 오라를 그대로 두른다.
     check("각성 공격 때만 오라 끔",
           SLOTS[12][3] is None and SLOTS[13][3] == 12
           and all(SLOTS[i][3] is not None
                   for i in range(17) if i != 12))
-    # 칼 휘두르는 소리는 기본 베라모드와 같은 구조다.
-    # 직접 소리는 없고, 27틱에 스폰하는 불 효과
-    # OBS2 1231 내부 소리 2178이 30틱에 한 번만 난다.
-    # 살라딘2 소리를 직접 겹치면 두 번 들린다.
-    check("각성 공격 효과음 기본 베라모드",
-          ATTACK_SOUNDS == []
-          and SLOTS[12][5] == ATTACK_SOUNDS
-          and ATTACK_FIRE_EFFECTS == [(27, 36, 1231, 0, 0, 0)])
+    # 소리는 사용자가 정확히 찾아준 PC게임 원본이다.
+    # 검 소환 시작 0틱에 309, 휘두르기 33틱에 311,
+    # 검 소멸 시작 66틱에 310을 각 한 번만 직접 둔다.
+    check("각성 공격 효과음 소환309+휘두르기311+소멸310",
+          ATTACK_SOUNDS == [(0, 65, 309), (33, 42, 311),
+                            (66, 32, 310)]
+          and SLOTS[12][5] == ATTACK_SOUNDS)
     check("각성 패배 옆 frame_049", SLOTS[7][0] == [49])
     # ABILITY 칸 체스맨은 자기 턴이 아니어도 색이
     # 꺼지지 않고 항상 켜져 있다(2026-12-21 정정).
     app = (Path(__file__).parent / "FourLeafApp.swift").read_text()
     check("ABILITY 칸 항상 켜짐",
           ".saturation(1)" in app
-          and "자기 턴이" in app)
+          and "자기 턴이" in app
+          and ".allowsHitTesting(!(isAnimating" in app
+          and ".disabled(isAnimating || member" not in app)
 
     print("전부 통과")
     return 0

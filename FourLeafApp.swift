@@ -4712,7 +4712,10 @@ struct BoardView: View {
         mapAttribute: ChessmanAttribute = .none
     ) -> some View {
         Button {
-            if !isAnimating { showingAbilities = true }
+            if !isAnimating, member != nil,
+               entryInputUnlocked {
+                showingAbilities = true
+            }
         } label: {
             ZStack(alignment: .top) {
                 // 원본 ABILITY 칸 틀은 IMG/selector.spr
@@ -4859,8 +4862,13 @@ struct BoardView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(isAnimating || member == nil
-                  || !entryInputUnlocked)
+        // .disabled를 쓰면 주사위·걷기 연출 중
+        // (isAnimating) SwiftUI가 라벨 전체를 흐리게
+        // 만들어 ABILITY 아바타 불이 꺼져 보인다.
+        // ABILITY 아바타는 무조건 켜져 있어야 하므로
+        // 입력만 막고 그림은 흐리게 하지 않는다.
+        .allowsHitTesting(!(isAnimating || member == nil
+                            || !entryInputUnlocked))
         .accessibilityLabel(member.map {
             "\($0.name) 어빌리티 게이지 \(gauge)퍼센트"
         } ?? "빈 어빌리티 칸")
