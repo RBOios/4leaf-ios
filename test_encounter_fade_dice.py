@@ -11,10 +11,9 @@
 - 이어진 말판 이동은 불투명도 1로 연속 걷고, 말판이
   끊긴 구간에서만 끝자락에서 사라져 다음 말판 중심에
   나타난다. 방향값 12는 도착 노드로 들어오는 간선이
-  끊겼다는 뜻이라 전진 진입 139개만 페이드하고,
-  방향값 12 노드에서 인접 말판으로 나가는 141개는
-  연속 걷기다(양쪽을 보면 두 번 사라진다). 후퇴는
-  거슬러 나가는 출발 노드 방향값으로 판정한다.
+  끊겼다는 뜻이지만 동서 216px 구간은 방향값 2/5라
+  중심 거리 150px 초과를 기준으로 페이드한다.
+  이어진 말판(96/약 118px)은 연속 걷기다.
   워프/귀환만 중심 큰 페이드다.
 - 일반 상대 체스맨은 주사위 숫자가 상대 위치보다 크면
   그냥 지나가고 딱 맞게 착지할 때만 전투다. 배치
@@ -319,7 +318,10 @@ def test_fade_continuity():
         prev_op = op
 
 def test_gap_edges_in_original_mve():
-    """원본 MVE 전수: 방향값 12 진입 139개만 끊긴 구간.
+    """원본 MVE 전수: 방향값 12 진입은 139개다.
+
+    다만 끊김 판정 기준은 중심 거리 150px 초과이며
+    동서 216px 구간 411개가 여기에 더해진다.
 
     방향값은 도착 노드에 붙은 들어오는 방향이다.
     방향값 12 노드에서 나가는 간선은 대부분 인접
@@ -423,6 +425,12 @@ def test_swift_source():
     assert "objectFrame(objectID: 1177" in swift
     assert "RollButtonImage(kind: .map" in swift
     assert "RollButtonImage(kind: .battle" in swift
+    # 굴릴 수 있을 때 ROLL이 원본 16틱 왕복으로
+    # 움직인다(맵 OBS 1177 표 0→7→7→0). 고정 프레임
+    # 으로 두면 턴이 와도 버튼이 안 움직인다.
+    assert "RollButtonImage(kind: .map, animated: canRoll)" in swift
+    assert "frameIndex(tick: tick)" in swift
+    assert "return step < 8 ? step : 15 - step" in swift
     assert "IMG/roll.spr" not in swift
     assert "Registry/SAva" in swift
     assert "Registry/BAva" not in swift
@@ -532,13 +540,16 @@ def test_swift_source():
     assert "effectAnimations(\n                    effectID: 1162)" in swift or "effectID: 1162" in swift
     assert "620 - 300 * travel" not in swift
     # 끊긴 구간만 끝자락 페이드다. 이어진 말판은 연속 걷기.
+    # 방향값 12만 보면 동서 216px 구간(방향값 2/5)을
+    # 놓치므로 화면 중심 거리 150px 초과를 함께 본다.
     # 방향값 12는 진입 간선에만 붙으므로 전진은 도착,
     # 후퇴는 출발 노드만 본다(진출에서 또 사라지지 않음).
+    assert "let disconnectedStep = stepDistance > 150" in swift
     assert "edgeDistance(" in swift
     assert "boundary * 0.92" in swift
     assert "fade: isGap" in swift
-    assert "isGap = farStep || directionValue(to) == 12" in swift
-    assert "isGap = farStep || directionValue(from) == 12" in swift
+    assert "isGap = disconnectedStep" in swift
+    assert "|| directionValue(from) == 12" in swift
     assert "directionValue(to) == 12\n            || directionValue(from) == 12" not in swift
     # 카메라는 보이지 않는 구간에만 팬한다. 워프(bigFade)는
     # 사라짐 0~0.3, 정지 0.3~0.45, 팬 0.45~0.75, 나타남 0.75~1.
@@ -720,6 +731,26 @@ def test_battle_entry_sound_once():
     assert engine.count('sound: .battle,\n            presentation: battleStart') == 1
 
 
+def test_panel_hides_dice_results():
+    """하단 채팅·기록 패널에는 주사위 결과값을 안 보인다.
+
+    엔진 이벤트와 자동 로그 파일에는 그대로 남기고,
+    panelContent의 상태 문구와 기록 줄 표시만 가린다.
+    카드 획득 장수 같은 다른 숫자는 그대로 둔다.
+    """
+    here = Path(__file__).parent
+    app_path = here / "FourLeafApp.swift"
+    if not app_path.exists():
+        app_path = here.parents[2] / "repo/FourLeafApp.swift"
+    app = app_path.read_text(encoding="utf-8")
+    assert "static func panelDisplayText" in app
+    assert "Self.panelDisplayText(bannerText" in app
+    assert "Text(Self.panelDisplayText(event.text))" in app
+    for marker in ('" 주사위 ["', '"전투 주사위 굴림"',
+                   '"재굴림 어빌리티 발동:"'):
+        assert marker in app, marker
+
+
 def main():
     test_duplicate_coords_exist()
     test_placed_monsters_in_dmo()
@@ -733,6 +764,7 @@ def main():
     test_placed_monster_victory_stops_movement()
     test_opponent_passing_vs_landing()
     test_battle_entry_sound_once()
+    test_panel_hides_dice_results()
     print("test_encounter_fade_dice: 전부 통과")
     return 0
 

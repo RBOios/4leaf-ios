@@ -3,9 +3,10 @@
 
 FourLeafApp.swift의 표시 규칙을 수치 모델로 미러링한다:
 - 이어진 말판 이동은 불투명도 1로 연속 걷고, 끊긴
-  구간(방향값 12 진입 139개)에서만 끝자락에서 사라져
-  다음 말판 중심에 나타난다. 방향값 12 노드에서
-  인접 말판으로 나가는 진출은 연속 걷기다.
+  구간(중심 거리 150px 초과: 방향값 12 진입 139개와
+  동서 216px 구간 411개)에서만 끝자락에서 사라져
+  다음 말판 중심에 나타난다. 이어진 말판(96/약
+  118px)은 연속 걷기다.
   워프/시작 귀환만 중심에서 사라졌다 나타난다.
 - 방향은 이동 방향 쪽 옆을 보고 걷는다(아래만 앞).
 - 전투 순서는 내 캐릭터 앞 빛 -> 공격 -> 내 주사위 -> 내 합계
@@ -863,7 +864,7 @@ def test_ability_slot_upper_body_and_glow_sound_support():
     # 92x96에 맞춰 키우면 머리가 윗변에 붙고
     # 몸이 옆으로 퍼져 튀어나와 보인다. 넓은
     # 프레임은 너비 76px(양옆 여백 8px)로만 줄인다.
-    slot = app.split("private func abilitySlot")[1].split(
+    slot = app.split("private func abilitySlot(")[1].split(
         "private func winOverlay")[0]
     assert 'entry: "IMG/selector.spr"' in slot
     assert "abilitySelectorFrame" in app
@@ -1322,9 +1323,45 @@ def test_gap_fade_coalesces_dummy_connector():
     assert "first.kind == .retreat" in merge
     assert "from: from, to: to" in merge
     # 합쳐진 구간은 도착 방향값 12(전진)/출발 방향값
-    # 12(후퇴)로 페이드 구간이 된다.
-    assert "isGap = farStep || directionValue(to) == 12" in app
-    assert "isGap = farStep || directionValue(from) == 12" in app
+    # 12(후퇴)로 페이드 구간이 된다. 방향값만으로는
+    # 부족하다. 격자 델타 (1,-1)/(-1,1) 동서 이동은
+    # 방향값 2/5이지만 중심 거리 216px라 타일 윗면
+    # 사이에 72px 빈틈이 있다. 맵 197 시작 칸(0,1)
+    # -> 상자 칸(1,0)과 더미 칸(2,1) -> 더미 칸(3,0)
+    # 이 그 구간이라 실기기 영상에서 빈 땅을 걸었다.
+    # 이어진 말판 최대 중심 거리 약 118px와 끊긴
+    # 구간 최소 180px 사이인 150px를 기준으로 삼는다.
+    assert "let disconnectedStep = stepDistance > 150" in app
+    assert "isGap = disconnectedStep" in app
+    assert "|| directionValue(to) == 12" in app
+    assert "|| directionValue(from) == 12" in app
+    assert "farStep" not in app
+    # 중심 거리 계산 미러: 인접 96/118px는 연속 걷기,
+    # 동서 216px와 방향값 12 최소 180px는 페이드다.
+    def center(x, y):
+        return ((x - y) * 108, (x + y) * 48)
+    def dist(a, b):
+        ax, ay = center(*a)
+        bx, by = center(*b)
+        return ((bx - ax) ** 2 + (by - ay) ** 2) ** 0.5
+    assert dist((0, 1), (1, 0)) == 216
+    assert dist((2, 1), (3, 0)) == 216
+    assert dist((1, 0), (2, 1)) == 96
+    assert 118 < dist((0, 0), (1, 0)) < 119
+    assert dist((0, 0), (1, 0)) <= 150 < 180
+    # 동쪽 216px: 타일 윗면 동쪽 경계는 중심에서
+    # 60px라 끝자락은 92%인 55.2px 지점이다. 거기서
+    # 제자리로 사라지고(카메라 고정), 보이지 않을
+    # 때만 카메라가 팬해 다음 중심에서 나타난다.
+    east_edge = _edge_distance(1, 0, 216)
+    assert abs(east_edge - 55.2) < 1e-9
+    assert abs(move_state(0.37, dx=216)[0]
+               - east_edge / 216) < 1e-9
+    assert move_state(0.47, dx=216)[0] == east_edge / 216
+    assert move_state(0.68, dx=216) == (1.0, 0)
+    assert camera_progress(0.37) == 0
+    assert camera_progress(0.58) == 0
+    assert camera_progress(0.79) == 1
     # 페이드 비율: 끝자락 걷기 -> 제자리 사라짐 ->
     # 보이지 않음/카메라 팬 -> 다음 중심 나타남.
     assert move_state(0.2)[1] == 1
@@ -1352,6 +1389,65 @@ def test_gap_fade_coalesces_dummy_connector():
     assert "if segment.fade, raw >= 0.79" not in app
     assert "segment.fade\n                                ? elapsed" in app
 
+
+
+def test_chessman_switch_via_ability_slot():
+    # 체스맨(말) 바꾸기는 하단 채팅 영역 말 이름
+    # 버튼이 아니라 우측 하단 ABILITY 칸을 눌러
+    # 한다(2026-12-22 사용자 지시, 원본 selector 칸).
+    app = _swift_source("FourLeafApp.swift")
+    if app is None:
+        return
+    panel = app.split("private func panelContent")[1].split(
+        "private func playerSummary")[0]
+    assert "Button(unit.leader.name)" not in panel
+    assert "Button(unitLabel(unit))" not in panel
+    assert "unitLabel" not in app
+    # 눌리는 자리는 둘이다(2026-12-22 사용자 정정).
+    # 체스맨 이미지(92x56)는 말 바꾸기만 하고
+    # 어빌리티를 발동하지 않는다. ABILITY 바
+    # (92x16)를 눌러야 발동된다.
+    image_tap = app.split(
+        "private func tapChessmanImage")[1].split(
+        "private func tapAbilityBar")[0]
+    assert "selectedUnit = index" in image_tap
+    assert ".awaitingRoll" in image_tap
+    assert "player == localPlayerID" in image_tap
+    assert "canUseAbility" not in image_tap
+    assert "showingAbilities" not in image_tap
+    assert "useAbility" not in image_tap
+    # ABILITY 바는 발동 가능할 때만 그 말을
+    # 활성으로 바꾸고 바로 발동한다. 목적지
+    # 칸수를 골라야 하는 FreeWarp/ExWarp만
+    # 칸수 선택 창을 연다.
+    bar_tap = app.split(
+        "private func tapAbilityBar")[1].split(
+        "private func abilitySlot")[0]
+    assert "selectedUnit = index" in bar_tap
+    assert "canUseAbility" in bar_tap
+    assert ".awaitingRoll" in bar_tap
+    assert "player == localPlayerID" in bar_tap
+    assert "parameterRange != nil" in bar_tap
+    assert "showingAbilities = true" in bar_tap
+    assert "apply(.useAbility(memberID: member.id" in bar_tap
+    # 표시 주체가 조작자와 다르면(사람끼리 전투
+    # 공격 측 표시 중) 선택 말을 바꾸지 않는다.
+    idx = app.split("private func abilitySlotUnitIndex")[1].split(
+        "private func tapChessmanImage")[0]
+    assert "abilityPanelPlayerID == localPlayerID" in idx
+    assert "firstIndex" in idx and "members.contains" in idx
+    slot = app.split("private func abilitySlot(")[1].split(
+        "private func winOverlay")[0]
+    assert "tapAbilitySlot" not in app
+    assert slot.count("Button {") == 2
+    assert "tapChessmanImage(member: member)" in slot
+    assert "tapAbilityBar(member: member)" in slot
+    # 이미지 버튼이 바 버튼보다 위에 있고,
+    # 각자 56px/16px 높이를 차지한다.
+    assert slot.index("tapChessmanImage") \
+        < slot.index("tapAbilityBar")
+    assert "height: 56" in slot
+    assert "height: 16" in slot
 
 if __name__ == "__main__":
     test_move_fade()
@@ -1386,5 +1482,6 @@ if __name__ == "__main__":
     test_defeated_monster_hidden_during_followup_move()
     test_chroma_argument_compiles()
     test_guard_trailing_closure_compiles()
+    test_chessman_switch_via_ability_slot()
     print("test_battle_walk: 전부 통과")
 

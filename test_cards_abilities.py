@@ -425,7 +425,8 @@ def main():
     check("ABILITY 칸 항상 켜짐",
           ".saturation(1)" in app
           and "자기 턴이" in app
-          and ".allowsHitTesting(!(isAnimating" in app
+          and ".allowsHitTesting(" in app
+          and "!(isAnimating" in app
           and ".disabled(isAnimating || member" not in app)
 
     print("전부 통과")

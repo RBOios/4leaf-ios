@@ -48,9 +48,12 @@ def main():
     assert "cgImage.width == 112, cgImage.height == 138" in app
     assert "expectedWidth: 20, expectedHeight: 22" in app
 
-    # 48회차 영상 정정 후보 2건
-    assert "맥동 없이 가장 작은 프레임(#0)으로 고정" in app
-    assert "frameIndex(tick" not in app
+    # 48회차 영상 정정 후보 2건 중 ROLL 맥동은
+    # 2026-12-22 실기기 지적으로 원본 표대로 복원했다.
+    # 굴릴 수 있을 때만 16틱 왕복으로 움직인다.
+    assert "16틱 왕복(0→7→7→0" in app
+    assert "frameIndex(tick: tick)" in app
+    assert "return step < 8 ? step : 15 - step" in app
     assert "낙하" in app and "341 - 42" not in app
 
     # 48회차

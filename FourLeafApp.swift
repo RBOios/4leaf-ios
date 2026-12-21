@@ -2231,9 +2231,14 @@ struct OriginalTurnBanner: View {
 // - 전투: 분홍 원판 + 하늘색 구 + 파란 ROLL. 원본
 //   Dice/IMG.pak의 eventRoll1.spr(16프레임, 69~91x51)이다.
 // 보라색 원형 roll.spr(158x100x4)는 어느 쪽도 아니라 쓰지 않는다.
-// 원본 영상(video4) 픽셀 측정에서 굴릴 수 있는 대기
-// 구간에도 맵·전투 ROLL 크기가 변하지 않아(48회차
-// 정정), 맥동 없이 가장 작은 프레임(#0)으로 고정한다.
+// 굴릴 수 있을 때는 원본 프레임이 커졌다 작아지는
+// 순서로 움직인다. 맵 1177.obs 애니메이션 표는
+// 16틱 왕복(0→7→7→0, 틱당 1프레임)이고, 전투
+// eventRoll1.spr 16프레임도 같은 왕복 순서로 구워져
+// 있다. 48회차 정정으로 가장 작은 프레임에 고정했더니
+// 2026-12-22 실기기에서 맵 턴이 와도 ROLL 버튼이
+// 안 움직인다고 지적받아 원본 표대로 복원했다.
+// 굴릴 수 없을 때는 가장 작은 프레임(#0)으로 고정한다.
 // 두 자원 모두 기존 dice.pak에 있다.
 //
 // 원본 eventRoll1.spr 16프레임은 전부 같은 채도라 눌린/비활성
@@ -2255,11 +2260,33 @@ struct RollButtonImage: View {
     var animated: Bool = true
 
     var body: some View {
-        // 굴릴 수 있을 때도 크기가 고정이다(video4
-        // 3.44~4.32초·전투 29.04~30.16초 측정, 48회차
-        // 정정). animated는 호출 쪽 호환용으로만 남긴다.
-        frameImage(index: 0)
-            .frame(width: 96, height: kind == .map ? 70 : 56)
+        if animated {
+            // 원본 30틱/초로 16틱 한 바퀴(약 0.53초).
+            // 맵은 1177.obs 표의 0→7→7→0 왕복,
+            // 전투는 eventRoll1.spr 16프레임 순서 그대로다.
+            TimelineView(.animation(
+                minimumInterval: 1.0 / 30.0)) { timeline in
+                let tick = Int(
+                    timeline.date.timeIntervalSinceReferenceDate
+                        * 30)
+                frameImage(index: frameIndex(tick: tick))
+                    .frame(width: 96,
+                           height: kind == .map ? 70 : 56)
+            }
+        } else {
+            frameImage(index: 0)
+                .frame(width: 96,
+                       height: kind == .map ? 70 : 56)
+        }
+    }
+
+    private func frameIndex(tick: Int) -> Int {
+        let step = ((tick % 16) + 16) % 16
+        if kind == .battle {
+            return step
+        }
+        // 1177.obs 애니메이션 표: 0,1,…,7,7,6,…,0
+        return step < 8 ? step : 15 - step
     }
 
     @ViewBuilder
@@ -4615,31 +4642,16 @@ struct BoardView: View {
                     }
                 }
                 Text(isAnimating
-                     ? (bannerText ?? "연출 중…")
+                     ? Self.panelDisplayText(bannerText ?? "연출 중…")
                      : statusText(presentationEngine ?? engine))
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
                 ForEach(visibleEvents(engine, limit: 2)) { event in
-                    Text(event.text)
+                    Text(Self.panelDisplayText(event.text))
                         .font(.system(size: 11))
                         .foregroundStyle(.white.opacity(0.85))
                         .lineLimit(1)
-                }
-                if !wide, engine.players[localPlayerID].units.count > 1 {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(Array(engine.players[localPlayerID].units.enumerated()),
-                                    id: \.offset) { index, unit in
-                                Button(unitLabel(unit)) {
-                                    selectedUnit = index
-                                }
-                                .buttonStyle(.bordered)
-                                .tint(index == selectedUnit ? .blue : .gray)
-                                .disabled(isAnimating)
-                            }
-                        }
-                    }
                 }
                 // 합류 확인은 보드 가운데 콤비 창에서 한다.
                 if !isAnimating,
@@ -4648,21 +4660,11 @@ struct BoardView: View {
                 }
                 ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    if wide, !isAnimating,
-                       engine.players[localPlayerID].units.count > 1 {
-                        ForEach(Array(engine.players[localPlayerID].units.enumerated()),
-                                id: \.offset) { index, unit in
-                            Button(unit.leader.name) {
-                                selectedUnit = index
-                            }
-                            .buttonStyle(.bordered)
-                            .tint(index == selectedUnit ? .blue : .gray)
-                            .lineLimit(1)
-                            .accessibilityAddTraits(
-                                index == selectedUnit
-                                    ? .isSelected : [])
-                        }
-                    }
+                    // 체스맨(말) 바꾸기는 채팅 영역 버튼이
+                    // 아니라 우측 하단 ABILITY 칸을 눌러
+                    // 한다(2026-12-22 사용자 지시, 원본
+                    // selector 칸). 여기에는 말 이름 버튼을
+                    // 두지 않는다.
                     if let saveError {
                         Text(saveError)
                             .font(.system(size: 11, weight: .bold))
@@ -5335,18 +5337,67 @@ struct BoardView: View {
         }
     }
 
+    // 우측 하단 ABILITY 칸의 체스맨이 속한 말 번호.
+    // 칸 표시 주체가 지금 조작하는 사람일 때만 바꾼다.
+    // 사람끼리 전투에서 공격 측 칸을 보여주는 동안
+    // 방어 측 선택 말이 바뀌면 안 된다.
+    private func abilitySlotUnitIndex(
+        member: Chessman
+    ) -> Int? {
+        guard abilityPanelPlayerID == localPlayerID,
+              let engine,
+              engine.players.indices.contains(localPlayerID)
+        else { return nil }
+        return engine.players[localPlayerID].units
+            .firstIndex { $0.members.contains(member) }
+    }
+
+    // 우측 하단 칸은 눌리는 자리가 둘로 나뉜다
+    // (원본 selector 칸, 2026-12-22 사용자 정정).
+    // 체스맨 이미지를 누르면 그 체스맨의 말로
+    // 바꾸기만 하고 어빌리티는 발동하지 않는다.
+    // 자기 차례 굴리기 전 단계에서만 바꾼다.
+    private func tapChessmanImage(member: Chessman) {
+        guard !isAnimating, canDecide, let engine,
+              case .awaitingRoll(let player) = engine.phase,
+              player == localPlayerID,
+              let index = abilitySlotUnitIndex(member: member)
+        else { return }
+        selectedUnit = index
+    }
+
+    // ABILITY 글자 바를 눌러야 그 체스맨 어빌리티가
+    // 발동된다. 발동할 수 있을 때(게이지 만충·역할
+    // 위치 일치)만 그 말을 활성으로 바꾸고 바로
+    // 발동한다. FreeWarp/ExWarp처럼 목적지 칸수를
+    // 골라야 하는 어빌리티만 칸수 선택 창을 연다.
+    private func tapAbilityBar(member: Chessman) {
+        guard !isAnimating, canDecide, let engine,
+              case .awaitingRoll(let player) = engine.phase,
+              player == localPlayerID,
+              let index = abilitySlotUnitIndex(member: member),
+              engine.canUseAbility(
+                player: localPlayerID, unit: index,
+                member: member)
+        else { return }
+        selectedUnit = index
+        if member.ability?.parameterRange != nil {
+            showingAbilities = true
+        } else {
+            apply(.useAbility(memberID: member.id,
+                              unit: index, parameter: 0))
+        }
+    }
+
     @ViewBuilder
     private func abilitySlot(
         member: Chessman?, gauge: Int,
         mapAttribute: ChessmanAttribute = .none
     ) -> some View {
-        Button {
-            if !isAnimating, member != nil,
-               entryInputUnlocked {
-                showingAbilities = true
-            }
-        } label: {
-            ZStack(alignment: .top) {
+        // 눌리는 자리는 둘이다. 위 체스맨 이미지
+        // (92x56)는 말 바꾸기, 아래 ABILITY 바
+        // (92x16)는 어빌리티 발동이다.
+        ZStack(alignment: .top) {
                 // 원본 ABILITY 칸 틀은 IMG/selector.spr
                 // 92x72다(S/P/달 아이콘 + 아래 ABILITY
                 // 띠). 직접 그린 사각형으로 대체하지
@@ -5383,6 +5434,9 @@ struct BoardView: View {
                         // 튀어나와 보인다. 넓은 프레임만
                         // 너비 76px(양옆 여백 8px)로 줄여
                         // 어느 체스맨도 칸 안에 들어간다.
+                        Button {
+                            tapChessmanImage(member: member)
+                        } label: {
                         Group {
                             if let frame = store.chessmanFrame(member) {
                                 // 베라모드(각성) OBS 507 앞모습
@@ -5452,6 +5506,26 @@ struct BoardView: View {
                         .saturation(1)
                         .brightness(0)
                         .opacity(1)
+                        .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        // .disabled를 쓰면 연출 중 라벨이
+                        // 흐려져 아바타 불이 꺼져 보인다.
+                        // 입력만 막고 그림은 그대로 둔다.
+                        .allowsHitTesting(
+                            !(isAnimating
+                              || !entryInputUnlocked))
+                        .accessibilityLabel(
+                            "\(member.name) 체스맨")
+                        .accessibilityHint(
+                            isAnimating || !entryInputUnlocked
+                                ? "지금은 바꿀 수 없어"
+                                : "이 체스맨의 말로 바꾼다")
+                        .accessibilityAddTraits(
+                            abilitySlotUnitIndex(
+                                member: member)
+                                == selectedUnit
+                                ? .isSelected : [])
                         // ABILITY 바: 퍼센트 숫자는 보여주지
                         // 않고, ABILITY 글씨에 게이지가 차는
                         // 식으로 표시한다(참고 사진
@@ -5460,6 +5534,9 @@ struct BoardView: View {
                         // 상태 위에 밝은 상태를 게이지 비율
                         // 너비만큼 잘라 겹친다. 100%면 분홍
                         // 상태 전체다.
+                        Button {
+                            tapAbilityBar(member: member)
+                        } label: {
                         ZStack(alignment: .leading) {
                             DiceResourceImage(
                                 entry: "IMG/abilityBar.bmp",
@@ -5495,29 +5572,25 @@ struct BoardView: View {
                         }
                         .frame(width: 92, height: 16)
                         .clipped()
+                        .contentShape(Rectangle())
                         // 우측 하단 ABILITY 칸에는 체스맨
                         // 이름을 보여주지 않는다(사용자 지시).
+                        }
+                        .buttonStyle(.plain)
+                        .allowsHitTesting(
+                            !(isAnimating
+                              || !entryInputUnlocked))
+                        .accessibilityLabel(
+                            "\(member.name) ABILITY "
+                                + "게이지 \(gauge)퍼센트")
+                        .accessibilityHint(
+                            "ABILITY를 눌러 어빌리티를 "
+                                + "발동한다")
                     }
                 }
             }
-            .frame(width: 92, height: 72)
-            .clipped()
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        // .disabled를 쓰면 주사위·걷기 연출 중
-        // (isAnimating) SwiftUI가 라벨 전체를 흐리게
-        // 만들어 ABILITY 아바타 불이 꺼져 보인다.
-        // ABILITY 아바타는 무조건 켜져 있어야 하므로
-        // 입력만 막고 그림은 흐리게 하지 않는다.
-        .allowsHitTesting(!(isAnimating || member == nil
-                            || !entryInputUnlocked))
-        .accessibilityLabel(member.map {
-            "\($0.name) 어빌리티 게이지 \(gauge)퍼센트"
-        } ?? "빈 어빌리티 칸")
-        .accessibilityHint(
-            isAnimating || member == nil || !entryInputUnlocked
-                ? "지금은 열 수 없어" : "어빌리티 목록을 연다")
+        .frame(width: 92, height: 72)
+        .clipped()
     }
 
     // 승리/패배 오버레이. 원본 OBS 1182 YOU WIN/LOSE,
@@ -5723,6 +5796,39 @@ struct BoardView: View {
             "자동 저장 \(saved ? "성공" : "실패"): "
                 + "슬롯 \(saveSlot) 턴 \(engine.turn) "
                 + "체크섬 \(engine.syncChecksum)")
+    }
+
+    // 하단 채팅·기록 패널 표시 전용 문구. 원본
+    // chatwnd.bmp 영역은 채팅 창이라 주사위 결과값을
+    // 글자로 보여주지 않는다. 엔진 이벤트와 자동 로그
+    // 파일에는 결과값을 그대로 남겨 진단에 쓴다.
+    static func panelDisplayText(_ text: String) -> String {
+        if let range = text.range(of: "재굴림 어빌리티 발동:") {
+            return String(text[..<range.upperBound].dropLast())
+        }
+        if text.hasPrefix("전투 "), text.contains("[") {
+            return "전투 주사위 굴림"
+        }
+        if let range = text.range(of: " 주사위 [") {
+            return String(text[..<range.lowerBound]) + " 주사위 굴림"
+        }
+        if text.hasPrefix("주사위 [") {
+            return "주사위 굴림"
+        }
+        var result = text
+        let replacements: [(String, String)] = [
+            (" \\(\\d+, \\d+\\), ", ", "),
+            (" \\(\\d+, \\d+\\)", ""),
+            (" \\(\\d+\\), 게이지 \\+\\d+ 후 100%",
+             ", 게이지 충전 후 100%"),
+            (" \\(\\d+\\), 게이지 \\+\\d+", ", 게이지 충전"),
+        ]
+        for (pattern, replacement) in replacements {
+            result = result.replacingOccurrences(
+                of: pattern, with: replacement,
+                options: .regularExpression)
+        }
+        return result
     }
 
     // 연출 중에는 아직 재생하지 않은 이벤트를 숨긴다.
@@ -6011,11 +6117,6 @@ struct BoardView: View {
         let party = engine.players[current].party.map(\.name)
             .joined(separator: ", ")
         return "\(engine.turn)턴 · \(who) 차례 · \(party)"
-    }
-
-    private func unitLabel(_ unit: UnitState) -> String {
-        let names = unit.members.map(\.name).joined(separator: "+")
-        return unit.jailedTurns > 0 ? "\(names) (감옥)" : names
     }
 
     private func branchLabel(_ option: NodeRef) -> String {
@@ -7318,19 +7419,21 @@ struct BoardView: View {
         displayPositions[key] = from
         // 원작 이동: 이어진 말판은 연속으로 걷고, 말판이
         // 끊긴 구간에서만 끝자락에서 사라져 다음 말판
-        // 중심에 나타난다. 끊김 판정은 원본 MVE다.
-        // 방향값은 도착 노드에 붙은 "들어오는 방향"이라
-        // 12는 그 노드로 들어오는 간선이 끊겼다는 뜻이다.
-        // 도달 가능 후계 간선 2,970개 전수 대조:
-        // 도착 방향값 12인 진입 간선은 139개(전부 화면
-        // 거리 180px 이상)이고, 방향값 12 노드에서 나가는
-        // 간선 142개 중 141개는 인접 말판으로의 정상
-        // 걷기다. 출발/도착 양쪽을 보면 진입과 진출에서
-        // 두 번 사라져 280개가 페이드 구간이 된다.
+        // 중심에 나타난다. 끊김 판정은 원본 MVE 노드
+        // 좌표로 계산한 화면 중심 거리다. 도달 가능
+        // 이동 간선(다음 노드/분기/합류) 전수 대조에서
+        // 이어진 말판 중심 거리는 96px 또는 약 118px뿐이고,
+        // 그다음은 180px 이상이다. 특히 격자 델타
+        // (1,-1)/(-1,1)인 동서 이동은 방향값이 2/5로
+        // 정상 방향이지만 중심이 216px 떨어져 타일
+        // 윗면 너비 144px 사이에 72px 빈틈이 생긴다.
+        // 방향값 12만 보면 이 동서 구간 411개를 놓쳐
+        // 빈 땅을 그대로 걸어간다(2026-12-22 실기기
+        // 영상·로그: 맵 197 시작 칸에서 상자 칸, 더미
+        // 칸에서 다음 더미 칸으로 이동). 방향값 12는
+        // 더미 연결 노드를 합친 구간의 안전망으로 남긴다.
         // 전진은 도착 방향값, 후퇴는 거슬러 나가는
-        // 출발 노드의 방향값만 본다. 격자 델타 2 이상은
-        // 방향값이 없을 때를 위한 안전망으로 남긴다
-        // (전수 대조에서 방향값 12 없는 먼 간선은 0개).
+        // 출발 노드의 방향값만 본다.
         func directionValue(_ ref: NodeRef) -> Int? {
             guard nodeDirections.indices.contains(ref.route),
                   nodeDirections[ref.route].indices
@@ -7338,17 +7441,21 @@ struct BoardView: View {
             else { return nil }
             return nodeDirections[ref.route][ref.index]
         }
-        let farStep = abs(toNode.x - fromNode.x) > 1
-            || abs(toNode.y - fromNode.y) > 1
         let stepDistance = Double(hypot(
             toCenter.x - fromCenter.x,
             toCenter.y - fromCenter.y))
+        // 이어진 말판 최대 중심 거리(약 118px)와 끊긴
+        // 구간 최소 중심 거리(180px) 사이를 기준으로
+        // 삼는다. 동서 216px 구간도 끊긴 발판이다.
+        let disconnectedStep = stepDistance > 150
         let isGap: Bool
         switch presentation.kind {
         case .move:
-            isGap = farStep || directionValue(to) == 12
+            isGap = disconnectedStep
+                || directionValue(to) == 12
         case .retreat:
-            isGap = farStep || directionValue(from) == 12
+            isGap = disconnectedStep
+                || directionValue(from) == 12
         default:
             isGap = false
         }
