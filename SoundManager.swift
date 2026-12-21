@@ -437,11 +437,12 @@ final class SoundManager: NSObject, ObservableObject {
         // numberOfLoops를 0으로 두고 재생 종료 콜백에서
         // 반복 시작점으로 되감아 다시 재생한다. 다른 곡은
         // 기존대로 곡 전체를 반복한다.
-        // MP3 머리 무음/전투 반복 시작점. 02는 0.27초,
-        // 03은 0.23초 무음 뒤에 시작한다.
+        // MP3 머리 무음/전투 반복 시작점. 03은 0.23초
+        // 무음 뒤에 시작한다. 02는 0~0.106초에 첫 음이
+        // 있어 0.27초부터 시작하면 첫 음이 잘리므로
+        // 처음부터 재생·반복한다(파형 대조).
         let loopStarts: [String: TimeInterval] = [
             "MIDI/04.mid": Self.battleBGMLoopStart,
-            "MIDI/02.mid": 0.27,
             "MIDI/03.mid": 0.23,
         ]
         if bgmMP3Entries.contains(entry),

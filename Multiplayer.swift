@@ -3,6 +3,7 @@ import MultipeerConnectivity
 import UIKit
 import Compression
 import CryptoKit
+import Security
 
 // 같은 와이파이 로컬 방 대전 (MultipeerConnectivity, 서버 없음).
 //
@@ -1072,8 +1073,24 @@ enum RoomSyncChecksum {
             guard seenCells.insert("\(cell.x),\(cell.y)").inserted
             else { return "같은 칸 타일이 중복돼 있어" }
             let value = pairs[index + 1] as? String ?? ""
-            guard TileKind(rawValue: value) != nil
+            guard let tile = TileKind(rawValue: value)
             else { return "타일 종류가 깨졌어" }
+            // 정상 오버라이드는 랜덤한번 칸의 변환(16종)과
+            // 저주 변환뿐이다. 임의 칸 종료/종료 칸 저주를 막는다.
+            let original = cell.tile
+            let randomOnceKinds: Set<TileKind> = [
+                .forward3, .forward4, .jail, .box, .cup, .sword,
+                .wand, .disk, .ability, .soulPool, .blessing,
+                .curse, .clover, .misfortune, .doa, .arena]
+            if tile == .curse {
+                guard original != .start, original != .goal,
+                      original != .curse
+                else { return "타일 종류가 깨졌어" }
+            } else {
+                guard original == .randomOnce,
+                      randomOnceKinds.contains(tile)
+                else { return "타일 종류가 깨졌어" }
+            }
         }
         return nil
     }
@@ -1123,6 +1140,8 @@ enum RoomSyncChecksum {
             root["tileOverrides"] = sortedPairs(root["tileOverrides"])
         }
         root["declinedJoins"] = sortedStrings(root["declinedJoins"])
+        root["skipEncounterKeys"] =
+            sortedStrings(root["skipEncounterKeys"])
         if (root["armageddonTurnsLeft"] as? NSNumber)?.intValue == 0 {
             root.removeValue(forKey: "armageddonTurnsLeft")
             root.removeValue(forKey: "armageddonUser")
@@ -1352,7 +1371,7 @@ enum RoomSnapshotValidator {
             guard card.id > 0, card.id <= 1000,
                   card.name.count <= 64,
                   seenPoolIDs.insert(card.id).inserted,
-                  (card.weight.map { (0...16).contains($0) } ?? true),
+                  (card.weight.map { (1...16).contains($0) } ?? true),
                   (card.category.map { (0...32).contains($0) } ?? true),
                   (card.effectID.map { (0...64).contains($0) } ?? true)
             else { return "카드 정보가 깨졌어" }
@@ -1439,6 +1458,13 @@ enum RoomSnapshotValidator {
                     return "파티가 시작 셋업과 달라"
                 }
                 if !chessmenByID.isEmpty {
+                    // 합산 전에 범위를 봐야 Int.max 조작값이
+                    // 검증 자체를 오버플로로 터뜨리지 않는다.
+                    guard player.roster.allSatisfy({
+                        (0...1000).contains($0.summonPoint)
+                    }) else {
+                        return "체스맨 정보가 깨졌어"
+                    }
                     let total = player.roster.reduce(0) {
                         $0 + $1.summonPoint
                     }
@@ -1451,9 +1477,9 @@ enum RoomSnapshotValidator {
                 // 게이지 상한은 어빌리티별 cap(30~74)이다.
                 let cap = player.roster.first {
                     $0.id == memberID
-                }?.ability?.gaugeCap ?? 74
+                }?.ability?.gaugeCap ?? 50
                 guard rosterIDs.contains(memberID),
-                      (0...max(cap, 74)).contains(gauge) else {
+                      (0...cap).contains(gauge) else {
                     return "게이지 정보가 깨졌어"
                 }
             }
@@ -1472,29 +1498,33 @@ enum RoomSnapshotValidator {
                       !unit.history.isEmpty,
                       unit.history.count <= 10_000,
                       unit.history.allSatisfy({ graph.contains($0) }),
-                      unit.history.first.map({
-                          graph.sameCell($0, graph.start)
-                      }) ?? false,
+                      // 이력은 최근 128개만 남기므로(trimHistory)
+                      // 첫 원소가 시작 칸이 아닐 수 있다. 긴 게임
+                      // 정상 스냅샷을 거부하지 않게 마지막만 본다.
                       unit.history.last.map({
                           graph.sameCell($0, unit.position)
                       }) ?? false,
-                      (0...10).contains(unit.jailedTurns),
+                      (0...3).contains(unit.jailedTurns),
                       (-1...1).contains(unit.nextRollBias)
                 else { return "말 위치가 맵 범위를 벗어났어" }
                 guard unit.effects.count <= 256 else {
                     return "지속 효과 정보가 깨졌어"
                 }
+                let unitMemberIDs = Set(unit.members.map(\.id))
                 for effect in unit.effects {
-                    guard (-10...999).contains(effect.remainingTurns),
+                    let turnsOK = effect.kind == .wisdomRing
+                        ? (1...1000).contains(effect.remainingTurns)
+                        : (1...10).contains(effect.remainingTurns)
+                    guard turnsOK,
                           (0...4).contains(effect.magnitude),
-                          rosterIDs.contains(effect.sourceMemberID),
+                          unitMemberIDs.contains(effect.sourceMemberID),
                           (effect.position.map { graph.contains($0) }
                               ?? true)
                     else { return "지속 효과 정보가 깨졌어" }
                 }
                 for (memberID, penalty)
                     in unit.permanentDicePenalty {
-                    guard rosterIDs.contains(memberID),
+                    guard unitMemberIDs.contains(memberID),
                           (0...10).contains(penalty) else {
                         return "주사위 감소 정보가 깨졌어"
                     }
@@ -1527,7 +1557,10 @@ enum RoomSnapshotValidator {
                 }
             }
             for card in player.cards {
-                guard seenPoolIDs.contains(card.id) else {
+                guard seenPoolIDs.contains(card.id),
+                      engine.cardPool.first(where: {
+                          $0.id == card.id
+                      }) == card else {
                     return "카드풀에 없는 카드를 들고 있어"
                 }
                 if !validCardIDs.isEmpty {
@@ -1568,7 +1601,10 @@ enum RoomSnapshotValidator {
                   (0...12).contains(keeper.defenseDice),
                   keeper.name.count <= 64,
                   (keeper.objectID.map { (0...10000).contains($0) }
-                      ?? true) else {
+                      ?? true),
+                  (keeper.attributeRaw.map {
+                      ChessmanAttribute(rawValue: $0) != nil
+                  } ?? true) else {
                 return "키퍼 정보가 깨졌어"
             }
         }
@@ -1580,6 +1616,14 @@ enum RoomSnapshotValidator {
                   bombIDs.insert(bomb.id).inserted,
                   (bomb.justInstalledBy.map {
                       players.indices.contains($0)
+                  } ?? true),
+                  (bomb.justInstalledUnitID.map { unitID in
+                      bomb.justInstalledBy.map { owner in
+                          players.indices.contains(owner)
+                              && players[owner].units.contains {
+                                  $0.id == unitID
+                              }
+                      } ?? false
                   } ?? true) else {
                 return "왕폭탄 정보가 깨졌어"
             }
@@ -1597,7 +1641,7 @@ enum RoomSnapshotValidator {
                   options.count == 2,
                   Set(options) == Set(graph.successors(
                     of: players[player].units[unit].position)),
-                  (1...100).contains(remaining) else {
+                  (1...32).contains(remaining) else {
                 return "분기 정보가 깨졌어"
             }
         case .awaitingJoin(let player, let prompt):
@@ -1637,8 +1681,14 @@ enum RoomSnapshotValidator {
                   context.defenseRolls.count <= 12,
                   context.attackRolls.allSatisfy({ (1...6).contains($0) }),
                   context.defenseRolls.allSatisfy({ (1...6).contains($0) }),
-                  (-50...200).contains(context.attackTotal),
-                  (-50...200).contains(context.defenseTotal),
+                  (0...100).contains(context.attackTotal),
+                  (0...100).contains(context.defenseTotal),
+                  (context.attackSupportTotal.map {
+                      (0...40).contains($0)
+                  } ?? true),
+                  (context.defenseSupportTotal.map {
+                      (0...40).contains($0)
+                  } ?? true),
                   (0...12).contains(context.keeperDefenseDice),
                   (context.effectiveKeeperDefenseDice.map {
                       (0...12).contains($0)
@@ -1672,9 +1722,19 @@ enum RoomSnapshotValidator {
                         where: { $0.id == keeperID }),
                       keeper.defenseDice == context.keeperDefenseDice,
                       keeper.name == context.keeperName,
+                      context.keeperObjectID
+                          == keeper.resolvedObjectID,
+                      context.keeperAttributeRaw
+                          == keeper.attributeRaw,
                       (context.keeperOwner.map {
                           $0 == keeper.owner
-                      } ?? true)
+                      } ?? true),
+                      let attackerUnit = players[context.attacker]
+                        .units.first(where: {
+                            $0.id == context.attackerUnitID
+                        }),
+                      graph.sameCell(attackerUnit.position,
+                                     keeper.position)
                 else { return "전투 키퍼 정보가 깨졌어" }
             }
             let attackerUnits = players[context.attacker].units
@@ -1722,6 +1782,103 @@ enum RoomSnapshotValidator {
                           && marker.count <= 48
                   })
             else { return "전투 카드 정보가 깨졌어" }
+            // 제출/적용 카드 관계: 쓴 플레이어 기록 없이 공짜
+            // 효과가 발동하거나 엉뚱한 카드가 반환되지 않게 한다.
+            // 동점 재대결 뒤에는 used만 남고 제출/적용은 비므로
+            // used가 상위집합인 것까지만 요구한다.
+            let submittedEffects = context.submittedEffects ?? [:]
+            let submittedCardIDs = context.submittedCardIDs ?? [:]
+            let appliedCardIDs = context.appliedBattleCardIDs ?? [:]
+            guard Set(submittedEffects.keys)
+                    == Set(submittedCardIDs.keys),
+                  Set(submittedEffects.keys)
+                    .isDisjoint(with: appliedCardIDs.keys),
+                  Set(submittedEffects.keys)
+                    .union(appliedCardIDs.keys)
+                    .isSubset(of: context.usedCardPlayers)
+            else { return "전투 카드 정보가 깨졌어" }
+            for (owner, rawEffect) in submittedEffects {
+                guard let effect = CardKind.Effect(
+                        rawValue: rawEffect),
+                      [.wisdomRing, .duckFeet, .change,
+                       .oddCurse, .evenCurse].contains(effect),
+                      let cardID = submittedCardIDs[owner],
+                      engine.cardPool.first(where: {
+                          $0.id == cardID
+                      })?.effect == effect
+                else { return "전투 카드 정보가 깨졌어" }
+            }
+            for (owner, cardID) in appliedCardIDs {
+                guard let effect = engine.cardPool.first(where: {
+                        $0.id == cardID
+                      })?.effect,
+                      effect == .valkyrie
+                        || effect == .selfDestruct,
+                      effect != .valkyrie
+                        || (owner == context.attacker
+                            ? context.attackerValkyrie
+                            : context.defenderValkyrie),
+                      effect != .selfDestruct
+                        || context.selfDestructBy == owner
+                else { return "전투 카드 정보가 깨졌어" }
+            }
+            // 단계별 총합 관계. 굴리기 전에는 시작(0=0)이나
+            // 동점 재대결이라 양쪽 총합이 같고, 굴린 뒤(response)
+            // 에는 제출 효과가 아직 적용 전이라 주사위+보정+지원과
+            // 정확히 같아야 한다.
+            if context.stage == .preRoll {
+                guard context.attackTotal == context.defenseTotal
+                else { return "전투 정보가 깨졌어" }
+            } else {
+                guard let attackUnit = players[context.attacker]
+                        .units.first(where: {
+                            $0.id == context.attackerUnitID
+                        })
+                else { return "전투 말 정보가 깨졌어" }
+                let attackMain = max(0,
+                    context.attackRolls.reduce(0, +)
+                    + GameEngine.attributeBonus(
+                        member: attackUnit.members[0], role: .sword,
+                        mapAttribute: engine.mapAttribute)
+                    + attackUnit.effectMagnitude(.attackFinal))
+                guard context.attackTotal == attackMain
+                        + (context.attackSupportTotal ?? 0)
+                else { return "전투 정보가 깨졌어" }
+                if let defender = context.defenderPlayer,
+                   let defenderUnitID = context.defenderUnitID,
+                   let defenseUnit = players[defender].units
+                    .first(where: { $0.id == defenderUnitID }) {
+                    let participant = defenseUnit.members.count > 1
+                        ? defenseUnit.members[1]
+                        : defenseUnit.members[0]
+                    let defenseMain = max(0,
+                        context.defenseRolls.reduce(0, +)
+                        + GameEngine.attributeBonus(
+                            member: participant, role: .wand,
+                            mapAttribute: engine.mapAttribute)
+                        + defenseUnit.effectMagnitude(.defenseFinal))
+                    guard context.defenseTotal == defenseMain
+                            + (context.defenseSupportTotal ?? 0)
+                    else { return "전투 정보가 깨졌어" }
+                } else {
+                    var keeperBonus = 0
+                    if let raw = context.keeperAttributeRaw,
+                       let keeperAttribute =
+                        ChessmanAttribute(rawValue: raw),
+                       keeperAttribute == .wand {
+                        if engine.mapAttribute == .wand {
+                            keeperBonus = 2
+                        } else if engine.mapAttribute == .disk {
+                            keeperBonus = -2
+                        }
+                    }
+                    guard context.defenseTotal == max(0,
+                            context.defenseRolls.reduce(0, +)
+                                + keeperBonus)
+                            + (context.defenseSupportTotal ?? 0)
+                    else { return "전투 정보가 깨졌어" }
+                }
+            }
         case .finished(let winner):
             guard players.indices.contains(winner) else {
                 return "승자 정보가 깨졌어"
@@ -1755,8 +1912,62 @@ enum RoomSnapshotValidator {
             else { return "왕폭탄 번호가 깨졌어" }
         }
         if let resume = intValue("battleResumeMovement") {
-            guard (-100...100).contains(resume) else {
+            guard (0...32).contains(resume) else {
                 return "전투 재개 정보가 깨졌어"
+            }
+        }
+        // 일시 상태 플래그는 현재 단계와 맞아야 한다. 단계와
+        // 어긋난 플래그는 다음 이동/분기/합류에서 게이지 충전이나
+        // 텔레포트 처리를 바꿀 수 있다.
+        func boolValue(_ key: String) -> Bool? {
+            (root[key] as? NSNumber)?.boolValue
+        }
+        let isBattlePhase: Bool = {
+            if case .awaitingBattle = engine.phase { return true }
+            return false
+        }()
+        let isBranchPhase: Bool = {
+            if case .awaitingBranch = engine.phase { return true }
+            return false
+        }()
+        let isJoinPhase: Bool = {
+            if case .awaitingJoin = engine.phase { return true }
+            return false
+        }()
+        let isRollPhase: Bool = {
+            if case .awaitingRoll = engine.phase { return true }
+            return false
+        }()
+        if let chain = intValue("landChainCount") {
+            guard (0...32).contains(chain),
+                  !isRollPhase || chain == 0
+            else { return "진행 정보가 깨졌어" }
+        }
+        if boolValue("branchTeleport") == true {
+            guard isBranchPhase,
+                  boolValue("branchChargesGauge") == false
+            else { return "진행 정보가 깨졌어" }
+        }
+        if isBranchPhase {
+            guard boolValue("branchChargesGauge") != nil
+            else { return "진행 정보가 깨졌어" }
+        }
+        if boolValue("pendingStepGaugeCharge") == true {
+            guard isJoinPhase else { return "진행 정보가 깨졌어" }
+        }
+        if isBattlePhase {
+            // 전투 재개 게이지 충전 여부는 후속 처리 첫 항목이
+            // 이동일 때 그 chargesGauge와 같고, 아니면 없어야 한다.
+            let first = (root["battleContinuation"]
+                as? [[String: Any]])?.first
+            if let first, first["kind"] as? String == "movement" {
+                let charges = (first["chargesGauge"] as? NSNumber)?
+                    .boolValue ?? true
+                guard boolValue("battleResumeChargesGauge") == charges
+                else { return "진행 정보가 깨졌어" }
+            } else {
+                guard boolValue("battleResumeChargesGauge") == nil
+                else { return "진행 정보가 깨졌어" }
             }
         }
         if let warp = intValue("consecutiveWarpCount") {
@@ -1859,10 +2070,21 @@ enum RoomSnapshotValidator {
                         .intValue,
                       (0..<playerCount).contains(player)
                 else { return false }
-                if let steps = (item["remainingSteps"] as? NSNumber)?
-                    .intValue,
-                   !(-100...100).contains(steps) {
-                    return false
+                // 종류별 정상 칸수 상한. 음수는 허용하지 않는다.
+                let steps = (item["remainingSteps"] as? NSNumber)?
+                    .intValue
+                switch kind {
+                case "movement":
+                    guard let steps, (0...32).contains(steps)
+                    else { return false }
+                case "teleportMovement":
+                    guard let steps, (0...15).contains(steps)
+                    else { return false }
+                case "retreat":
+                    guard let steps, (0...100).contains(steps)
+                    else { return false }
+                default:
+                    break
                 }
                 if let rest = item["rest"],
                    !checkContinuations(rest, depth: depth + 1) {
@@ -1876,7 +2098,78 @@ enum RoomSnapshotValidator {
               checkContinuations(
                 root["battleLoserContinuation"], depth: 0)
         else { return "후속 처리 정보가 깨졌어" }
+        // 후속 처리 스택은 해당 단계에서만 살아 있어야 한다.
+        func continuationItems(_ key: String) -> [[String: Any]] {
+            root[key] as? [[String: Any]] ?? []
+        }
+        let pending = continuationItems("pendingContinuation")
+        if !pending.isEmpty {
+            let firstPlayer = (pending[0]["player"] as? NSNumber)?
+                .intValue
+            guard case .awaitingJoin(let joinPlayer, _) =
+                    engine.phase,
+                  firstPlayer == joinPlayer
+            else { return "후속 처리 정보가 깨졌어" }
+        }
+        if !continuationItems("battleContinuation").isEmpty {
+            guard isBattlePhase
+            else { return "후속 처리 정보가 깨졌어" }
+        }
+        if root["battleLoserContinuation"] != nil {
+            guard isBattlePhase
+            else { return "후속 처리 정보가 깨졌어" }
+        }
         return nil
+    }
+}
+
+// 재입장용 게스트 패스워드는 UserDefaults 평문이 아니라
+// 키체인에 방 ID별로 둔다. 키체인을 못 쓰면 저장 없이
+// 재입장 때 다시 입력받는 쪽으로 떨어진다.
+enum RoomPasswordKeychain {
+    private static let service = "4leaf.room.rejoin"
+
+    static func save(_ password: String, roomID: String) {
+        delete(roomID: roomID)
+        guard !password.isEmpty, !roomID.isEmpty,
+              let data = password.data(using: .utf8) else { return }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: roomID,
+            kSecValueData as String: data,
+            kSecAttrAccessible as String:
+                kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        SecItemAdd(query as CFDictionary, nil)
+    }
+
+    static func load(roomID: String) -> String {
+        guard !roomID.isEmpty else { return "" }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: roomID,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary,
+                                  &item) == errSecSuccess,
+              let data = item as? Data,
+              let password = String(data: data, encoding: .utf8)
+        else { return "" }
+        return password
+    }
+
+    static func delete(roomID: String) {
+        guard !roomID.isEmpty else { return }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: roomID,
+        ]
+        SecItemDelete(query as CFDictionary)
     }
 }
 
@@ -2021,7 +2314,8 @@ final class RoomSession: NSObject, ObservableObject {
     // 보드 화면이 끊긴 사람 차례를 대신 진행할 때 읽는다.
     @Published private(set) var disconnectedHumanSlots: Set<Int> = []
     // 게스트가 입력한 패스워드. 자동 재연결 때 다시 쓴다.
-    // 방을 떠나면 지운다. 전파/저장하지 않는다.
+    // 방을 떠나면 지운다. 전파하지 않고, 재입장 복원용으로는
+    // 키체인에만 둔다(UserDefaults 평문 금지).
     private var guestPassword: String = ""
     // 스냅샷 요청자 큐. 요청이 여러 개 쌓여도 요청한
     // 슬롯마다 하나씩 보내게 한다.
@@ -2054,6 +2348,10 @@ final class RoomSession: NSObject, ObservableObject {
     private var pendingAcks: [String: PendingSend] = [:]
     private var seenMessageIDs: [String] = []
     private var seenMessageIDSet: Set<String> = []
+    // 거절한 중요 메시지. 더 큰 senderSeq가 먼저 수락돼도
+    // 재전송을 순서 역전으로 버리지 않고 다시 처리하기 위함이다.
+    private var rejectedMessageIDs: [String] = []
+    private var rejectedMessageIDSet: Set<String> = []
     private var senderSeq = 0
     private var lastHeardAt: Date?
     private var heartbeatTask: Task<Void, Never>?
@@ -2400,6 +2698,8 @@ final class RoomSession: NSObject, ObservableObject {
         pendingAcks = [:]
         seenMessageIDs = []
         seenMessageIDSet = []
+        rejectedMessageIDs = []
+        rejectedMessageIDSet = []
         lastHeardAt = nil
         lastHeardBySlot = [:]
         inboundWindow = [:]
@@ -2417,12 +2717,18 @@ final class RoomSession: NSObject, ObservableObject {
         }
         defaults.set(roomID, forKey: "4leaf.room.rejoinRoomID")
         defaults.set(assignedSlot, forKey: "4leaf.room.rejoinSlot")
-        defaults.set(guestPassword,
-                     forKey: "4leaf.room.rejoinPassword")
+        // 패스워드는 키체인에만. 구버전 평문 키는 지운다.
+        defaults.removeObject(forKey: "4leaf.room.rejoinPassword")
+        RoomPasswordKeychain.save(guestPassword, roomID: roomID)
     }
 
     private func clearPersistedRejoin() {
         let defaults = UserDefaults.standard
+        if let savedRoomID = defaults.string(
+            forKey: "4leaf.room.rejoinRoomID") {
+            RoomPasswordKeychain.delete(roomID: savedRoomID)
+        }
+        RoomPasswordKeychain.delete(roomID: roomID)
         defaults.removeObject(forKey: "4leaf.room.rejoinSetup")
         defaults.removeObject(forKey: "4leaf.room.rejoinRoomID")
         defaults.removeObject(forKey: "4leaf.room.rejoinSlot")
@@ -2454,8 +2760,9 @@ final class RoomSession: NSObject, ObservableObject {
         roomID = savedRoomID
         roomNumber = saved.roomNumber
         assignedSlot = slot
-        guestPassword = defaults.string(
-            forKey: "4leaf.room.rejoinPassword") ?? ""
+        defaults.removeObject(forKey: "4leaf.room.rejoinPassword")
+        guestPassword = RoomPasswordKeychain.load(
+            roomID: savedRoomID)
         settings.humanCount = saved.humanCount
         settings.playerCount = saved.parties.count
         settings.mapID = saved.mapID
@@ -2506,6 +2813,9 @@ final class RoomSession: NSObject, ObservableObject {
         clean.roomID = roomID
         clean.roomNumber = roomNumber
         clean.hasPassword = !hostPassword.isEmpty
+        // 초대만 받고 연결되지 않은 채 만료된 게스트가 인원
+        // 축소를 막지 않게 먼저 정리한다.
+        pruneExpiredReservations()
         // 이미 들어온 사람을 설정 변경으로 내쫓지 않는다.
         // 연결된 가장 큰 슬롯보다 인원을 줄일 수도 없다.
         let maxConnectedSlot = peersBySlot.keys.max() ?? 0
@@ -3152,11 +3462,50 @@ final class RoomSession: NSObject, ObservableObject {
                 }.map(\.key)
                 if !deadSlots.isEmpty {
                     if self.isHost {
+                        // half-open 옛 피어를 슬롯에서 실제로
+                        // 비워야 같은 게스트 재입장이 거부되지
+                        // 않는다. 알려진 슬롯/게스트 상태는
+                        // 게임 중 재입장용으로 남긴다.
                         for slot in deadSlots {
-                            self.disconnectedSlots.insert(slot)
-                            self.lastHeardBySlot[slot] = now
+                            if let peer = self.peersBySlot[slot] {
+                                self.slotByPeer.removeValue(
+                                    forKey: peer)
+                                self.invalidPeers.insert(peer)
+                            }
+                            self.peersBySlot.removeValue(forKey: slot)
+                            self.lastHeardBySlot.removeValue(
+                                forKey: slot)
+                            self.lastSenderSeqBySlot.removeValue(
+                                forKey: slot)
+                            self.guestFingerprints.removeValue(
+                                forKey: slot)
+                            if self.inGame {
+                                self.disconnectedSlots.insert(slot)
+                                if var state =
+                                    self.guestStates[slot] {
+                                    state.connected = false
+                                    state.ready = false
+                                    self.guestStates[slot] = state
+                                }
+                            } else {
+                                self.guestStates.removeValue(
+                                    forKey: slot)
+                                self.knownGuestSlots =
+                                    self.knownGuestSlots.filter {
+                                        $0.value != slot
+                                    }
+                                self.reservedSlots =
+                                    self.reservedSlots.filter {
+                                        $0.value.slot != slot
+                                    }
+                                self.reservedTokenHashes
+                                    .removeValue(forKey: slot)
+                                self.unverifiedSlots.remove(slot)
+                                self.disconnectedSlots.remove(slot)
+                            }
                         }
                         self.syncDisconnectedSlots()
+                        self.mirrorPeerState()
                         self.rebuildParticipants()
                         if self.advertiser != nil {
                             self.startAdvertiser()
@@ -3372,6 +3721,12 @@ final class RoomSession: NSObject, ObservableObject {
 
     private func handleDisconnected(peer: MCPeerID) {
         if invalidPeers.remove(peer) != nil {
+            // half-open 해제 뒤 같은 피어로 재연결한 경우 옛
+            // 끊김 콜백이 새 슬롯 배정을 지우면 안 된다.
+            if let slot = slotByPeer[peer],
+               peersBySlot[slot] == peer {
+                return
+            }
             slotByPeer.removeValue(forKey: peer)
             return
         }
@@ -3690,8 +4045,12 @@ final class RoomSession: NSObject, ObservableObject {
             if inGame { persistRejoin() }
             return true
         case .teamRequest(let slot, let team):
+            // 게스트 요청으로 노멀 방을 팀플레이로 바꾸거나
+            // 팀플레이에서 나홀로로 빠질 수 없다. 스타일 변경은
+            // 호스트 설정으로만 한다.
             guard isHost, !inGame, slot == senderSlot,
-                  (-1..<RoomLimits.maxTeams).contains(team)
+                  settings.style == .team,
+                  (0..<RoomLimits.maxTeams).contains(team)
             else { return false }
             updateTeam(slot: slot, team: team)
             return true
@@ -4067,8 +4426,36 @@ final class RoomSession: NSObject, ObservableObject {
 
     private func pruneExpiredReservations() {
         // 초대 제한 시간(30초)과 같은 기간만 예약이 유효하다.
+        let expired = reservedSlots.filter {
+            Date().timeIntervalSince($0.value.at) >= 30
+        }
         reservedSlots = reservedSlots.filter {
             Date().timeIntervalSince($0.value.at) < 30
+        }
+        // 초대만 받고 연결이 성립하지 않은 게스트는 끊김 콜백이
+        // 오지 않는다. 로비에서는 알려진 슬롯/게스트 상태까지
+        // 비워 인원 축소·준비·시작이 막히지 않게 한다. 게임 중
+        // 재입장용 알려진 슬롯은 유지한다.
+        guard !inGame else { return }
+        for (identity, reservation) in expired {
+            let slot = reservation.slot
+            guard peersBySlot[slot] == nil else { continue }
+            if knownGuestSlots[identity] == slot {
+                knownGuestSlots.removeValue(forKey: identity)
+            }
+            if guestStates[slot]?.connected != true {
+                guestStates.removeValue(forKey: slot)
+            }
+            if reservedTokenHashes[slot] == identity {
+                reservedTokenHashes.removeValue(forKey: slot)
+            }
+            unverifiedSlots.remove(slot)
+            disconnectedSlots.remove(slot)
+        }
+        if !expired.isEmpty {
+            syncDisconnectedSlots()
+            mirrorPeerState()
+            rebuildParticipants()
         }
     }
 
@@ -4219,15 +4606,75 @@ extension RoomSession: MCSessionDelegate {
                 return
             }
             // 보낸 순서가 거꾸로 온 재전송(중복 기록에서 밀려난
-            // 옛 메시지 포함)은 처리하지 않는다.
+            // 옛 메시지 포함)은 처리하지 않는다. 단, 거절했던
+            // 메시지의 재전송은 다시 처리한다(더 큰 senderSeq가
+            // 먼저 수락돼도 영원히 버려지지 않게).
+            let wasRejected = self.rejectedMessageIDSet
+                .contains(envelope.messageID)
+            // 이미 스냅샷/행동으로 대체된 거부 메시지는 ack해
+            // 보낸 쪽이 전송 실패 상태에 빠지지 않게 한다.
+            if wasRejected {
+                let superseded: Bool = {
+                    switch envelope.message {
+                    case .actionApplied(let seq, _, _):
+                        return seq <= self.highestSeenSeq
+                    case .snapshot(let seq, _, _):
+                        return seq <= self.highestSeenSeq
+                    default:
+                        return false
+                    }
+                }()
+                if superseded {
+                    self.rejectedMessageIDSet.remove(
+                        envelope.messageID)
+                    self.rejectedMessageIDs.removeAll {
+                        $0 == envelope.messageID
+                    }
+                    if envelope.message.needsAck {
+                        self.send(
+                            .ack(messageID: envelope.messageID),
+                            toSlots: [senderSlot])
+                    }
+                    return
+                }
+            }
             if envelope.senderSeq > 0,
                let last = self.lastSenderSeqBySlot[senderSlot],
-               envelope.senderSeq <= last {
+               envelope.senderSeq <= last, !wasRejected {
+                if envelope.message.needsAck {
+                    self.send(.ack(messageID: envelope.messageID),
+                              toSlots: [senderSlot])
+                }
                 return
             }
             let accepted = self.handle(envelope.message, from: peerID)
-            guard accepted else { return }
-            if envelope.senderSeq > 0 {
+            guard accepted else {
+                if envelope.message.needsAck, !wasRejected {
+                    self.rejectedMessageIDSet.insert(
+                        envelope.messageID)
+                    self.rejectedMessageIDs.append(
+                        envelope.messageID)
+                    if self.rejectedMessageIDs.count
+                        > RoomLimits.maxSeenMessageIDs {
+                        let drop = self.rejectedMessageIDs.prefix(
+                            self.rejectedMessageIDs.count
+                                - RoomLimits.maxSeenMessageIDs)
+                        self.rejectedMessageIDSet.subtract(drop)
+                        self.rejectedMessageIDs.removeFirst(
+                            drop.count)
+                    }
+                }
+                return
+            }
+            if wasRejected {
+                self.rejectedMessageIDSet.remove(envelope.messageID)
+                self.rejectedMessageIDs.removeAll {
+                    $0 == envelope.messageID
+                }
+            }
+            if envelope.senderSeq > 0,
+               envelope.senderSeq
+                > (self.lastSenderSeqBySlot[senderSlot] ?? 0) {
                 self.lastSenderSeqBySlot[senderSlot] =
                     envelope.senderSeq
             }

@@ -25,6 +25,13 @@ struct FourLeafApp: App {
                 .onChange(of: scenePhase) { phase in
                     GameLogStore.record(
                         "앱 상태: \(String(describing: phase))")
+                    // 컴퓨터 차례·방 대기·긴 연출 중 자동
+                    // 잠금으로 화면이 꺼지지 않게 한다.
+                    UIApplication.shared.isIdleTimerDisabled
+                        = phase == .active
+                }
+                .onAppear {
+                    UIApplication.shared.isIdleTimerDisabled = true
                 }
         }
     }
@@ -110,14 +117,21 @@ extension Data {
         return v >= 0x8000_0000 ? v - 0x1_0000_0000 : v
     }
     func u64(at offset: Int) -> Int {
-        u32(at: offset) | (u32(at: offset + 4) << 32)
+        // 상위 워드가 크면 Int 오버플로 트랩이 나므로
+        // 범위 검사가 거부할 큰 값으로 포화시킨다.
+        let high = u32(at: offset + 4)
+        if high > 0x7FFF_FFFF { return Int.max }
+        return u32(at: offset) | (high << 32)
     }
 }
 
 // CP949는 CFStringEncodings.dosKorean으로 CFString을 직접 만든다.
 // String.Encoding 변환 경유는 외부 인코딩에서 동작이 보장되지 않는다.
 func cString(_ data: Data, at offset: Int, length: Int) -> String {
-    let slice = data[offset..<(offset + length)]
+    guard offset >= 0, offset < data.count, length > 0
+    else { return "" }
+    let endBound = min(data.count, offset + length)
+    let slice = data[offset..<endBound]
     let end = slice.firstIndex(of: 0) ?? slice.endIndex
     let bytes = [UInt8](slice[..<end])
     guard !bytes.isEmpty else { return "" }
@@ -696,7 +710,7 @@ enum SpriteDecoder {
                     sounds.append(.init(
                         start: startTick, duration: duration,
                         soundID: parameter))
-                } else if kind == 3 || kind == 7 {
+                } else {  // 종류 3/4/7 등: 의미 미확정이라 버리지 않는다
                     rawSteps.append(.init(
                         start: startTick, duration: duration,
                         kind: kind, parameter: parameter,
@@ -1092,7 +1106,11 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
 
     private func objectEntry(objectID: Int) -> String? {
         guard let archive else { return nil }
-        for prefix in ["OBS", "OBS2", "OBS3"] {
+        // 1133은 OBS3판에만 슬롯 7이 추가돼 있어 그쪽을
+        // 먼저 본다(스프라이트 0~6은 같은 계열).
+        let prefixes = objectID == 1133
+            ? ["OBS3", "OBS", "OBS2"] : ["OBS", "OBS2", "OBS3"]
+        for prefix in prefixes {
             let entry = "\(prefix)/\(objectID).obs"
             if archive.contains(entry) { return entry }
         }
@@ -1482,6 +1500,9 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
         if let bookmark = try? url.bookmarkData(
             options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
             UserDefaults.standard.set(bookmark, forKey: bookmarkKey)
+        } else {
+            errorMessage = "dice.pak 위치를 저장하지 못했어. 다음 실행 때 다시 불러와줘."
+            GameLogStore.record("dice.pak 북마크 저장 실패")
         }
     }
 
@@ -1491,7 +1512,11 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
         guard let url = try? URL(
             resolvingBookmarkData: bookmark, options: [.withoutUI],
             relativeTo: nil, bookmarkDataIsStale: &stale)
-        else { return }
+        else {
+            errorMessage = "이전에 불러온 dice.pak을 찾지 못했어. 파일이 이동·삭제됐으면 다시 불러와줘."
+            GameLogStore.record("dice.pak 북마크 복원 실패")
+            return
+        }
         load(url: url)
         if stale, archive != nil {
             saveBookmark(url: url)
@@ -2260,15 +2285,8 @@ enum GameLogStore {
             at: directory, withIntermediateDirectories: true)
         let url = directory.appendingPathComponent(fileName)
         removeLegacyLogsLocked(in: directory, keeping: url)
-        // 이전 실행 로그를 prev로 남겨 크래시 뒤에도
-        // 직전 기록을 볼 수 있게 한다.
-        if FileManager.default.fileExists(atPath: url.path) {
-            let prevURL = directory.appendingPathComponent(
-                "4leaf-log-prev.txt")
-            try? FileManager.default.removeItem(at: prevURL)
-            try? FileManager.default.moveItem(
-                at: url, to: prevURL)
-        }
+        // 로그는 파일 하나만 두고 새로 켜면 덮어쓴다.
+        // prev 사본을 남기면 총량이 상한의 두 배가 된다.
         let version = Bundle.main.infoDictionary?[
             "CFBundleShortVersionString"] as? String ?? "?"
         let build = Bundle.main.infoDictionary?[
@@ -2342,7 +2360,6 @@ enum GameLogStore {
         for file in files
         where file.pathExtension == "txt"
             && file.lastPathComponent.hasPrefix("4leaf-log-")
-            && file.lastPathComponent != "4leaf-log-prev.txt"
             && file != url {
             try? FileManager.default.removeItem(at: file)
         }
@@ -3040,6 +3057,9 @@ struct BattleScreenState {
     var defenseTotalShownAt: Date? = nil
     // 흰 섬광 뒤 진 쪽 대좌가 비는 상태.
     var vanishedSide: Int? = nil
+    // 전투 화면 진입 시각. 첫 프레임은 배경이 밝고
+    // ROLL 주사위가 없다(video4).
+    var enteredAt: Date = Date()
 
     init(context: BattleContext) {
         attacker = context.attacker
@@ -3127,7 +3147,9 @@ struct BoardView: View {
     private var isRoomGame: Bool { roomSetup != nil }
     // 방에서 지금 결정할 수 있는 상태인지 (연결 + 호스트 응답 대기 아님)
     private var canDecide: Bool {
-        !isRoomGame || (room.isConnected && !pendingGuestAction)
+        entryInputUnlocked
+            && (!isRoomGame
+                || (room.isConnected && !pendingGuestAction))
     }
     private var presentationEngine: GameEngine? {
         isAnimating ? (presentationSnapshot ?? engine) : engine
@@ -3156,9 +3178,9 @@ struct BoardView: View {
     // 연출 재생
     @State private var displayPositions: [PawnKey: NodeRef] = [:]
     // 말 방향: 0 뒤, 1 옆(왼쪽), 2 앞, 3 옆(오른쪽 거울상),
-    // 4 뒤(오른쪽 거울상), 5 앞(왼쪽 거울상). MVE 노드
-    // 방향값 0~5를 여섯 방향으로 나눈 것이다. 이동할 때
-    // 정해지고 대기 애니메이션 방향으로 이어진다.
+    // 4 뒤(오른쪽 거울상), 5 앞(왼쪽 거울상). 이동 구간에서만
+    // 이 방향 모습을 보이고, 평소에는 정면(2)을 바라본다
+    // (2026-12-21 사용자 지시).
     @State private var pawnFacings: [PawnKey: Int] = [:]
     // MVE 노드 방향값(표시 전용, 경로별).
     @State private var nodeDirections: [[Int]] = []
@@ -3192,6 +3214,10 @@ struct BoardView: View {
     // 완성돼 있고 손패/배너는 약 2초, 체스맨은 약
     // 3초에 나타난다(video4).
     @State private var boardEntryStartedAt: Date?
+    // 진입 배너 구간(약 2.9초) 입력 차단 해제 여부.
+    @State private var entryInputUnlocked = true
+    // TOTAL TIME 기준 게임 시작 시각.
+    @State private var gameStartedAt: Date?
     @State private var saveError: String?
     @State private var showingSettings = false
     @State private var isAnimating = false
@@ -4090,9 +4116,6 @@ struct BoardView: View {
                             store.audio.stopAllEffects()
                         }
                             .buttonStyle(.borderedProminent)
-                        Text("보드를 탭해도 건너뛰어")
-                            .font(.caption)
-                            .foregroundStyle(.white.opacity(0.8))
                     }
                     if !isAnimating, canDecide,
                        case .awaitingRoll(let player) = engine.phase,
@@ -4244,7 +4267,8 @@ struct BoardView: View {
                     frameIndex: avatarIndex(for: player.id)) != nil {
                     OriginalOBSImage(
                         objectID: 1187,
-                        frame: avatarIndex(for: player.id))
+                        frame: avatarIndex(for: player.id),
+                        useAnchor: true)
                 } else if let avatar = store.avatarImage(
                     index: avatarIndex(for: player.id)) {
                     Image(uiImage: avatar)
@@ -4269,14 +4293,33 @@ struct BoardView: View {
                         .frame(width: 75, height: 80)
                 }
             }
+            // 원본 치비 아바타(OBS 1187 14종)는 전부
+            // 왼쪽을 보는 방향이다. 오른쪽 열(2P·4P…)은
+            // 원본 그대로 왼쪽을 봐 상대를 마주보지만,
+            // 왼쪽 열(1P·3P…)은 거울상으로 뒤집어야
+            // 오른쪽을 봐 서로 마주본다(avatar-panels.png,
+            // 2026-12-21 사용자 지적). 배지·이름 바는
+            // 뒤집지 않는다.
+            .scaleEffect(x: player.id % 2 == 0 ? -1 : 1, y: 1)
             .frame(width: 96, height: 92, alignment: .center)
             // 1P~8P 배지와 CL 배지는 원본 크기 그대로다.
             VStack(alignment: .leading, spacing: 0) {
-                ZStack {
-                    DiceResourceImage(entry: "IMG/avatar.spr",
-                                      frame: player.id)
+                ZStack(alignment: .topLeading) {
+                    // 배지 프레임은 폭·앵커가 제각각이라
+                    // 28x17 틀에 늘리지 않고 원본 크기에
+                    // 앵커 오프셋만 적용한다.
+                    OriginalSpriteImage(
+                        entry: "IMG/avatar.spr",
+                        frame: player.id)
+                        .offset(
+                            x: CGFloat(store.uiFrame(
+                                entry: "IMG/avatar.spr",
+                                frame: player.id)?.anchorX ?? 0),
+                            y: CGFloat(store.uiFrame(
+                                entry: "IMG/avatar.spr",
+                                frame: player.id)?.anchorY ?? 0))
                         .frame(width: 28, height: 17,
-                               alignment: .leading)
+                               alignment: .topLeading)
                     if store.uiFrame(entry: "IMG/avatar.spr",
                                      frame: player.id) == nil {
                         Text("\(player.id + 1)P")
@@ -4285,9 +4328,17 @@ struct BoardView: View {
                             .shadow(color: .black, radius: 2)
                     }
                 }
-                DiceResourceImage(entry: "IMG/avatar.spr", frame: 8)
+                OriginalSpriteImage(
+                    entry: "IMG/avatar.spr", frame: 8)
+                    .offset(
+                        x: CGFloat(store.uiFrame(
+                            entry: "IMG/avatar.spr",
+                            frame: 8)?.anchorX ?? 0),
+                        y: CGFloat(store.uiFrame(
+                            entry: "IMG/avatar.spr",
+                            frame: 8)?.anchorY ?? 0))
                     .frame(width: 21, height: 31,
-                           alignment: .leading)
+                           alignment: .topLeading)
             }
             .padding(.leading, 4)
             .padding(.top, 4)
@@ -4337,18 +4388,21 @@ struct BoardView: View {
         if !cards.isEmpty {
             TimelineView(.animation(
                 minimumInterval: 1.0 / 30.0)) { timeline in
-                // 보드 진입: 손패는 약 2초에 왼쪽에서
-                // 들어온다.
+                // 보드 진입: 손패는 약 2초에 최종 위치에
+                // 불투명하게 한 번에 나타난다(video4).
+                // 미끄러짐·페이드는 없다.
                 let entryElapsed = boardEntryStartedAt.map {
                     timeline.date.timeIntervalSince($0)
                 } ?? 99
-                let entryProgress = min(1, max(0,
-                    (entryElapsed - 2.0) / 0.5))
+                let entryProgress: Double =
+                    entryElapsed >= 2.0 ? 1 : 0
                 VStack(spacing: 0) {
                     ForEach(Array(cards.prefix(5).enumerated()),
                             id: \.offset) { index, card in
                         Button {
-                            if !isAnimating { showingCards = true }
+                            if !isAnimating, entryInputUnlocked {
+                                showingCards = true
+                            }
                         } label: {
                             if let frame = store.cardFrame(id: card.id, frame: 1) {
                                 Image(uiImage: frame.image)
@@ -4371,7 +4425,6 @@ struct BoardView: View {
                        alignment: .topLeading)
                 .padding(.leading, 102)
                 .padding(.top, 14)
-                .offset(x: -90 * (1 - entryProgress))
                 .opacity(entryProgress)
             }
         }
@@ -4531,8 +4584,14 @@ struct BoardView: View {
         .overlay(alignment: .top) {
             HStack(spacing: 0) {
                 Button {
-                    showingChessmanInfo = false
-                    toggleOverview()
+                    // 체스맨정보에서 돌아올 때는 탭 전환만
+                    // 하고, 미니맵 탭을 다시 누를 때만
+                    // 전체보기를 오간다.
+                    if showingChessmanInfo {
+                        showingChessmanInfo = false
+                    } else {
+                        toggleOverview()
+                    }
                 } label: {
                     DiceResourceImage(entry: "IMG/minipanel.spr", frame: showingChessmanInfo ? 0 : 1)
                         .frame(width: 75, height: 20)
@@ -4616,7 +4675,9 @@ struct BoardView: View {
                                         ? members[slot] : nil,
                                     gauge: slot < members.count
                                         ? player.gaugePercent(
-                                            member: members[slot]) : 0)
+                                            member: members[slot]) : 0,
+                                    mapAttribute:
+                                        engine.mapAttribute)
                             }
                         }
                     }
@@ -4628,22 +4689,28 @@ struct BoardView: View {
         .clipped()
     }
 
+    // 아이콘은 멤버 속성이 아니라 맵 속성을 따른다
+    // (video4: 속성 서로 다른 세 슬롯 모두 S, 맵 속성
+    // SWORD). 밝은 짝 프레임은 만충 표시가 아니므로
+    // 게이지로 바꾸지 않는다. 디스크/무속성 대응
+    // 프레임은 미확정이라 빈 칸 6을 쓴다(추정).
     private func abilitySelectorFrame(
-        member: Chessman?, gauge: Int
+        member: Chessman?, mapAttribute: ChessmanAttribute
     ) -> Int {
-        guard let member else { return 6 }
-        let base: Int
-        switch member.attribute {
-        case .sword: base = 0
-        case .cup: base = 2
-        case .wand: base = 4
+        guard member != nil else { return 6 }
+        switch mapAttribute {
+        case .sword: return 0
+        case .cup: return 2
+        case .wand: return 4
         case .disk, .none: return 6
         }
-        return gauge >= 100 ? base + 1 : base
     }
 
     @ViewBuilder
-    private func abilitySlot(member: Chessman?, gauge: Int) -> some View {
+    private func abilitySlot(
+        member: Chessman?, gauge: Int,
+        mapAttribute: ChessmanAttribute = .none
+    ) -> some View {
         Button {
             if !isAnimating { showingAbilities = true }
         } label: {
@@ -4659,7 +4726,8 @@ struct BoardView: View {
                 DiceResourceImage(
                     entry: "IMG/selector.spr",
                     frame: abilitySelectorFrame(
-                        member: member, gauge: gauge))
+                        member: member,
+                        mapAttribute: mapAttribute))
                     .scaledToFill()
                     .frame(width: 92, height: 72)
                 if store.uiFrame(entry: "IMG/selector.spr",
@@ -4732,6 +4800,12 @@ struct BoardView: View {
                         .frame(width: 92, height: 56,
                                alignment: .top)
                         .clipped()
+                        // ABILITY 칸 체스맨은 자기 턴이
+                        // 아니어도 색이 꺼지지 않고 항상
+                        // 켜져 있다(2026-12-21 사용자 정정).
+                        .saturation(1)
+                        .brightness(0)
+                        .opacity(1)
                         // ABILITY 바: 퍼센트 숫자는 보여주지
                         // 않고, ABILITY 글씨에 게이지가 차는
                         // 식으로 표시한다(참고 사진
@@ -4752,7 +4826,7 @@ struct BoardView: View {
                                 entry: "IMG/abilityBar.bmp",
                                 crop: CGRect(
                                     x: 0,
-                                    y: gauge >= 100 ? 16 : 32,
+                                    y: gauge >= 100 ? 32 : 16,
                                     width: 92, height: 16))
                                 .scaledToFill()
                                 .frame(width: 92, height: 16)
@@ -4785,7 +4859,8 @@ struct BoardView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(isAnimating || member == nil)
+        .disabled(isAnimating || member == nil
+                  || !entryInputUnlocked)
         .accessibilityLabel(member.map {
             "\($0.name) 어빌리티 게이지 \(gauge)퍼센트"
         } ?? "빈 어빌리티 칸")
@@ -4899,7 +4974,8 @@ struct BoardView: View {
                         OriginalOBSImage(objectID: 1186, frame: 9,
                                          useAnchor: true)
                             .offset(y: 120)
-                        if let started = winOverlayStartedAt {
+                        if let started = gameStartedAt
+                            ?? winOverlayStartedAt {
                             let seconds = max(0, Int(
                                 timeline.date
                                     .timeIntervalSince(started)))
@@ -4916,6 +4992,10 @@ struct BoardView: View {
                     }
                     .frame(width: 620, height: 330)
                 }
+                // GOAL+WIN/LOSE+표 합계 약 533px가 보드
+                // 높이 418px를 넘어 위아래가 잘리므로
+                // 전체를 0.78배로 줄여 안에 넣는다.
+                .scaleEffect(0.78)
             }
             .onAppear {
                 if winOverlayWinner != winner {
@@ -5019,9 +5099,13 @@ struct BoardView: View {
                     // 맵 ROLL 중심(오른쪽 기둥 왼쪽 135,
                     // 보드 y 345) 위에 놓인다.
                     let rollCenterX = Double(stageWidth) - 231
+                    // 삼각 주사위 2개 중심 간격은 약 75px,
+                    // 사각은 58px이다(video4).
+                    let spacing = overlay.sides == 4
+                        ? 75.0 : 58.0
                     let finalX = rollCenterX
                         + (Double(index)
-                           - Double(count - 1) / 2) * 58
+                           - Double(count - 1) / 2) * spacing
                     // 파티 근처에서 나타나 지그재그로
                     // 방향을 바꾸며 ROLL로 간다.
                     let startX = Double(stageWidth) / 2 - 160
@@ -5030,14 +5114,16 @@ struct BoardView: View {
                         * 46 * (1 - progress)
                     let baseX = startX
                         + (finalX - startX) * travel + zigzag
-                    let baseY = 190 + 128 * travel
+                    // 착지 중심은 맵 ROLL 중심(보드 y345)
+                    // 보다 약 75px 위인 y270이다(video4).
+                    let baseY = 190 + 80 * travel
                     // 비행 중 그림자는 지면에 따로 있고,
                     // 착지 뒤에는 없다.
                     if isRolling, progress < 0.92 {
                         Ellipse()
                             .fill(.black.opacity(0.35))
                             .frame(width: 40, height: 10)
-                            .position(x: baseX, y: 322)
+                            .position(x: baseX, y: 292)
                             .opacity(1 - progress)
                     }
                     DieView(value: value, size: dieSize,
@@ -5183,7 +5269,7 @@ struct BoardView: View {
                         progress: rollingProgress, size: size)
                     DieView(
                         value: value, size: size,
-                        rollProgress: min(0.99, rollingProgress),
+                        rollProgress: rollingProgress,
                         battleRoll: true,
                         rollOffsetX: transform.offsetX)
                 } else if let rollingIndex, index > rollingIndex {
@@ -5312,6 +5398,23 @@ struct BoardView: View {
         return keepers
     }
 
+    // 보드 진입 연출 시작. 손패·배너는 약 2초에 한 번에
+    // 나타나고 체스맨은 배너 뒤에 선행 표시되며, 배너
+    // 구간 입력은 약 2.9초까지 막는다(video4).
+    private func markBoardEntry() {
+        let started = Date()
+        boardEntryStartedAt = started
+        gameStartedAt = started
+        entryInputUnlocked = false
+        Task { @MainActor in
+            try? await Task.sleep(
+                nanoseconds: 2_900_000_000)
+            if boardEntryStartedAt == started {
+                entryInputUnlocked = true
+            }
+        }
+    }
+
     private func startGame(roster: [Chessman], budget: Int,
                            playerCount: Int, slot: Int) {
         guard let graph else { return }
@@ -5369,7 +5472,7 @@ struct BoardView: View {
                 mapMonsterKeepers(graph: graph, data: $0)
             } ?? [])
         syncDisplayPositions()
-        boardEntryStartedAt = Date()
+        markBoardEntry()
         winOverlayStartedAt = nil
         winOverlayWinner = nil
         GameLogStore.record(
@@ -5617,7 +5720,8 @@ struct BoardView: View {
     private func finishPlaybackSideEffects() {
         presentationSnapshot = nil
         defeatedKeeperIDsDuringPlayback = []
-        if let winner = engine?.winner, winner != localPlayerID {
+        if let engine, engine.winner != nil,
+           !engine.teamWinners.contains(localPlayerID) {
             store.audio.playLoseBGM()
         }
         updateCameraAfterPlayback()
@@ -6030,7 +6134,7 @@ struct BoardView: View {
                 // (video3/battle-dice.mp4: 주사위 3개가
                 // 차례로 들어오고 아직 차례가 아닌 칸은
                 // 빨간 점 자리표시다). 한 개 시간은 원본
-                // 슬롯 12 총 틱 32/30초다. 굴림마다
+                // 착지 간격은 약 0.96초다(video4). 굴림마다
                 // rollingStartedAt을 새로 잡아야 진행도가
                 // 0부터 다시 올라 프레임이 끊기지 않는다.
                 for dieIndex in finalRolls.indices {
@@ -6038,7 +6142,7 @@ struct BoardView: View {
                     battleScreen?.rollingDieIndex = dieIndex
                     battleScreen?.rollingStartedAt = Date()
                     store.audio.playBattleDice()
-                    await wait(32.0 / 30.0)
+                    await wait(0.96)
                     if side == 0 {
                         battleScreen?.attackDice[dieIndex]
                             = finalRolls[dieIndex]
@@ -6092,10 +6196,11 @@ struct BoardView: View {
                     store.audio.playSoundID(
                         bonus.value > 0 ? 2162 : 2165)
                 }
-                await wait(0.55)
+                // 1194 슬롯 30틱(1초) 안에 끝낸다.
+                await wait(0.4)
                 await countUpBattleTotal(
                     side: side, to: initialTotal)
-                await wait(0.55)
+                await wait(0.42)
                 battleScreen?.attributeBonusSide = nil
                 battleScreen?.attributeBonusStartedAt = nil
             } else {
@@ -6359,7 +6464,8 @@ struct BoardView: View {
         // 방향은 실제 화면 이동 벡터로 정한다. 노드 방향값은
         // 위/위-왼쪽처럼 서로 다른 벡터를 같은 값으로 묶어,
         // 이동 중에 쓰면 같은 방향인데 모습이 바뀌어 불안정해
-        // 보인다. 노드 방향값은 서 있을 때만 쓴다.
+        // 보인다. 이 방향은 이동 구간에서만 쓰고, 멈추면
+        // 정면을 바라본다.
         pawnFacings[key] = Self.facing(
             dx: toCenter.x - fromCenter.x,
             dy: toCenter.y - fromCenter.y)
@@ -6459,7 +6565,8 @@ struct BoardView: View {
     // 그림으로 대응이 확인되는 것(대응 추정, ID/틱 원본).
     private static func boardHighlightEffectID(
         label: String) -> Int {
-        if label.contains("상자") { return 1147 }
+        if label.contains("상자")
+            || label.contains("획득") { return 1147 }
         if label.contains("비둘기") { return 1155 }
         if label.contains("클로버")
             || label.contains("4리프") { return 1142 }
@@ -6467,7 +6574,8 @@ struct BoardView: View {
         if label.contains("워프")
             || label.contains("텔레포트") { return 1127 }
         if label.contains("운석")
-            || label.contains("아마게돈") { return 1121 }
+            || label.contains("아마게돈")
+            || label.contains("아마겟돈") { return 1121 }
         if label.contains("3칸") { return 1131 }
         if label.contains("4칸") { return 1176 }
         if label.contains("창") { return 1160 }
@@ -6560,9 +6668,22 @@ struct BoardView: View {
                     || presentation.kind == .tile {
                     let effectID = Self
                         .boardHighlightEffectID(label: label)
-                    let ticks = store
+                    let animation = store
                         .effectAnimations(effectID: effectID)
-                        .first?.totalTicks ?? 0
+                        .first
+                    var ticks = animation?.totalTicks ?? 0
+                    // 자식 효과가 부모보다 늦게 끝나면
+                    // 그 끝까지 재생한다(상자 1147->1148은
+                    // 틱 9+92=101에 끝난다).
+                    if let animation {
+                        for child in animation.effects {
+                            ticks = max(
+                                ticks,
+                                child.start + child.duration)
+                        }
+                    }
+                    // 워프는 순방향+역방향 각 28틱이다.
+                    if effectID == 1127 { ticks = max(ticks, 56) }
                     if ticks > 0 {
                         return max(0.45, Double(ticks) / 30)
                     }
@@ -6573,6 +6694,10 @@ struct BoardView: View {
         bannerText = [.joinPrompt, .join, .decline, .branch]
             .contains(presentation.kind)
             ? nil : presentation.label
+        // 저주 슬롯 효과 1114의 소리 2135.
+        if (presentation.label ?? "").contains("저주") {
+            store.audio.playSoundID(2135)
+        }
         highlight = HighlightState(
             center: center,
             kind: presentation.kind,
@@ -7088,11 +7213,15 @@ struct BoardView: View {
         TimelineView(.animation(minimumInterval: 1.0 / 60.0)) {
             timeline in
             let now = timeline.date
+            let entryElapsed = now.timeIntervalSince(
+                battle.enteredAt)
             ZStack {
                 // 배경 탭 건너뛰기는 두지 않는다. ROLL 탭이 배경
                 // 탭으로 함께 인식되면 빛/공격/주사위 연출이
                 // 시작하자마자 건너뛰어진다.
-                Color.black.opacity(0.25)
+                // 첫 프레임(약 0.08초)은 어둡게 덮지 않는다.
+                Color.black.opacity(
+                    entryElapsed < 0.08 ? 0 : 0.25)
                 // 대좌 + VS (winBattle.spr #1). 없으면 그려서 대체.
                 ZStack {
                     if store.uiFrame(entry: "IMG/winBattle.spr",
@@ -7279,7 +7408,8 @@ struct BoardView: View {
                 // 그림은 원본 OBS 1171 슬롯 12다.
                 // ROLL 버튼보다 뒤에 그려 주사위가 앞으로
                 // 나온다(빌드 #49: 주사위가 ROLL 뒤에 가려짐).
-                if !battle.rollPressed,
+                if entryElapsed >= 0.08,
+                   !battle.rollPressed,
                    isAwaitingBattle(engine),
                    battle.resultWinSide == nil,
                    battle.attackingSide == nil,
@@ -7291,10 +7421,15 @@ struct BoardView: View {
                     let rollProgress = Double(Int(now
                         .timeIntervalSinceReferenceDate
                         * 30) % 32) / 32
+                    // 자리표시 높이에서 떨어져 튄다.
+                    let drop = min(
+                        1, max(0, (entryElapsed - 0.08) / 0.35))
                     DieView(value: 1, size: size,
                             rollProgress: rollProgress,
                             battleRoll: true)
-                        .position(x: boardSize.width / 2, y: 341)
+                        .position(
+                            x: boardSize.width / 2,
+                            y: 341 - 42 * (1 - drop) * (1 - drop))
                         .allowsHitTesting(false)
                 }
             }
@@ -7830,7 +7965,7 @@ struct BoardView: View {
               let started = battle.rollingStartedAt
         else { return nil }
         return min(1, now.timeIntervalSince(started)
-                   / max(0.1, (32.0 / 30.0) * playbackSpeed))
+                   / max(0.1, 0.96 * playbackSpeed))
     }
 
     @ViewBuilder
@@ -8564,7 +8699,7 @@ struct BoardView: View {
         lastRoster = snapshot.engine.players.first?.roster ?? []
         selectedUnit = 0
         syncDisplayPositions()
-        boardEntryStartedAt = Date()
+        markBoardEntry()
         winOverlayStartedAt = nil
         winOverlayWinner = nil
         GameLogStore.record(
@@ -8610,7 +8745,7 @@ struct BoardView: View {
             } ?? [],
             teamAssignments: setup.teamAssignments)
         syncDisplayPositions()
-        boardEntryStartedAt = Date()
+        markBoardEntry()
         winOverlayStartedAt = nil
         winOverlayWinner = nil
         GameLogStore.record(
@@ -8698,10 +8833,14 @@ struct BoardView: View {
         leader: Chessman, key: PawnKey, isMoving: Bool, now: Date,
         walkTime: Double? = nil, defaultFacing: Int = 2,
         unit: UnitState? = nil
-    ) -> (frame: Int, flip: Bool) {
-        // 마지막 이동 방향을 유지하고, 아직 이동한 적이 없으면
-        // 서 있는 칸의 방향값을 쓴다.
-        let facing = pawnFacings[key] ?? defaultFacing
+    ) -> (frame: Int, sprite: Int, flip: Bool,
+          effects: [SpriteAnimation.EffectStep],
+          effectTick: Int) {
+        // 이동할 때만 방향에 따른 좌우·앞·뒤 모습을 보이고,
+        // 평소에는 정면을 바라본다(2026-12-21 사용자 지시).
+        // 파티 멤버 전원, 저주 상태 자세도 같은 기준이다.
+        let facing = isMoving
+            ? (pawnFacings[key] ?? defaultFacing) : 2
         // 0 뒤, 1 옆, 2 앞 슬롯으로 접고 오른쪽 계열만 뒤집는다.
         let direction: Int
         let flip: Bool
@@ -8739,17 +8878,21 @@ struct BoardView: View {
                     : 1
                 let at = Int(raw
                     * Double(animations[slot].totalTicks - 1))
-                if let frame = animations[slot].frameIndex(
+                if let step = animations[slot].step(
                     atTick: at, loop: false) {
-                    return (frame, flip)
+                    // 스프라이트 번호를 버리면 크리스티앙2
+                    // 승리 후반부 빈 스프라이트 구간에
+                    // 엉뚱한 프레임이 대신 나온다.
+                    return (step.frame, step.sprite, flip,
+                            animations[slot].effects, at)
                 }
             }
         }
         guard !animations.isEmpty else {
             // 테이블을 못 읽으면 전체 프레임을 순서대로 순환한다.
             let count = store.chessmanFrameCount(leader)
-            guard count > 0 else { return (0, flip) }
-            return ((tick / 3) % count, flip)
+            guard count > 0 else { return (0, 0, flip, [], 0) }
+            return ((tick / 3) % count, 0, flip, [], 0)
         }
         // 같은 방향 슬롯만 쓴다. 다른 방향으로 폴백하면
         // 이동 중에 앞/옆/뒤 모습이 갑자기 바뀐다.
@@ -8781,18 +8924,26 @@ struct BoardView: View {
             } else {
                 atTick = tick
             }
-            if let frame = animations[slot].frameIndex(
+            if let step = animations[slot].step(
                 atTick: atTick, loop: true) {
-                return (frame, flip)
+                // 슬롯 자체 효과(저주 1114, 대기 자체
+                // 효과 등)도 같은 틱으로 함께 그린다.
+                let total = max(1, animations[slot].totalTicks)
+                let local = ((atTick % total) + total) % total
+                return (step.frame, step.sprite, flip,
+                        animations[slot].effects, local)
             }
         }
         for animation in animations where animation.isUsable {
-            if let frame = animation.frameIndex(
+            if let step = animation.step(
                 atTick: tick, loop: true) {
-                return (frame, flip)
+                let total = max(1, animation.totalTicks)
+                let local = ((tick % total) + total) % total
+                return (step.frame, step.sprite, flip,
+                        animation.effects, local)
             }
         }
-        return (0, flip)
+        return (0, 0, flip, [], 0)
     }
 
     // 카메라 따라가기는 이동 구간과 같은 진행도로
@@ -8871,6 +9022,7 @@ struct BoardView: View {
             let y: Int
             let frame: SpriteFrame
             var scale: CGFloat = 1
+            var isTile: Bool = false
         }
         // 격파된 배치 몬스터는 보드에서 사라진다. 엔진에
         // owner -1 키퍼로 남아 있는 칸만 그린다. 연출 중
@@ -8903,7 +9055,7 @@ struct BoardView: View {
                       let file = tileFiles[name],
                       let frame = store.tileFrame(file: file)
                 else { continue }
-                tileItems.append(Item(depth: x + y, x: x, y: y, frame: frame))
+                tileItems.append(Item(depth: x + y, x: x, y: y, frame: frame, isTile: true))
             }
         }
         for object in data.objects {
@@ -8995,15 +9147,21 @@ struct BoardView: View {
                 let exploding = (bannerText ?? "")
                     .contains("폭탄")
                 let bombSlot = exploding ? 1 : 0
-                let bombIndex = bombAnimations.indices
+                // 폭발 슬롯 1은 강조 시작 기준 상대 틱으로
+                // 재생하고 스프라이트 번호도 따른다.
+                let bombTick = exploding
+                    ? Int(now.timeIntervalSince(
+                        highlight?.start ?? now) * 30)
+                    : tick % 4
+                let bombStep = bombAnimations.indices
                     .contains(bombSlot)
-                    ? (bombAnimations[bombSlot].frameIndex(
-                        atTick: exploding
-                            ? min(13, tick) : tick % 4,
-                        loop: !exploding) ?? 0) : 0
+                    ? bombAnimations[bombSlot].step(
+                        atTick: bombTick, loop: !exploding)
+                    : nil
                 guard let frame = store.objectFrame(
-                    objectID: 1146, sprite: bombSlot,
-                    frameIndex: bombIndex)
+                    objectID: 1146,
+                    sprite: bombStep?.sprite ?? bombSlot,
+                    frameIndex: bombStep?.frame ?? 0)
                 else { continue }
                 objectItems.append(Item(
                     depth: node.x + node.y, x: node.x, y: node.y,
@@ -9015,9 +9173,12 @@ struct BoardView: View {
             let center = MapData.center(x: item.x, y: item.y)
             // 연습 타일 0043.tis만 앵커가 (-320,-240)이라
             // 다른 타일과 같은 (-72,-48)로 맞춘다.
-            let anchorX = item.frame.anchorX < -100
+            // 오브젝트·키퍼·폭탄에는 적용하지 않는다.
+            let anchorX = item.isTile
+                && item.frame.anchorX < -100
                 ? -72 : item.frame.anchorX
-            let anchorY = item.frame.anchorY < -100
+            let anchorY = item.isTile
+                && item.frame.anchorY < -100
                 ? -48 : item.frame.anchorY
             let rect = CGRect(
                 x: center.x + CGFloat(anchorX) * item.scale,
@@ -9152,10 +9313,11 @@ struct BoardView: View {
                         && pawn.unit.id == battle.defenderUnitID) {
                     continue
                 }
-                // 보드 진입: 체스맨은 약 3초에 나타난다.
+                // 보드 진입: 체스맨은 배너 소멸 전 약
+                // 2.6초부터 배너 뒤에 보인다(video4).
                 if let entry = boardEntryStartedAt {
                     let elapsed = now.timeIntervalSince(entry)
-                    if elapsed < 2.9 { continue }
+                    if elapsed < 2.6 { continue }
                 }
                 let offset = cellOffset(for: pawn)
                 // 발밑 원점이 놓일 지점. 링 중심과 같다.
@@ -9220,9 +9382,15 @@ struct BoardView: View {
                         defaultFacing: nodeFacing(
                             pawn.displayRef) ?? 2,
                         unit: pawn.unit)
-                    guard let frame = store.chessmanFrame(
-                        member, frameIndex: selection.frame)
-                    else { continue }
+                    let frame = store.chessmanFrame(
+                        member,
+                        step: SpriteAnimation.FrameStep(
+                            start: 0, duration: 1,
+                            frame: selection.frame,
+                            sprite: selection.sprite))
+                    // 빈 스프라이트 구간(크리스티앙2 승리
+                    // 후반부)은 본체 없이 효과만 남는다.
+                    if let frame {
                     // 원본 OBS 고정 배율로 그리고 앵커도 같은
                     // 배율을 적용해 발밑 원점이 memberFoot에
                     // 정확히 오게 한다. 파티일 때는 조금 줄여
@@ -9252,6 +9420,47 @@ struct BoardView: View {
                         context.draw(
                             Image(uiImage: frame.image),
                             in: rect)
+                    }
+                    }
+                    // 슬롯 자체 효과 OBS를 원본 시작 틱·
+                    // 길이·dx/dy 그대로 겹쳐 그린다.
+                    for effect in selection.effects
+                    where selection.effectTick >= effect.start
+                        && selection.effectTick
+                            < effect.start + effect.duration {
+                        let effectAnimations = store
+                            .effectAnimations(
+                                effectID: effect.effectID)
+                        let slot = effectAnimations.indices
+                            .contains(effect.variant)
+                            && effectAnimations[effect.variant]
+                                .isUsable
+                            ? effect.variant : 0
+                        guard effectAnimations.indices
+                            .contains(slot),
+                            let step = effectAnimations[slot]
+                                .step(
+                                    atTick: selection.effectTick
+                                        - effect.start,
+                                    loop: false),
+                            let effectFrame = store.objectFrame(
+                                objectID: effect.effectID,
+                                sprite: step.sprite,
+                                frameIndex: step.frame)
+                        else { continue }
+                        let dx = selection.flip
+                            ? -effect.dx : effect.dx
+                        context.draw(
+                            Image(uiImage: effectFrame.image),
+                            in: CGRect(
+                                x: memberFoot.x + CGFloat(dx)
+                                    + CGFloat(effectFrame.anchorX),
+                                y: memberFoot.y
+                                    + CGFloat(effect.dy)
+                                    + CGFloat(effectFrame.anchorY),
+                                width: CGFloat(effectFrame.width),
+                                height: CGFloat(
+                                    effectFrame.height)))
                     }
                 }
             }
@@ -9286,11 +9495,15 @@ struct BoardView: View {
                         && elapsed > highlight.duration / 2
                         && animations.indices.contains(1)
                         && animations[1].isUsable
+                    // 역방향 슬롯은 후반부 시작을 0틱으로
+                    // 다시 잡아 전반부부터 재생한다.
+                    let localTick = useReverse
+                        ? current.tick - 28 : current.tick
                     guard let animation = useReverse
                             ? animations[1] : animations.first,
                           animation.isUsable,
                           let step = animation.step(
-                            atTick: current.tick, loop: false)
+                            atTick: localTick, loop: false)
                     else { continue }
                     if let frame = store.objectFrame(
                         objectID: current.id,
@@ -9321,12 +9534,12 @@ struct BoardView: View {
                     }
                     if current.depth < 2 {
                         for child in animation.effects
-                        where current.tick >= child.start
-                            && current.tick
+                        where localTick >= child.start
+                            && localTick
                                 < child.start + child.duration {
                             effectStack.append((
                                 child.effectID,
-                                current.tick - child.start,
+                                localTick - child.start,
                                 current.dx + child.dx,
                                 current.dy + child.dy,
                                 current.depth + 1))
@@ -9402,8 +9615,9 @@ struct BoardView: View {
             // 왕폭탄 폭발: 원본 OBS 1152(41틱, 소리 2148)
             if let highlight, highlight.kind == .tile,
                (bannerText ?? "").contains("폭탄") {
-                let tick = Int(now.timeIntervalSince(highlight.start) * 30)
-                if let frame = store.objectFrame(
+                // 1152는 1146 슬롯 1 틱 12에 스폰된다.
+                let tick = Int(now.timeIntervalSince(highlight.start) * 30) - 12
+                if tick >= 0, let frame = store.objectFrame(
                     objectID: 1152, frameIndex: min(40, tick)) {
                     let explosion = context
                     explosion.draw(
@@ -10173,14 +10387,14 @@ struct PartySelectionView: View {
         .font(.system(size: 13, weight: .semibold))
         .foregroundStyle(.white)
         .padding(.horizontal, 6)
-        .frame(height: 19)
+        .frame(height: 16)
         .background(RoundedRectangle(cornerRadius: 5)
             .fill(DiceTheme.panelDark.opacity(active ? 0.78 : 0.45)))
     }
 
     private var roomInfoPanel: some View {
         RoomPanel(title: "ROOM INFO") {
-            VStack(alignment: .leading, spacing: 7) {
+            VStack(alignment: .leading, spacing: 4) {
                 infoRow(label: "MAP") {
                     pill(roomMode ? "호스트 설정" : "선택한 맵", width: 82)
                     pill(roomMode ? "방 대전" : "컴퓨터 대전", width: 118)
@@ -10237,7 +10451,7 @@ struct PartySelectionView: View {
                     .buttonStyle(.plain)
                     Spacer()
                 }
-                .frame(height: 42)
+                .frame(height: 24)
             }
         }
     }
@@ -10259,7 +10473,7 @@ struct PartySelectionView: View {
             content()
             Spacer(minLength: 0)
         }
-        .frame(height: 24)
+        .frame(height: 20)
     }
 
     private func pill(_ text: String, width: CGFloat) -> some View {
@@ -10294,7 +10508,7 @@ struct PartySelectionView: View {
                         }
                     }
                 }
-                .frame(height: 216)
+                .frame(height: 186)
                 HStack(spacing: 10) {
                     Text("사용량")
                         .font(.system(size: 16, weight: .heavy))

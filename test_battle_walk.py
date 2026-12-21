@@ -151,7 +151,7 @@ def facing_from_vector(dx, dy):
 
 
 def test_facing():
-    # 노드 방향값은 서 있을 때 여섯 방향으로 나눈다.
+    # 노드 방향값은 이동 방향 여섯 가지로 나눈다.
     # 위는 뒤, 옆은 옆모습, 아래는 앞이다.
     facings = [facing_from_node_direction(d) for d in range(6)]
     assert facings == [0, 4, 3, 2, 5, 1], facings
@@ -463,6 +463,11 @@ def test_battle_facing():
         # 이동은 일정 속도, 방향은 실제 벡터 기준이다.
         assert "to.x - from.x) * p" in swift
         assert "pawnFacings[key] = Self.facing(" in swift
+        # 평소에는 정면, 이동할 때만 방향 모습을 보인다.
+        assert "let facing = isMoving" in swift
+        assert "? (pawnFacings[key] ?? defaultFacing) : 2" in swift
+        assert "let facing = pawnFacings[key] ?? defaultFacing" \
+            not in swift
         sound_path = os.path.join(os.path.dirname(swift_path),
                                   "SoundManager.swift")
         if os.path.exists(sound_path):
@@ -550,13 +555,16 @@ def test_battle_facing():
         assert "y: 247)" in swift
         assert ".position(x: boardSize.width / 2, y: 292)" in swift
         assert ".position(x: boardSize.width / 2, y: 384)" in swift
-        assert ".position(x: boardSize.width / 2, y: 341)" in swift
+        # ROLL 주사위는 첫 프레임 뒤 자리표시 높이에서
+        # 떨어져 y 341에 착지한다(28회차).
+        assert "y: 341 - 42 * (1 - drop) * (1 - drop)" in swift
+        assert "entryElapsed < 0.08 ? 0 : 0.25" in swift
         assert "y: 187)" not in swift
         assert "count: battle.attackDice.count" in swift
         assert "count: battle.defenseDice.count" in swift
         assert "y: 332" not in swift
         assert "count: max(battle.attackDice.count," in swift
-        assert "if !battle.rollPressed," in swift
+        assert "!battle.rollPressed," in swift
         assert "isAwaitingBattle(engine)," in swift
         assert "battle.rollingSide == nil {" in swift
         # 빌드 #49: ROLL 위 주사위는 ROLL 버튼보다 뒤에 그려
@@ -782,6 +790,12 @@ def test_avatar_back_pillar_and_original_rules():
     # avatarBack은 열 전체 기둥 배경이다.
     assert app.count('entry: "IMG/avatarBack.bmp"') == 1
     assert "frame(width: 96, height: boardHeight)" in app
+    # 치비 아바타(OBS 1187)는 전부 왼쪽을 보는 방향이라
+    # 왼쪽 열(1P·3P…)만 거울상으로 뒤집어 양쪽이 서로
+    # 마주본다(avatar-panels.png, 2026-12-21 사용자 지적).
+    card = app.split("private func playerCard")[1].split(
+        "private func")[0]
+    assert ".scaleEffect(x: player.id % 2 == 0 ? -1 : 1, y: 1)" in card
     # 게이지는 일반 전진만, 카드 이동은 차지 않는다.
     assert "chargesGauge: false" in engine
     assert "pendingStepGaugeCharge = chargesGauge" in engine

@@ -483,7 +483,9 @@ def test_swift_source():
     assert ".blendMode(.plusLighter)" in swift
     assert "battleAttackTotalTicks" in swift
     assert ") / 30.0" in swift
-    assert "(32.0 / 30.0) * playbackSpeed" in swift
+    # 전투 주사위 착지 간격은 약 0.96초(video4, 18회차).
+    assert "0.96 * playbackSpeed" in swift
+    assert "await wait(0.96)" in swift
     assert "battleAttackEffectView" in swift
     assert "battleEffectSteps" in swift
     # 맵 주사위는 통통 튀는 3000, 전투 주사위는 원본
@@ -513,7 +515,8 @@ def test_swift_source():
     # 삼각 2개가 오른쪽 아바타 열(x 704~) 밖으로 나가지
     # 않게 ROLL 중심 대칭 + 작은 크기로 모은다(video4).
     assert "Double(stageWidth) - 231" in swift  # 오른쪽 기둥 왼쪽 135
-    assert "let baseY = 190 + 128 * travel" in swift
+    # 착지 중심 y270 = ROLL 중심 345-75 (24회차).
+    assert "let baseY = 190 + 80 * travel" in swift
     assert "Double(index) * 104" not in swift
     # 텔레포트 구체(OBS 1162)는 31프레임 애니메이션을
     # 반투명으로 말 위에 겹친다. 검은 정지 구체가 아니다.

@@ -174,6 +174,38 @@ def test_swift_sources():
         "이어하기 삭제 확인창이 다시 들어감"
     assert "deletingSlot" not in app, \
         "삭제 확인창 상태가 남아 있음"
+    # 17~28회차 세이브/스냅샷 검증 강화가 남아 있는지 확인.
+    multi = (ROOT / "repo/Multiplayer.swift").read_text()
+    for needle in [
+        "PartyRules.budgets.contains(budget)",
+        "Set(engine.cardPool.map(\\.id)).count",
+        "randomOnceKinds",
+        "(0...3).contains(unit.jailedTurns)",
+        "(0...32).contains(steps)",
+        "(0...15).contains(steps)",
+        "engine.branchTeleport == true",
+        "engine.pendingStepGaugeCharge == true",
+        "context.attackTotal == context.defenseTotal",
+        "submittedEffects.keys",
+        "unit == players[player].activeUnitIndex",
+    ]:
+        assert needle in engine, f"세이브 검증에 없음: {needle}"
+    for needle in [
+        'root["skipEncounterKeys"]',
+        "trimHistory",
+        "(0...cap).contains(gauge)",
+        "unitMemberIDs.contains(effect.sourceMemberID)",
+        "keeper.resolvedObjectID",
+        "context.keeperAttributeRaw",
+        "graph.sameCell(attackerUnit.position,",
+        "RoomPasswordKeychain",
+        "rejectedMessageIDSet",
+        "pruneExpiredReservations()",
+        "settings.style == .team",
+    ]:
+        assert needle in multi, f"방 검증에 없음: {needle}"
+    # 게스트 패스워드를 UserDefaults 평문으로 쓰지 않는다.
+    assert 'defaults.set(guestPassword' not in multi
     print("Swift 소스 정적 확인: 직렬화/슬롯/인원 설정 선언 존재")
 
 

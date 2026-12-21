@@ -169,16 +169,28 @@ def parse_abl(data: bytes):
 
 def parse_crd(data: bytes):
     """대부분 12,050바이트. char[64] 카드 이름@0, char[64] .spr 파일명@64,
-    char[64] 작성자@128, 이후 이미지 데이터로 추정. 효과 ID 필드는 미확정."""
-    return {"size": len(data), "name": cstr(data[0:64]),
-            "sprite": cstr(data[64:128]), "author": cstr(data[128:192])}
+    char[64] 작성자@128, u32 분류@324, u32 효과 ID@328, u32 뽑기 가중치@332
+    (Swift 파서와 같은 오프셋, CRD 22장 전부 보유)."""
+    result = {"size": len(data), "name": cstr(data[0:64]),
+              "sprite": cstr(data[64:128]),
+              "author": cstr(data[128:192])}
+    if len(data) >= 336:
+        result["category"], result["effect_id"], result["weight"] = \
+            struct.unpack_from("<3I", data, 324)
+    return result
 
 
 def parse_tis(data: bytes):
     """대부분 12,341바이트. char[64] .spr 파일명@0, 작성자@64, 날짜@128,
-    이후 이미지 데이터로 추정."""
-    return {"size": len(data), "sprite": cstr(data[0:64]),
-            "author": cstr(data[64:128]), "date": cstr(data[128:192])}
+    char[16] 타일 이름@256, u16 너비@272, u16 높이@274, u16 타일 ID@282."""
+    result = {"size": len(data), "sprite": cstr(data[0:64]),
+              "author": cstr(data[64:128]), "date": cstr(data[128:192])}
+    if len(data) >= 284:
+        result["tile_name"] = cstr(data[256:272])
+        result["width"], result["height"] = \
+            struct.unpack_from("<2H", data, 272)
+        result["tile_id"] = struct.unpack_from("<H", data, 282)[0]
+    return result
 
 
 def main():

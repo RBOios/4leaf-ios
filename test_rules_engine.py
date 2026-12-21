@@ -228,13 +228,25 @@ def test_swift_source():
         "흑태자", "철가면", "데미안",
         "clearJustInstalledBomb", "maxRetainedEvents",
         "maxRetainedActions", "totalActionCount", "nextEventID",
+        # 17~28회차 감사 적용분(GameEngine 축).
+        "nullifiedBy", "movementStartBattle", "retreatingBattle",
+        "gaugeWillFill", "candidateUnits", "opponentSubmitted",
+        "서 있는\n        // 위치 기준 거리",
+        "감옥 후보와 합류해 파티가 갇히면",
+        "Keeper 오라는 하나만 남긴다",
+        "아군 말이 동석한 칸에도 설치하지 않는다",
     ]
     for needle in needles:
         assert needle in engine, f"엔진에 없음: {needle}"
     # 동점 재대결에서 발키리를 끄는 옛 코드가 없어야 한다
     # (특수 대사 취소 경로에만 false 대입이 있다).
     assert engine.count("context.attackerValkyrie = false") == 1
-    assert "context.usedCardPlayers = []" not in engine
+    # 동점 재대결은 카드 제출 기회를 다시 준다(22회차).
+    assert "context.usedCardPlayers = []" in engine
+    # 오리발 무효화는 게이지를 충전하지 않는다(27회차).
+    nullify = engine.split("if context.selfDestructBy == -2 {", 1)[1]
+    assert "applyPendingBattleGauge" not in nullify.split(
+        "if let by = context.selfDestructBy", 1)[0]
     # 워프는 한 번만 발동한다(쌍 워프 A↔B 왕복 방지).
     assert "chain <= 1" in engine
     assert "chain <= 16" not in engine

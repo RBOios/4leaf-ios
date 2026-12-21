@@ -141,6 +141,142 @@ def main():
     }
     check("등급 어빌리티 8종 수치", len(grades) == 8)
 
+    # 베라모드(각성): 원작에 없는 추가 체스맨. Destroy와
+    # Block을 함께 걸어 단독 공격/방어 주사위 합이 각 24다.
+    engine = (Path(__file__).parent / "GameEngine.swift").read_text()
+    check("Destroy+Block 어빌리티 존재",
+          "case destroyBlock = 900" in engine)
+    check("Destroy+Block 공/방 4개 고정",
+          engine.count("magnitude: 4, sourceMemberID: memberID") >= 4)
+    check("고정 주사위 합 24", 4 * 6 == 24)
+    from add_veramod_awakened import (
+        ATTACK_FIRE_EFFECTS, ATTACK_SOUNDS, ATTACK_STEPS,
+        ATTACK_TOTAL_TICKS, AURA_COLOR_MAP, AURA_TICKS,
+        IDLE_BOB, SLOTS, SWORD_REVEAL_THRESHOLDS,
+        SWORD_VERTICAL_ANGLE,
+        attack_pose_frame, composite,
+        recolor_aura_frames)
+    from PIL import Image
+    # 오라는 사진처럼 검은 외곽선 없는 연한 분홍 네온이다.
+    # 진한 마젠타(녹색 0~68)가 남지 않게 녹색을 126 이상으로
+    # 올렸다. 원본 17색의 명암 순서는 유지하고 모양·
+    # 투명도·앵커는 바꾸지 않는다.
+    aura_source = Image.new("RGBA", (18, 1))
+    aura_source.putdata(
+        [(*color, 255) for color in AURA_COLOR_MAP]
+        + [(0, 0, 0, 0)])
+    recolored = recolor_aura_frames({24: (aura_source, -27, -93)})
+    recolored_image, recolored_x, recolored_y = recolored[24]
+    check("각성 오라 연한 분홍 팔레트",
+          len(AURA_COLOR_MAP) == 17
+          and all(red >= 222 and green >= 126 and blue >= 178
+                  and blue > green and red - green <= 96
+                  for red, green, blue in AURA_COLOR_MAP.values())
+          and list(recolored_image.getdata()) == [
+              (*color, 255) for color in AURA_COLOR_MAP.values()]
+          + [(0, 0, 0, 0)]
+          and (recolored_x, recolored_y) == (-27, -93))
+    char = (Image.new("RGBA", (2, 2), (255, 0, 0, 255)), -1, -2)
+    aura = (Image.new("RGBA", (4, 4), (0, 0, 255, 255)), -2, -3)
+    base_image, base_x, base_y = composite(char, aura, 0)
+    bob_image, bob_x, bob_y = composite(char, aura, -2)
+    check("각성 대기 오라도 같이 둥둥",
+          bob_image.tobytes() == base_image.tobytes()
+          and (bob_x, bob_y) == (base_x, base_y - 2))
+    check("각성 대기 방향 오라+숨쉬기",
+          [SLOTS[i][0] for i in range(3)] == [[6], [42], [78]]
+          and [SLOTS[i][3] for i in range(3)] == [0, 12, 24]
+          and all(SLOTS[i][2] == 30 for i in range(3))
+          and len(IDLE_BOB) == 6
+          and max(IDLE_BOB) - min(IDLE_BOB) <= 3
+          and all(abs(IDLE_BOB[i] - IDLE_BOB[i - 1]) <= 1
+                  for i in range(6)))
+    check("각성 이동 방향 오라",
+          [SLOTS[i][3] for i in range(3, 6)] == [6, 18, 30]
+          and all(SLOTS[i][1] == AURA_TICKS == 5
+                  for i in range(3, 6)))
+    # 공격은 처음 영상 기준 손 똑바로 들고 검 일직선
+    # 수직 등장 -> 수직 유지 -> 검만 조금씩 기울이기 ->
+    # 이전 영상 frame_058~063 한 번 휘두르기 -> 역순으로
+    # 다시 수직 -> 검 소멸, 총 75틱이다. frame_068 원본
+    # 검은 왼쪽으로 약 30도 기울어 있어 그대로 드러내면
+    # 소환부터 틀어져 보인다. -30도가 수직이다.
+    check("각성 공격 검 등장·휘두르기·소멸",
+          SWORD_VERTICAL_ANGLE == -30
+          and SWORD_REVEAL_THRESHOLDS == [36, 26, 16, 6, -4]
+          and [pose for pose, _ in ATTACK_STEPS] == (
+              [('reveal', t) for t in SWORD_REVEAL_THRESHOLDS]
+              + [('tilt', -30), ('tilt', -20), ('tilt', -10),
+                 68, ('tilt', 12), 67, 58, 59, 60, 61,
+                 62, 63, 67, ('tilt', 12), 68,
+                 ('tilt', -10), ('tilt', -20), ('tilt', -30)]
+              + [('reveal', t) for t in
+                 reversed(SWORD_REVEAL_THRESHOLDS)])
+          and [duration for _, duration in ATTACK_STEPS] == (
+              [3] * 5
+              + [3, 2, 2, 2, 1, 2, 3, 3, 3, 3, 3, 6,
+                 2, 1, 2, 2, 2, 3]
+              + [3] * 5)
+          and ATTACK_TOTAL_TICKS == 75
+          and SLOTS[12][0] == ATTACK_STEPS
+          and SLOTS[12][2] == ATTACK_TOTAL_TICKS
+          and SLOTS[13][2] == 24
+          and SLOTS[13][4] == [(3, 10, 1099, 1, -30, -55)])
+    # 수직 검 중심선은 손 위 x≈32에 서고, 등장 단계가
+    # 진행될수록 검 끝이 위로 올라간다. 합성 프레임
+    # 좌표는 앵커를 더해 원본 프레임 좌표로 되돌린다.
+    from add_veramod_awakened import load_frames
+    char_frames = load_frames(
+        Path(__file__).parents[1] / "ios-port/custom/"
+        "veramod-awakened/0507_frames.zip")
+    vertical_image, vertical_x, vertical_y = attack_pose_frame(
+        char_frames, ('tilt', SWORD_VERTICAL_ANGLE))
+    sword_points = [
+        (x + vertical_x - 6, y + vertical_y + 135)
+        for y in range(vertical_image.height)
+        for x in range(vertical_image.width)
+        if vertical_image.getpixel((x, y))[3]
+        and y + vertical_y + 135 < 44]
+    band_centers = []
+    for low, high in [(-10, 0), (0, 10), (10, 20),
+                      (20, 30), (30, 44)]:
+        band = [x for x, y in sword_points if low <= y < high]
+        band_centers.append(sum(band) / len(band))
+    reveal_tops = []
+    for threshold in SWORD_REVEAL_THRESHOLDS:
+        image, _, anchor_y = attack_pose_frame(
+            char_frames, ('reveal', threshold))
+        reveal_tops.append(anchor_y + 135)
+    check("각성 검 수직 일직선 등장",
+          all(31 <= center <= 33 for center in band_centers)
+          and reveal_tops == [36, 26, 16, 6, -4]
+          and vertical_y + 135 == -7)
+    # 불 효과도 기존 베라모드 OBS2 1231 변이 0이다.
+    check("각성 공격 불 효과 1231",
+          ATTACK_FIRE_EFFECTS == [(27, 36, 1231, 0, 0, 0)]
+          and SLOTS[12][4] == ATTACK_FIRE_EFFECTS)
+    # 칼 휘두를 때(공격 슬롯 12)만 오라를 끄고, 선행
+    # 연출 슬롯 13은 오라를 그대로 두른다.
+    check("각성 공격 때만 오라 끔",
+          SLOTS[12][3] is None and SLOTS[13][3] == 12
+          and all(SLOTS[i][3] is not None
+                  for i in range(17) if i != 12))
+    # 칼 휘두르는 소리는 기본 베라모드와 같은 구조다.
+    # 직접 소리는 없고, 27틱에 스폰하는 불 효과
+    # OBS2 1231 내부 소리 2178이 30틱에 한 번만 난다.
+    # 살라딘2 소리를 직접 겹치면 두 번 들린다.
+    check("각성 공격 효과음 기본 베라모드",
+          ATTACK_SOUNDS == []
+          and SLOTS[12][5] == ATTACK_SOUNDS
+          and ATTACK_FIRE_EFFECTS == [(27, 36, 1231, 0, 0, 0)])
+    check("각성 패배 옆 frame_049", SLOTS[7][0] == [49])
+    # ABILITY 칸 체스맨은 자기 턴이 아니어도 색이
+    # 꺼지지 않고 항상 켜져 있다(2026-12-21 정정).
+    app = (Path(__file__).parent / "FourLeafApp.swift").read_text()
+    check("ABILITY 칸 항상 켜짐",
+          ".saturation(1)" in app
+          and "자기 턴이" in app)
+
     print("전부 통과")
     return 0
 

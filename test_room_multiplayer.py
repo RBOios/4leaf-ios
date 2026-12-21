@@ -271,6 +271,38 @@ def test_ack_dedupe_retry_model():
     waits = [2 ** min(attempt, 4) for attempt in range(5)]
     assert waits == [1, 2, 4, 8, 16]
 
+def test_no_baked_waitroom_background():
+    # D1WaitRoom.gif는 표가 찍힌 완성 화면이라 배경으로
+    # 깔면 패널 뒤 잔상이 비친다(빌드 #81 실기기).
+    for name in ("FourLeafApp.swift", "Multiplayer.swift"):
+        swift = read(name)
+        assert 'DiceResourceImage(entry: "Gif/D1WaitRoom.gif")' not in swift, name
+    app = read("FourLeafApp.swift")
+    # 방 패널은 불투명해야 뒤가 비치지 않는다.
+    assert ".fill(DiceTheme.panel))" in app
+    assert "DiceTheme.panel.opacity(0.82)" not in app
+
+
+def test_audit_hardening_surface():
+    swift = read("Multiplayer.swift")
+    for symbol in (
+        # 긴 게임 이력 trim 뒤에도 스냅샷이 거부되지 않음
+        "trimHistory",
+        # 체크섬 정규화/검증 강화
+        "skipEncounterKeys",
+        "randomOnceKinds",
+        "attackSupportTotal",
+        "submittedEffects",
+        # 세션 복구/보안
+        "RoomPasswordKeychain",
+        "rejectedMessageIDSet",
+        "half-open",
+    ):
+        assert symbol in swift, symbol
+    assert "defaults.set(guestPassword" not in swift
+    # 게스트 팀 요청은 팀플레이 방에서만 받는다.
+    assert "settings.style == .team" in swift
+
 
 def main():
     test_project_config()
@@ -281,6 +313,8 @@ def main():
     test_setup_and_snapshot_validation_model()
     test_invitation_gate_model()
     test_ack_dedupe_retry_model()
+    test_no_baked_waitroom_background()
+    test_audit_hardening_surface()
     print("방 대전 프로토콜/설정 검증 통과")
 
 
