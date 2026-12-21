@@ -10973,7 +10973,8 @@ struct PartySelectionView: View {
                 guard isValid else { return }
                 if selectingHuman + 1 < humanCount {
                     // 다음 사람이 자기 파티를 고른다.
-                    // 앞사람이 고른 체스맨은 중복 선택 불가.
+                    // 플레이어끼리는 같은 체스맨을 중복
+                    // 선택할 수 있다.
                     humanRosters.append(selected)
                     selectingHuman += 1
                     selected = []
@@ -11106,11 +11107,11 @@ struct PartySelectionView: View {
     }
 
     private func canAdd(_ chessman: Chessman) -> Bool {
-        selected.count < PartyRules.maxRoster
+        // 한 플레이어 파티 안 중복만 막는다. 다른
+        // 플레이어가 고른 체스맨도 다시 고를 수 있다.
+        !selected.contains(chessman)
+            && selected.count < PartyRules.maxRoster
             && totalPoint + chessman.summonPoint <= effectiveBudget
-            && !humanRosters.contains(where: {
-                $0.contains(chessman)
-            })
     }
 
     private func abilityName(_ chessman: Chessman) -> String {

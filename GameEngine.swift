@@ -6974,8 +6974,10 @@ struct GameSaveSnapshot: Codable {
                   Set(teams).count >= 2
             else { return "팀 배정 정보가 깨졌어" }
         }
-        var seenChessmen: Set<Int> = []
         for (index, player) in players.enumerated() {
+            // 플레이어끼리는 같은 체스맨을 중복 선택할 수
+            // 있어 중복 검사는 플레이어 안에서만 한다.
+            var seenChessmen: Set<Int> = []
             guard player.id == index,
                   player.displayName.count <= 50
             else { return "플레이어 순서가 깨졌어" }
