@@ -211,8 +211,19 @@ def test_battle_roll_split_reveal():
     assert "presentation.battleRollSide.map { [$0] }" in app
     assert "if sides.contains(1) {" in app
     # 방어 측 카드 결정은 굴림 프롬프트와 구분한다.
+    # 2026-12-22 실기기: CPU(마리아)가 덮쳤고 방어 측에
+    # 발키리의창이 있어 카드 결정 단계에서 멈췄는데, 하단
+    # 패널과 ROLL 그림이 "카드를 고르고 ROLL을 눌러"로
+    # 떠 플레이어가 ROLL을 눌러 CPU 선공을 굴려줘야 하는
+    # 것처럼 보였다. 카드 확인 버튼으로 분리하고 ROLL 위
+    # 주사위도 그 단계에서는 숨긴다. 확인 뒤 왼쪽 공개가
+    # 자동으로 재생되고, 방어 측 ROLL은 그다음이다.
     assert "카드를 고르고 확인" in app
     assert "isDefenderCardDecision" in app
+    assert "전투 카드를 고르고 확인을 눌러" in app
+    assert "카드 없이 확인" in app
+    assert "카드 확인" in app
+    assert "!isDefenderCardDecision(engine)" in app
 
 
 def battle_sequence(local, attacker, defender):

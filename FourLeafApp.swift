@@ -6036,6 +6036,16 @@ struct BoardView: View {
             Text("전투 합계 \(context.attackTotal) vs \(context.defenseTotal)")
                 .font(.system(size: 13, weight: .bold))
                 .foregroundStyle(.white)
+        } else if player != context.attacker {
+            // 방어 측 카드 제출은 굴림이 아니다. 확인을 누르면
+            // 왼쪽(덮친 쪽)이 알아서 선공하고, 방어 측 ROLL은
+            // 그다음 단계에서 따로 누른다. 플레이어가 ROLL을
+            // 눌러 CPU 선공을 대신 굴려주게 하지 않는다.
+            Text(player == localPlayerID
+                 ? "\(engine.players[player].displayName) · 전투 카드를 고르고 확인을 눌러"
+                 : "\(engine.players[player].displayName) 전투 카드 결정 중")
+                .font(.system(size: 13))
+                .foregroundStyle(.white)
         } else {
             Text(player == localPlayerID
                  ? "\(engine.players[player].displayName) · BATTLE 화면에서 카드를 고르고 ROLL을 눌러"
@@ -8106,7 +8116,11 @@ struct BoardView: View {
         // 사람끼리 전투면 누른 순간 ABILITY 칸이 누른 사람
         // 체스맨으로 바뀐다. 상대 차례가 됐다는 이유만으로는
         // 바뀌지 않는다.
-        if initialBattleAbilityPlayerID(
+        // 방어 측 카드 확인은 ROLL이 아니므로 ABILITY 칸도
+        // 아직 공격 측 체스맨을 그대로 보여준다. 방어 측이
+        // 실제로 ROLL을 누르는 defenderRoll 단계에서 바뀐다.
+        if !isDefenderCardDecision(engine),
+           initialBattleAbilityPlayerID(
             engine: engine, attacker: context.attacker,
             defender: context.defenderPlayer,
             stage: context.stage, decisionPlayer: player) != nil {
@@ -8369,6 +8383,7 @@ struct BoardView: View {
                 // 나온다(빌드 #49: 주사위가 ROLL 뒤에 가려짐).
                 if entryElapsed >= 0.08,
                    !battle.rollPressed,
+                   !isDefenderCardDecision(engine),
                    isAwaitingBattle(engine),
                    battle.resultWinSide == nil,
                    battle.attackingSide == nil,
@@ -9424,6 +9439,22 @@ struct BoardView: View {
     }
 
     @ViewBuilder
+    // 방어 측이 전투 카드를 제출하는 단계인지. 이 단계는
+    // 굴림이 아니다. 원본은 양쪽이 굴리기 전에 전투 카드를
+    // 제출하고(Dice.dll 0x10cf0) 왼쪽이 먼저 공개되므로,
+    // 방어 측은 카드만 확인하고 왼쪽 선공은 자동으로
+    // 재생된다. 방어 측 ROLL은 왼쪽 공개 뒤 defenderRoll
+    // 단계에서 따로 누른다.
+    private func isDefenderCardDecision(
+        _ engine: GameEngine
+    ) -> Bool {
+        guard case .awaitingBattle(let player, let context)
+                = engine.phase
+        else { return false }
+        return context.stage == .preRoll
+            && player != context.attacker
+    }
+
     private func battleRollButton(_ battle: BattleScreenState,
                                   engine: GameEngine) -> some View {
         let canRoll: Bool = {
@@ -9432,34 +9463,46 @@ struct BoardView: View {
             else { return false }
             return player == localPlayerID
         }()
-        // 방어 측 카드 결정 단계는 굴림이 아니라 카드 확인이다.
-        // 왼쪽(덮친 쪽) 공개 뒤 방어 측 ROLL 단계에서만
-        // ROLL 버튼이 굴림처럼 움직인다.
-        let isDefenderCardDecision: Bool = {
-            guard case .awaitingBattle(let player, let context)
-                    = engine.phase
-            else { return false }
-            return context.stage == .preRoll
-                && player != context.attacker
-        }()
+        let defenderCardDecision = isDefenderCardDecision(engine)
         Button {
             if canRoll {
                 battleRollPressed()
             }
         } label: {
-            // 원본 전투 ROLL(eventRoll1.spr)은 눌렀을 때와
-            // 비활성 때 모두 색이 그대로다. 눌림 축소도,
-            // 투명도 감소도, 기본 버튼 스타일의 눌림 흐림도
-            // 적용하지 않는다. 입력만 막는다.
-            RollButtonImage(kind: .battle,
-                                animated: canRoll
-                                    && !isDefenderCardDecision)
+            if defenderCardDecision {
+                // ROLL 그림을 쓰지 않는다. 이 버튼은 방어 측
+                // 카드 확인일 뿐, 왼쪽 선공 굴림이 아니다.
+                Text(selectedBattleCardID == nil
+                     ? "카드 없이 확인" : "카드 확인")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(Color(red: 0.08, green: 0.08, blue: 0.16)))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(Color.white,
+                                    lineWidth: 1))
+            } else {
+                // 원본 전투 ROLL(eventRoll1.spr)은 눌렀을 때와
+                // 비활성 때 모두 색이 그대로다. 눌림 축소도,
+                // 투명도 감소도, 기본 버튼 스타일의 눌림 흐림도
+                // 적용하지 않는다. 입력만 막는다.
+                RollButtonImage(kind: .battle,
+                                    animated: canRoll)
+            }
         }
         .buttonStyle(UndimmedButtonStyle())
         .allowsHitTesting(canRoll)
-        .accessibilityLabel("전투 주사위 굴리기")
+        .accessibilityLabel(defenderCardDecision
+            ? "전투 카드 확인" : "전투 주사위 굴리기")
         .accessibilityHint(canRoll
-            ? "전투 주사위를 굴린다" : "지금은 굴릴 수 없어")
+            ? (defenderCardDecision
+               ? "전투 카드를 확인하면 왼쪽이 먼저 공격한다"
+               : "전투 주사위를 굴린다")
+            : "지금은 굴릴 수 없어")
     }
 
     // MARK: 카메라 (원작 줌인 + 현재 말 중심)
