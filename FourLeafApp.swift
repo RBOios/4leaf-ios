@@ -3224,10 +3224,40 @@ struct BoardView: View {
         _room = ObservedObject(wrappedValue: room ?? .inert)
     }
 
-    // 이 기기가 조작하는 플레이어. 오프라인은 0, 방에서는
-    // 호스트 0 / 게스트 1이다.
+    // 이 기기가 지금 조작하는 플레이어. 방에서는 호스트 0 /
+    // 게스트 슬롯이고, 오프라인 한 기기 다인전에서는 지금
+    // 결정 차례인 사람이다. 컴퓨터 차례에는 마지막으로
+    // 조작한 사람의 손패/ABILITY를 그대로 보여준다(컴퓨터
+    // 손패를 보여주지 않는다). 연출 중에는 행동 전
+    // 스냅샷 기준으로 잡아 다음 사람 손패가 연출 도중에
+    // 먼저 뜨지 않게 한다.
     private var localPlayerID: Int {
-        roomSetup == nil ? 0 : room.localPlayerIndex
+        if roomSetup != nil { return room.localPlayerIndex }
+        let shown = presentationEngine ?? engine
+        if let shown, let current = shown.currentPlayer,
+           shown.players.indices.contains(current),
+           shown.players[current].kind == .human {
+            return current
+        }
+        if let shown,
+           shown.players.indices.contains(lastHumanPlayerID),
+           shown.players[lastHumanPlayerID].kind == .human {
+            return lastHumanPlayerID
+        }
+        return shown?.players.first(where: {
+            $0.kind == .human
+        })?.id ?? 0
+    }
+    // 오프라인에서 사람 승자가 있으면 패배 BGM/YOU LOSE를
+    // 띄우지 않는다. 방에서는 내 팀 기준 그대로다.
+    private func localSideWon(_ engine: GameEngine) -> Bool {
+        if engine.teamWinners.contains(localPlayerID) {
+            return true
+        }
+        guard !isRoomGame, let winner = engine.winner,
+              engine.players.indices.contains(winner)
+        else { return false }
+        return engine.players[winner].kind == .human
     }
     private var isRoomGame: Bool { roomSetup != nil }
     // 방에서 지금 결정할 수 있는 상태인지 (연결 + 호스트 응답 대기 아님)
@@ -3250,8 +3280,11 @@ struct BoardView: View {
     @State private var selectedUnit = 0
     @AppStorage("avatarIndex") private var localAvatarIndex = 0
     @State private var lastRoster: [Chessman] = []
+    @State private var lastHumanRosters: [[Chessman]] = []
     @State private var lastBudget = PartyRules.defaultBudget
     @State private var lastPlayerCount = 2
+    @State private var lastHumanCount = 1
+    @State private var lastHumanPlayerID = 0
     @State private var saveSlot = 1
     // 컴퓨터 연출 속도 배율(작을수록 빠름). 다인전에서 답답하지 않게.
     @State private var playbackSpeed: Double = 1
@@ -3403,7 +3436,7 @@ struct BoardView: View {
         .onChange(of: effectiveBattleScreen == nil) { isClosed in
             if isClosed {
                 if let engine, engine.winner != nil,
-                   !engine.teamWinners.contains(localPlayerID) {
+                   !localSideWon(engine) {
                     store.audio.playLoseBGM()
                 } else {
                     store.audio.playBoardBGM(
@@ -3449,10 +3482,12 @@ struct BoardView: View {
             PartySelectionView(initialRoster: lastRoster,
                                initialBudget: lastBudget,
                                initialPlayerCount: lastPlayerCount,
+                               initialHumanCount: lastHumanCount,
                                initialSlot: saveSlot) {
-                roster, budget, playerCount, slot in
-                startGame(roster: roster, budget: budget,
-                          playerCount: playerCount, slot: slot)
+                rosters, budget, playerCount, humanCount, slot in
+                startGame(rosters: rosters, budget: budget,
+                          playerCount: playerCount,
+                          humanCount: humanCount, slot: slot)
             }
         }
         .sheet(isPresented: $showingCards) {
@@ -4252,9 +4287,13 @@ struct BoardView: View {
                     }
                     if !isAnimating, !isRoomGame, engine.winner != nil {
                         Button("다시 시작") {
-                            startGame(roster: lastRoster, budget: lastBudget,
-                                      playerCount: lastPlayerCount,
-                                      slot: saveSlot)
+                            startGame(
+                                rosters: lastHumanRosters.isEmpty
+                                    ? [lastRoster] : lastHumanRosters,
+                                budget: lastBudget,
+                                playerCount: lastPlayerCount,
+                                humanCount: lastHumanCount,
+                                slot: saveSlot)
                         }
                         .buttonStyle(.borderedProminent)
                         Button("파티 바꾸기") { showingPartySelection = true }
@@ -4345,6 +4384,12 @@ struct BoardView: View {
             return min(indices[playerID], count - 1)
         }
         let mine = min(max(0, localAvatarIndex), count - 1)
+        if !isRoomGame {
+            // 한 기기 다인전에서 차례가 바뀔 때마다
+            // 아바타가 서로 바뀌지 않게 자리 순서대로
+            // 고정한다(14종이라 8명까지 겹치지 않는다).
+            return (mine + playerID) % count
+        }
         if playerID == localPlayerID { return mine }
         let others = (0..<count).filter { $0 != mine }
         let order = playerID < localPlayerID
@@ -5025,8 +5070,8 @@ struct BoardView: View {
             let started = winOverlayStartedAt ?? timeline.date
             let tick = min(160, max(0, Int(
                 timeline.date.timeIntervalSince(started) * 30)))
-            let localWon = engine?.teamWinners
-                .contains(localPlayerID) ?? (winner == localPlayerID)
+            let localWon = engine.map(localSideWon)
+                ?? (winner == localPlayerID)
             ZStack {
                 Color.black.opacity(0.25)
                 VStack(spacing: 4) {
@@ -5458,7 +5503,7 @@ struct BoardView: View {
                 .foregroundStyle(.white)
         } else {
             Text(player == localPlayerID
-                 ? "BATTLE 화면에서 카드를 고르고 ROLL을 눌러"
+                 ? "\(engine.players[player].displayName) · BATTLE 화면에서 카드를 고르고 ROLL을 눌러"
                  : "\(engine.players[player].displayName) 전투 차례")
                 .font(.system(size: 13))
                 .foregroundStyle(.white)
@@ -5479,8 +5524,7 @@ struct BoardView: View {
 
     private func statusText(_ engine: GameEngine) -> String {
         if let winner = engine.winner {
-            return winner == localPlayerID ? "승리!"
-                : "\(engine.players[winner].displayName) 승리"
+            return "\(engine.players[winner].displayName) 승리"
         }
         let current = engine.currentPlayer ?? 0
         if case .awaitingBattle(_, let context) = engine.phase {
@@ -5488,12 +5532,10 @@ struct BoardView: View {
             return "\(engine.turn)턴 · 전투 · \(stage)"
         }
         if case .awaitingJoin = engine.phase {
-            let who = current == localPlayerID
-                ? "내" : engine.players[current].displayName
+            let who = engine.players[current].displayName
             return "\(engine.turn)턴 · \(who) 차례 · 합류 선택"
         }
-        let who = current == localPlayerID
-            ? "내" : engine.players[current].displayName
+        let who = engine.players[current].displayName
         let party = engine.players[current].party.map(\.name)
             .joined(separator: ", ")
         return "\(engine.turn)턴 · \(who) 차례 · \(party)"
@@ -5570,19 +5612,28 @@ struct BoardView: View {
         }
     }
 
-    private func startGame(roster: [Chessman], budget: Int,
-                           playerCount: Int, slot: Int) {
+    private func startGame(rosters: [[Chessman]], budget: Int,
+                           playerCount: Int, humanCount: Int,
+                           slot: Int) {
         guard let graph else { return }
-        guard PartyRules.isValid(roster: roster, budget: budget) else {
+        let humanCount = min(8, max(1, humanCount))
+        let playerCount = min(8, max(humanCount, playerCount, 2))
+        guard rosters.count == humanCount,
+              rosters.allSatisfy({
+                  PartyRules.isValid(roster: $0, budget: budget)
+              }) else {
             loadError = "파티 구성이 소환 수치 제한을 넘었어"
             GameLogStore.record(
                 "게임 시작 거부: 파티 소환 수치 제한 초과 "
-                    + "budget=\(budget) roster=\(roster.map(\.name))")
+                    + "budget=\(budget) rosters=\(rosters.map { $0.map(\.name) })")
             return
         }
-        lastRoster = roster
+        lastRoster = rosters.first ?? []
+        lastHumanRosters = rosters
         lastBudget = budget
-        lastPlayerCount = min(8, max(2, playerCount))
+        lastPlayerCount = playerCount
+        lastHumanCount = humanCount
+        lastHumanPlayerID = 0
         saveSlot = min(SaveStore.slotCount, max(1, slot))
         selectedUnit = 0
         playbackTask?.cancel()
@@ -5601,11 +5652,11 @@ struct BoardView: View {
         visibleEventLimit = nil
         displayPositions = [:]
         let seed = UInt64.random(in: 1...UInt64.max)
-        // 컴퓨터 파티는 사람 파티와 먼저 짜인 컴퓨터 파티를 피해
-        // 같은 체스맨이 중복되지 않게 구성한다.
-        var usedIDs = Set(roster.map(\.id))
-        var parties: [[Chessman]] = [roster]
-        for index in 1..<lastPlayerCount {
+        // 컴퓨터 파티는 사람 파티들과 먼저 짜인 컴퓨터 파티를
+        // 피해 같은 체스맨이 중복되지 않게 구성한다.
+        var usedIDs = Set(rosters.flatMap { $0.map(\.id) })
+        var parties: [[Chessman]] = rosters
+        for index in humanCount..<lastPlayerCount {
             let computer = PartyRules.computerRoster(
                 from: store.chessmen(), budget: budget,
                 seed: seed &+ UInt64(index) &* 0x9E37_79B9,
@@ -5615,13 +5666,18 @@ struct BoardView: View {
         }
         engine = GameEngine(
             graph: graph,
-            playerKinds: [.human]
-                + Array(repeating: .computer, count: lastPlayerCount - 1),
+            playerKinds: Array(repeating: .human, count: humanCount)
+                + Array(repeating: .computer,
+                        count: lastPlayerCount - humanCount),
             parties: parties,
             cardPool: store.cardPool(),
             seed: seed,
-            playerNames: ["나"] + (1..<lastPlayerCount).map {
-                "컴퓨터 \($0)"
+            playerNames: (0..<lastPlayerCount).map { index in
+                if index < humanCount {
+                    return humanCount == 1
+                        ? "나" : "플레이어 \(index + 1)"
+                }
+                return "컴퓨터 \(index - humanCount + 1)"
             },
             mapKeepers: mapData.map {
                 mapMonsterKeepers(graph: graph, data: $0)
@@ -5632,6 +5688,7 @@ struct BoardView: View {
         winOverlayWinner = nil
         GameLogStore.record(
             "오프라인 게임 시작: 인원 \(lastPlayerCount) "
+                + "사람 \(humanCount) "
                 + "budget=\(budget) 슬롯 \(saveSlot) "
                 + "파티=\(parties.map { $0.map(\.name) })")
         recordLogSnapshot("오프라인 게임 시작")
@@ -5874,9 +5931,19 @@ struct BoardView: View {
 
     private func finishPlaybackSideEffects() {
         presentationSnapshot = nil
+        if !isRoomGame, let engine,
+           let current = engine.currentPlayer,
+           engine.players.indices.contains(current),
+           engine.players[current].kind == .human {
+            if lastHumanPlayerID != current {
+                // 차례가 바뀐 사람의 선택 말은 첫 말부터 고른다.
+                selectedUnit = 0
+            }
+            lastHumanPlayerID = current
+        }
         defeatedKeeperIDsDuringPlayback = []
         if let engine, engine.winner != nil,
-           !engine.teamWinners.contains(localPlayerID) {
+           !localSideWon(engine) {
             store.audio.playLoseBGM()
         }
         updateCameraAfterPlayback()
@@ -7031,6 +7098,16 @@ struct BoardView: View {
     // 내 캐릭터가 먼저 공격/주사위, 그다음 상대다. 내 캐릭터가
     // 전투에 없으면 공격 측부터다.
     private func battleFirstSide(_ battle: BattleScreenState) -> Int {
+        // 사람끼리 전투면 공격 측부터다. 한쪽만 사람이면
+        // 그 사람 캐릭터가 먼저다.
+        if !isRoomGame, let engine,
+           engine.players.indices.contains(battle.attacker),
+           engine.players[battle.attacker].kind == .human,
+           let defender = battle.defenderPlayer,
+           engine.players.indices.contains(defender),
+           engine.players[defender].kind == .human {
+            return 0
+        }
         if battle.attacker == localPlayerID { return 0 }
         if battle.defenderPlayer == localPlayerID { return 1 }
         return 0
@@ -8913,7 +8990,16 @@ struct BoardView: View {
         saveSlot = slot
         lastBudget = snapshot.budget
         lastPlayerCount = snapshot.engine.players.count
-        lastRoster = snapshot.engine.players.first?.roster ?? []
+        lastHumanCount = max(1, snapshot.engine.players
+            .filter { $0.kind == .human }.count)
+        lastHumanRosters = snapshot.engine.players
+            .filter { $0.kind == .human }.map(\.roster)
+        lastRoster = lastHumanRosters.first ?? []
+        lastHumanPlayerID = snapshot.engine.currentPlayer.flatMap {
+            snapshot.engine.players.indices.contains($0)
+                && snapshot.engine.players[$0].kind == .human
+                ? $0 : nil
+        } ?? 0
         selectedUnit = 0
         syncDisplayPositions()
         markBoardEntry(skipEntry: true,
@@ -10489,13 +10575,19 @@ struct PartySelectionView: View {
     let initialRoster: [Chessman]
     let initialBudget: Int
     let initialPlayerCount: Int
+    let initialHumanCount: Int
     let initialSlot: Int
     var roomMode: Bool = false
-    let onStart: ([Chessman], Int, Int, Int) -> Void
+    // 사람 파티 목록, 소환 제한, 전체 인원, 사람 수, 슬롯.
+    let onStart: ([[Chessman]], Int, Int, Int, Int) -> Void
 
     @State private var budget: Int
     @State private var playerCount: Int
+    @State private var humanCount: Int
     @State private var slot: Int
+    // 한 기기 다인전: 사람마다 차례로 파티를 고른다.
+    @State private var humanRosters: [[Chessman]] = []
+    @State private var selectingHuman = 0
     @State private var selected: [Chessman] = []
     @State private var searchText = ""
     @State private var sort: SortOrder = .summonPoint
@@ -10519,17 +10611,23 @@ struct PartySelectionView: View {
     }
 
     init(initialRoster: [Chessman], initialBudget: Int,
-         initialPlayerCount: Int, initialSlot: Int,
+         initialPlayerCount: Int, initialHumanCount: Int = 1,
+         initialSlot: Int,
          roomMode: Bool = false,
-         onStart: @escaping ([Chessman], Int, Int, Int) -> Void) {
+         onStart: @escaping ([[Chessman]], Int, Int, Int, Int) -> Void) {
         self.initialRoster = initialRoster
         self.initialBudget = initialBudget
         self.initialPlayerCount = initialPlayerCount
+        self.initialHumanCount = initialHumanCount
         self.initialSlot = initialSlot
         self.roomMode = roomMode
         self.onStart = onStart
         _budget = State(initialValue: initialBudget)
-        _playerCount = State(initialValue: min(8, max(2, initialPlayerCount)))
+        let humans = roomMode
+            ? 1 : min(8, max(1, initialHumanCount))
+        _humanCount = State(initialValue: humans)
+        _playerCount = State(initialValue:
+            min(8, max(2, humans, initialPlayerCount)))
         _slot = State(initialValue: min(SaveStore.slotCount,
                                         max(1, initialSlot)))
         _selected = State(initialValue: initialRoster)
@@ -10603,13 +10701,17 @@ struct PartySelectionView: View {
             // 두고 표는 패널이 직접 그린다.
             DiceTheme.deep
             VStack(spacing: 0) {
-                RoomTopBar(status: roomMode ? "방 대전 파티" : "컴퓨터 대전") {
+                RoomTopBar(status: roomMode
+                    ? "방 대전 파티"
+                    : (humanCount > 1
+                        ? "플레이어 \(selectingHuman + 1) 파티 선택"
+                        : "컴퓨터 대전")) {
                     dismiss()
                 }
                 HStack(alignment: .top, spacing: 10) {
                     VStack(spacing: 8) {
-                        playerPanel.frame(height: 205)
-                        roomInfoPanel.frame(height: 187)
+                        playerPanel.frame(height: 181)
+                        roomInfoPanel.frame(height: 211)
                     }
                     .frame(width: 317)
                     chessmanPanel
@@ -10631,7 +10733,7 @@ struct PartySelectionView: View {
 
     private var playerPanel: some View {
         RoomPanel(title: "PLAYER") {
-            VStack(spacing: 2) {
+            VStack(spacing: 1) {
                 HStack(spacing: 4) {
                     Text("ID").frame(width: 132, alignment: .leading)
                     Text("소환").frame(width: 58)
@@ -10666,12 +10768,19 @@ struct PartySelectionView: View {
                 }
                 .frame(width: 32, height: 18)
                 Text(active
-                     ? (slot == 0 ? "주인공" : "컴퓨터\(slot)")
+                     ? (slot < humanCount
+                        ? (humanCount == 1
+                            ? "주인공" : "플레이어\(slot + 1)")
+                        : "컴퓨터\(slot - humanCount + 1)")
                      : "")
                     .lineLimit(1)
             }
             .frame(width: 132, alignment: .leading)
-            Text(active && slot == 0 ? "\(totalPoint)" : "-")
+            Text(active && slot == selectingHuman
+                 ? "\(totalPoint)"
+                 : (slot < humanRosters.count
+                    ? "\(PartyRules.totalSummonPoint(humanRosters[slot]))"
+                    : "-"))
                 .frame(width: 58)
             HStack {
                 Text(active ? "나홀로" : "")
@@ -10683,9 +10792,12 @@ struct PartySelectionView: View {
         .font(.system(size: 13, weight: .semibold))
         .foregroundStyle(.white)
         .padding(.horizontal, 6)
-        .frame(height: 16)
+        .frame(height: 14)
         .background(RoundedRectangle(cornerRadius: 5)
-            .fill(DiceTheme.panelDark.opacity(active ? 0.78 : 0.45)))
+            .fill(slot == selectingHuman && active
+                  ? DiceTheme.pink.opacity(0.55)
+                  : DiceTheme.panelDark
+                      .opacity(active ? 0.78 : 0.45)))
     }
 
     private var roomInfoPanel: some View {
@@ -10693,14 +10805,40 @@ struct PartySelectionView: View {
             VStack(alignment: .leading, spacing: 4) {
                 infoRow(label: "MAP") {
                     pill(roomMode ? "호스트 설정" : "선택한 맵", width: 82)
-                    pill(roomMode ? "방 대전" : "컴퓨터 대전", width: 118)
+                    pill(roomMode ? "방 대전"
+                         : (humanCount > 1 ? "한 기기 대전" : "컴퓨터 대전"),
+                         width: 118)
                 }
                 infoRow(label: "인원") {
-                    pill("\(playerCount)", width: 82)
+                    pill("전체 \(playerCount)명", width: 82)
                     if !roomMode {
                         Stepper("", value: $playerCount, in: 2...8)
                             .labelsHidden()
                             .controlSize(.small)
+                            .disabled(selectingHuman > 0)
+                            .onChange(of: playerCount) { count in
+                                if humanCount > count {
+                                    humanCount = count
+                                }
+                            }
+                    }
+                }
+                if !roomMode {
+                    infoRow(label: "사람") {
+                        pill("사람 \(humanCount) · CPU \(playerCount - humanCount)",
+                             width: 118)
+                        Stepper("", value: $humanCount, in: 1...8)
+                            .labelsHidden()
+                            .controlSize(.small)
+                            .disabled(selectingHuman > 0)
+                            .onChange(of: humanCount) { count in
+                                if playerCount < count {
+                                    playerCount = count
+                                }
+                                if playerCount < 2 {
+                                    playerCount = 2
+                                }
+                            }
                     }
                 }
                 infoRow(label: "스타일") {
@@ -10832,12 +10970,24 @@ struct PartySelectionView: View {
         HStack(spacing: 14) {
             Spacer()
             Button {
-                if isValid {
-                    onStart(selected, effectiveBudget, playerCount, slot)
+                guard isValid else { return }
+                if selectingHuman + 1 < humanCount {
+                    // 다음 사람이 자기 파티를 고른다.
+                    // 앞사람이 고른 체스맨은 중복 선택 불가.
+                    humanRosters.append(selected)
+                    selectingHuman += 1
+                    selected = []
+                    searchText = ""
+                } else {
+                    onStart(humanRosters + [selected],
+                            effectiveBudget, playerCount,
+                            humanCount, slot)
                     dismiss()
                 }
             } label: {
-                Text("START")
+                Text(selectingHuman + 1 < humanCount
+                     ? "플레이어 \(selectingHuman + 2) 선택"
+                     : "START")
                     .font(.system(size: 34, weight: .heavy,
                                   design: .rounded).italic())
                     .foregroundStyle(DiceTheme.pink)
@@ -10856,8 +11006,8 @@ struct PartySelectionView: View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(selected.isEmpty
-                     ? "체스맨을 골라줘. 첫 번째가 리더야."
-                     : "선택 \(selected.count)/\(PartyRules.maxRoster)명 · \(selected.map(\.name).joined(separator: ", "))")
+                     ? "플레이어 \(selectingHuman + 1) 체스맨을 골라줘. 첫 번째가 리더야."
+                     : "플레이어 \(selectingHuman + 1) 선택 \(selected.count)/\(PartyRules.maxRoster)명 · \(selected.map(\.name).joined(separator: ", "))")
                     .font(.system(size: 14))
                     .foregroundStyle(.black)
                     .lineLimit(2)
@@ -10958,6 +11108,9 @@ struct PartySelectionView: View {
     private func canAdd(_ chessman: Chessman) -> Bool {
         selected.count < PartyRules.maxRoster
             && totalPoint + chessman.summonPoint <= effectiveBudget
+            && !humanRosters.contains(where: {
+                $0.contains(chessman)
+            })
     }
 
     private func abilityName(_ chessman: Chessman) -> String {

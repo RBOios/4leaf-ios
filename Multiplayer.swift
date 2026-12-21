@@ -5037,7 +5037,8 @@ struct RoomLobbyView: View {
                 initialBudget: settings.budget,
                 initialPlayerCount: settings.playerCount,
                 initialSlot: 1,
-                roomMode: true) { roster, _, _, _ in
+                roomMode: true) { rosters, _, _, _, _ in
+                let roster = rosters.first ?? []
                 myRoster = roster
                 session.updateParty(rosterIDs: roster.map(\.id))
             }

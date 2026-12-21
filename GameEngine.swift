@@ -6736,9 +6736,15 @@ struct GameSaveSnapshot: Codable {
         guard (2...8).contains(players.count) else {
             return "인원수가 범위를 벗어났어"
         }
-        // 오프라인 저장은 0번 사람 + 나머지 컴퓨터다.
-        guard players[0].kind == .human,
-              players.dropFirst().allSatisfy({ $0.kind == .computer })
+        // 오프라인 저장은 앞쪽 사람 1~8명 + 나머지
+        // 컴퓨터다(한 기기 다인전 포함). 원격 종류나
+        // 컴퓨터 뒤에 사람이 끼면 깨진 저장이다.
+        let humanCount = players.prefix(while: {
+            $0.kind == .human
+        }).count
+        guard humanCount >= 1,
+              players.dropFirst(humanCount)
+                  .allSatisfy({ $0.kind == .computer })
         else { return "플레이어 종류가 깨졌어" }
         guard (1...1_000_000).contains(engine.turn) else {
             return "턴 정보가 깨졌어"

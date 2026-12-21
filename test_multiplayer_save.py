@@ -138,6 +138,7 @@ def test_swift_sources():
         "extension GameEngine.Continuation: Codable",
         "struct GameSaveSnapshot: Codable",
         "func validationError",
+        "players.prefix(while:",
         "excluding: Set<Int>",
         "displayName",
         "bestGoalDistance",
@@ -148,6 +149,15 @@ def test_swift_sources():
         "func persistSave()", "resumeGame(slot:",
         "playerColor",
         "value: $playerCount, in: 2...8",
+        # 한 기기 다인전: 사람 1~8명 + CPU로 전체
+        # 2~8명, 사람마다 파티를 차례로 고르고 차례인
+        # 사람이 직접 조작한다.
+        "value: $humanCount, in: 1...8",
+        "humanRosters.append(selected)",
+        "selectingHuman += 1",
+        "Array(repeating: .human, count: humanCount)",
+        "shown.players[current].kind == .human",
+        "lastHumanPlayerID = current",
         "SaveStore.delete(slot: saveSlot)",
         "options: [.atomic]",
         "resumeSlot = slot",

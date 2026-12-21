@@ -336,7 +336,7 @@ def main():
             and fit_image.height < aura_image.height)
     check("각성 패배 오라 자세 맞춤", all(defeat_fits))
     # 나야트레이: 원작에 없는 추가 체스맨. SpriteCode
-    # 1277 원본 프레임만 쓰고, 공격 028~035, 대기 정면
+    # 1277 원본 프레임만 쓰고, 공격 031~035, 대기 정면
     # 036~038, 전투 옆 대기 018~020을 오르락내리락
     # 반복해 숨쉬듯이 보인다. 효과음은 흑태자 2179
     # 원본을 2배속으로 줄인 312를 빠르게 세 번 낸다.
@@ -359,22 +359,21 @@ def main():
           [frame for frame, _ in NAYA_SLOTS[3][0]] == list(range(3, 9))
           and [frame for frame, _ in NAYA_SLOTS[4][0]] == list(range(21, 27))
           and [frame for frame, _ in NAYA_SLOTS[5][0]] == list(range(39, 45)))
-    # 원본 옆 대기 018~020·패배 052는 오른쪽, 걷기
-    # 021~026·공격 035는 왼쪽을 본다. 027은 고개를
-    # 푹 숙이는 자세라 걷기 반복에서 뺐다. 주사위 옆 슬롯
-    # 규격(왼쪽)에 맞춰 오른쪽 프레임만 뒤집는다.
-    # 걷기를 뒤집으면 맵에서 거꾸로 걷는다.
-    check("나야트레이 거울상은 오른쪽 프레임만",
-          MIRRORED_FRAMES == {18, 19, 20, 52})
-    check("나야트레이 공격 028~035+흑태자 소리 빠르게 세 번",
-          [frame for frame, _ in NAYA_SLOTS[12][0]] == list(range(28, 36))
+    # frame_018 원본이 오른쪽 전투 자세, 그 거울상이
+    # 왼쪽 전투 자세다. 앱이 왼쪽 진영만 뒤집으므로
+    # pak에 넣을 때 미리 뒤집으면 양쪽이 바뀐다.
+    # 027은 고개를 푹 숙이는 자세라 걷기에서 뺐다.
+    check("나야트레이 거울상 변환 없음",
+          MIRRORED_FRAMES == set())
+    check("나야트레이 공격 031~035+흑태자 소리 빠르게 세 번",
+          [frame for frame, _ in NAYA_SLOTS[12][0]] == list(range(31, 36))
           and SOURCE_ATTACK_SOUND == 2179
           and ATTACK_SOUND == 312
           and ATTACK_SOUND_SPEED == 2.0
-          and ATTACK_SOUND_TICKS == (9, 15, 21)
-          and NAYA_SLOTS[12][2] == [(9, 14, 312), (15, 14, 312),
-                                    (21, 14, 312)]
-          and [t for _, t in NAYA_SLOTS[12][0]] == [3, 3, 2, 1, 3, 1, 2, 15]
+          and ATTACK_SOUND_TICKS == (4, 8, 12)
+          and NAYA_SLOTS[12][2] == [(4, 14, 312), (8, 14, 312),
+                                    (12, 14, 312)]
+          and [t for _, t in NAYA_SLOTS[12][0]] == [3, 4, 2, 3, 15]
           and NAYA_SLOTS[13][0] == [(18, 24)])
     naya_frames = load_pc_frames(
         Path(__file__).parents[1] / "ios-port/custom/"
