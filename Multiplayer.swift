@@ -5578,10 +5578,11 @@ struct RoomLobbyView: View {
                 } label: {
                     ZStack {
                         DiceResourceImage(
-                            entry: "Gif/D1BtnStart.gif", upscale2x: true,
+                            entry: "Gif/D1BtnStart.gif",
                             crop: CGRect(x: canStart ? 380 : 0,
                                          y: 0, width: 190,
-                                         height: 36))
+                                         height: 36),
+                            upscale2x: true)
                             .scaledToFit()
                             .frame(width: 150, height: 34)
                         if store.uiImage(entry: "Gif/D1BtnStart.gif")

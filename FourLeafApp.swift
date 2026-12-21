@@ -10614,11 +10614,12 @@ struct ChessmanTableRow: View {
                 // 마지막 열은 원본 속성 아이콘이다.
                 DiceResourceImage(
                     entry: "Gif/Attribute.gif",
-                    chroma: .purple, upscale2x: true,
+                    chroma: .purple,
                     crop: CGRect(
                         x: 0,
                         y: CGFloat(chessman.attribute.rawValue * 22),
-                        width: 20, height: 22))
+                        width: 20, height: 22),
+                    upscale2x: true)
                     .frame(width: 20, height: 22)
             }
         }
