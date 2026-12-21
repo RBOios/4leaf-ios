@@ -3652,7 +3652,7 @@ struct BoardView: View {
     @AppStorage("avatarIndex") private var localAvatarIndex = 0
     // 한 기기 다인전에서 사람마다 고른 아바타(쉼표 구분).
     @AppStorage("humanAvatarIndices")
-    private var humanAvatarIndicesRaw = 
+    private var humanAvatarIndicesRaw = ""
     @AppStorage(Upscale2xSetting.key)
     private var upscale2xEnabled = true
     @State private var lastRoster: [Chessman] = []
@@ -6443,8 +6443,63 @@ struct BoardView: View {
         displayPositions = positions
     }
 
+    // 끊긴 말판 구간은 원본 MVE에서 실제 발판 ->
+    // 더미 연결 노드(연결종류 12, 더미 타일, 진입
+    // 0칸) -> 방향값 12 도착 노드 순서다(도달 가능
+    // 끊긴 진입 139개 전부 더미 연결 노드에서 온다).
+    // 구간을 따로 재생하면 체스맨이 실제 발판 끝을
+    // 지나 발판 없는 더미 중심까지 불투명하게 걸어간
+    // 뒤에야 허공에서 사라져, 발판 끝에서 사라지는
+    // 모습이 되지 않는다. 더미를 거치는 연속 이동은
+    // 한 구간으로 합쳐 실제 발판 끝자락에서 페이드
+    // 아웃하고 다음 발판 중심에서 페이드 인하게 한다.
+    // 후퇴도 마찬가지로 더미를 거치면 한 구간으로
+    // 합쳐 실제 발판 중심에서 나타난다.
+    private func coalescingDummyMoves(
+        _ events: [GameEvent]) -> [GameEvent] {
+        guard let graph else { return events }
+        var merged: [GameEvent] = []
+        for event in events {
+            guard let last = merged.last,
+                  let first = last.presentation,
+                  let second = event.presentation,
+                  first.kind == second.kind,
+                  first.kind == .move
+                    || first.kind == .retreat,
+                  first.player == second.player,
+                  first.unitID == second.unitID,
+                  let from = first.from,
+                  let middle = first.to,
+                  second.from == middle,
+                  let to = second.to,
+                  graph.contains(middle)
+            else {
+                merged.append(event)
+                continue
+            }
+            let middleNode = graph.node(middle)
+            guard middleNode.linkType == 12,
+                  middleNode.tile == .dummy
+            else {
+                merged.append(event)
+                continue
+            }
+            merged[merged.count - 1] = GameEvent(
+                id: event.id, text: event.text,
+                sound: event.sound ?? last.sound,
+                presentation: PresentationEvent(
+                    kind: second.kind,
+                    player: second.player,
+                    unitID: second.unitID,
+                    from: from, to: to,
+                    label: second.label))
+        }
+        return merged
+    }
+
     @MainActor
-    private func playSteps(_ events: [GameEvent]) async {
+    private func playSteps(_ rawEvents: [GameEvent]) async {
+        let events = coalescingDummyMoves(rawEvents)
         // 한 행동 안에서 전투가 연달아 이어질 수 있다.
         // 예: 리치와 14대14 동점 재대결로 이긴 뒤 랜덤
         // 타일 4칸 전진 중 아지다하카와 다시 전투가
@@ -7243,6 +7298,9 @@ struct BoardView: View {
         }
         let farStep = abs(toNode.x - fromNode.x) > 1
             || abs(toNode.y - fromNode.y) > 1
+        let stepDistance = Double(hypot(
+            toCenter.x - fromCenter.x,
+            toCenter.y - fromCenter.y))
         let isGap: Bool
         switch presentation.kind {
         case .move:
@@ -7252,9 +7310,6 @@ struct BoardView: View {
         default:
             isGap = false
         }
-        let stepDistance = Double(hypot(
-            toCenter.x - fromCenter.x,
-            toCenter.y - fromCenter.y))
         let duration: Double
         let bigFade: Bool
         switch presentation.kind {
@@ -11213,7 +11268,7 @@ struct PartySelectionView: View {
     }
     @AppStorage("avatarIndex") private var avatarIndex = 0
     @AppStorage("humanAvatarIndices")
-    private var humanAvatarIndicesRaw = 
+    private var humanAvatarIndicesRaw = ""
     @AppStorage(Upscale2xSetting.key)
     private var upscale2xEnabled = true
 
