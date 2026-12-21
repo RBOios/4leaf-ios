@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""다인전 파티 중복 방지와 이어하기 저장 스키마 검증.
+"""다인전 파티 구성과 이어하기 저장 스키마 검증.
 
 Swift 컴파일러가 로컬에 없어 Swift 코드 자체는 실행하지 못한다.
 대신 (1) 실제 CHR 데이터로 컴퓨터 파티 구성 정책(예산/역할/제외)을
@@ -158,6 +158,12 @@ def test_swift_sources():
         "Array(repeating: .human, count: humanCount)",
         "shown.players[current].kind == .human",
         "lastHumanPlayerID = current",
+        # 사람끼리 전투 ABILITY 칸은 결정 차례가 넘어간 것만으로
+        # 바뀌지 않고, 상대가 실제로 ROLL을 누를 때 바뀐다.
+        "private var abilityPanelPlayerID: Int",
+        "@State private var battleAbilityPlayerID: Int?",
+        "let player = engine.players[abilityPanelPlayerID]",
+        "battleAbilityPlayerID = player",
         "SaveStore.delete(slot: saveSlot)",
         "options: [.atomic]",
         "resumeSlot = slot",
@@ -178,6 +184,21 @@ def test_swift_sources():
         "                            .aspectRatio(800.0 / 600.0,",
     ]:
         assert needle in app, f"앱에 없음: {needle}"
+    # 플레이어끼리는 같은 체스맨을 중복 선택할 수 있고,
+    # 한 파티 안 중복만 막는다. 저장/방 검증의 중복
+    # 검사도 플레이어(파티) 안에서만 한다.
+    assert "!selected.contains(chessman)" in app
+    assert "humanRosters.contains(where:" not in app
+    assert app.count("플레이어끼리는 같은 체스맨을 중복") == 1
+    selector = app.split("private func selectorPanel")[1].split(
+        "private func abilitySelectorFrame")[0]
+    assert "engine.players[abilityPanelPlayerID]" in selector
+    assert "engine.players[localPlayerID]" not in selector
+    battle_roll = app.split("private func battleRollPressed()")[1].split(
+        "private func battleSideName")[0]
+    assert "battleAbilityPlayerID = player" in battle_roll
+    assert engine.count(
+        "플레이어끼리는 같은 체스맨을 중복 선택할 수") == 1
     assert ".navigationDestination(item:" not in app, \
         "iOS 17 전용 navigationDestination(item:) 사용"
     assert "confirmationDialog" not in app, \
@@ -214,6 +235,8 @@ def test_swift_sources():
         "settings.style == .team",
     ]:
         assert needle in multi, f"방 검증에 없음: {needle}"
+    assert multi.count(
+        "플레이어끼리는 같은 체스맨을 중복 선택할 수") == 2
     # 게스트 패스워드를 UserDefaults 평문으로 쓰지 않는다.
     assert 'defaults.set(guestPassword' not in multi
     print("Swift 소스 정적 확인: 직렬화/슬롯/인원 설정 선언 존재")

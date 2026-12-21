@@ -3227,7 +3227,7 @@ struct BoardView: View {
     // 이 기기가 지금 조작하는 플레이어. 방에서는 호스트 0 /
     // 게스트 슬롯이고, 오프라인 한 기기 다인전에서는 지금
     // 결정 차례인 사람이다. 컴퓨터 차례에는 마지막으로
-    // 조작한 사람의 손패/ABILITY를 그대로 보여준다(컴퓨터
+    // 조작한 사람의 손패를 그대로 보여준다(컴퓨터
     // 손패를 보여주지 않는다). 연출 중에는 행동 전
     // 스냅샷 기준으로 잡아 다음 사람 손패가 연출 도중에
     // 먼저 뜨지 않게 한다.
@@ -3248,6 +3248,56 @@ struct BoardView: View {
             $0.kind == .human
         })?.id ?? 0
     }
+
+    // 우측 하단 ABILITY 칸 표시 주체. 조작 권한(localPlayerID)과
+    // 분리한다. 한 기기에서 사람끼리 전투하면 공격 측이 ROLL을
+    // 누른 뒤 방어 측 차례가 돼도, 방어 측이 실제로 ROLL을
+    // 누르기 전까지는 공격 측 체스맨을 그대로 보여준다
+    // (2026-12-21 사용자 지시, 실기기 사진). 방어 측이 누르는
+    // 순간 방어 측으로 바뀌고, 대응 카드 단계와 동점 재대결도
+    // 마지막으로 ROLL을 누른 사람 기준으로 유지한다. 손패·카드
+    // 선택·ROLL 권한은 기존대로 지금 결정 차례인 사람 기준이다.
+    private var abilityPanelPlayerID: Int {
+        guard !isRoomGame, let shown = presentationEngine else {
+            return localPlayerID
+        }
+        if let id = battleAbilityPlayerID,
+           shown.players.indices.contains(id),
+           shown.players[id].kind == .human,
+           battleScreen != nil || isAwaitingBattle(shown) {
+            return id
+        }
+        // 이어하기처럼 전투 중간 상태로 들어와 마지막으로 누른
+        // 사람을 모르면 단계에서 역산한다. 굴리기 전이면 공격
+        // 측, 굴린 뒤 대응 결정이면 직전에 누른 반대쪽이다.
+        if case .awaitingBattle(let player, let context) = shown.phase,
+           let id = initialBattleAbilityPlayerID(
+               engine: shown, attacker: context.attacker,
+               defender: context.defenderPlayer,
+               stage: context.stage, decisionPlayer: player) {
+            return id
+        }
+        return localPlayerID
+    }
+
+    private func initialBattleAbilityPlayerID(
+        engine: GameEngine, attacker: Int, defender: Int?,
+        stage: BattleContext.Stage, decisionPlayer: Int
+    ) -> Int? {
+        guard !isRoomGame, let defender,
+              engine.players.indices.contains(attacker),
+              engine.players.indices.contains(defender),
+              engine.players[attacker].kind == .human,
+              engine.players[defender].kind == .human
+        else { return nil }
+        switch stage {
+        case .preRoll:
+            return attacker
+        case .response:
+            return decisionPlayer == attacker ? defender : attacker
+        }
+    }
+
     // 오프라인에서 사람 승자가 있으면 패배 BGM/YOU LOSE를
     // 띄우지 않는다. 방에서는 내 팀 기준 그대로다.
     private func localSideWon(_ engine: GameEngine) -> Bool {
@@ -3309,6 +3359,9 @@ struct BoardView: View {
     @State private var diceOverlay: DiceOverlayState?
     @State private var bannerText: String?
     @State private var battleScreen: BattleScreenState?
+    // 사람끼리 전투에서 마지막으로 ROLL을 누른 사람.
+    // 우측 하단 ABILITY 칸 표시 전용이다.
+    @State private var battleAbilityPlayerID: Int?
     @State private var selectedBattleCardID: Int?
     // 전투가 끝나는 행동에서 캡처한 최종 합계/결과 문구.
     // 결과 표시 단계에서 화면에 반영한다.
@@ -3514,8 +3567,13 @@ struct BoardView: View {
         }
         .sheet(isPresented: $showingAbilities) {
             if let engine {
-                AbilityView(engine: engine, player: localPlayerID,
-                            unit: selectedUnit) { action in
+                let panelPlayer = abilityPanelPlayerID
+                AbilityView(
+                    engine: engine, player: panelPlayer,
+                    unit: panelPlayer == localPlayerID
+                        ? selectedUnit
+                        : engine.players[panelPlayer]
+                            .activeUnitIndex) { action in
                     apply(action)
                 }
             }
@@ -4519,7 +4577,12 @@ struct BoardView: View {
             .frame(width: 88, height: 13)
             .offset(x: 4, y: height - 13)
         }
-        .frame(width: 96, height: height)
+        // ZStack 자체 높이는 아바타 틀 92라, 카드 높이
+        // 104.5 틀에 가운데 정렬하면 전체가 6.25 아래로
+        // 밀려 이름 바 아랫부분이 잘린다(2026-12-21
+        // 실기기 사진). 위쪽에 붙여 이름 바가 카드
+        // 맨 아래에 온전히 들어가게 한다.
+        .frame(width: 96, height: height, alignment: .topLeading)
         .overlay(Rectangle().stroke(
             isCurrent ? DiceTheme.pink : Color.clear,
             lineWidth: 3))
@@ -4822,7 +4885,7 @@ struct BoardView: View {
             }
             .offset(x: 1, y: 24)
             if let engine = presentationEngine {
-                let player = engine.players[localPlayerID]
+                let player = engine.players[abilityPanelPlayerID]
                 // ABILITY 칸은 선택한 말의 합류 멤버만이 아니라
                 // 자기 파티 체스맨을 보여준다. 두 명을 넣으면
                 // 합류 전이어도 두 칸에 모두 나온다(빌드 #37
@@ -5644,6 +5707,7 @@ struct BoardView: View {
         diceOverlay = nil
         bannerText = nil
         battleScreen = nil
+        battleAbilityPlayerID = nil
         store.audio.cancelQueuedCues()
         selectedBattleCardID = nil
         pendingBattleTotals = nil
@@ -5898,6 +5962,7 @@ struct BoardView: View {
                 diceOverlay = nil
                 bannerText = nil
                 battleScreen = nil
+                battleAbilityPlayerID = nil
                 selectedBattleCardID = nil
                 pendingBattleTotals = nil
                 pendingBattleResult = nil
@@ -6366,9 +6431,12 @@ struct BoardView: View {
                 store.audio.playBattleDice()
                 for dieIndex in finalRolls.indices {
                     if skipRequested { return }
-                    // 소리 2125는 약 1.36초라 확정 구간이
-                    // 길면 두 주사위마다 다시 낸다.
-                    if dieIndex > 0, dieIndex % 2 == 0 {
+                    // 주사위마다 소리 2125를 낸다. 두 개마다
+                    // 내면 하나 나오고 하나 빠지는 것처럼
+                    // 들린다(2026-12-21 실기기 영상). 소리는
+                    // 약 1.36초라 확정 간격 0.96초에서 살짝
+                    // 겹치지만 효과음 플레이어가 겹쳐 재생한다.
+                    if dieIndex > 0 {
                         store.audio.playBattleDice()
                     }
                     await wait(0.96)
@@ -7038,11 +7106,28 @@ struct BoardView: View {
             // 마지막 전투라 앞 전투에 쓰면 안 된다.
             if battleScreen?.matches(presentation) != true {
                 battleScreen = fromEvent
+                battleAbilityPlayerID = engine.flatMap {
+                    initialBattleAbilityPlayerID(
+                        engine: $0, attacker: fromEvent.attacker,
+                        defender: fromEvent.defenderPlayer,
+                        stage: .preRoll,
+                        decisionPlayer: fromEvent.attacker)
+                }
             }
             return
         }
         if battleScreen == nil {
             battleScreen = makeBattleScreenFromPhase()
+            if let engine,
+               case .awaitingBattle(let player, let context)
+                   = engine.phase {
+                battleAbilityPlayerID =
+                    initialBattleAbilityPlayerID(
+                        engine: engine, attacker: context.attacker,
+                        defender: context.defenderPlayer,
+                        stage: context.stage,
+                        decisionPlayer: player)
+            }
         }
     }
 
@@ -7384,6 +7469,7 @@ struct BoardView: View {
                 defeatedKeeperIDsDuringPlayback.insert(keeperID)
             }
             battleScreen = nil
+            battleAbilityPlayerID = nil
             store.audio.cancelQueuedCues()
             selectedBattleCardID = nil
         } else {
@@ -7402,6 +7488,7 @@ struct BoardView: View {
     private func syncBattleScreenAfterPlayback() {
         guard let engine else {
             battleScreen = nil
+            battleAbilityPlayerID = nil
             return
         }
         if isAwaitingBattle(engine) {
@@ -7417,6 +7504,7 @@ struct BoardView: View {
         } else if battleScreen != nil {
             // 건너뛰기 등으로 결과 단계를 못 본 경우 바로 닫는다.
             battleScreen = nil
+            battleAbilityPlayerID = nil
             selectedBattleCardID = nil
             pendingBattleTotals = nil
             pendingBattleResult = nil
@@ -7428,9 +7516,19 @@ struct BoardView: View {
     // 눌린 것처럼 진행된다(runComputerTurns).
     private func battleRollPressed() {
         guard !isAnimating, canDecide, let engine,
-              case .awaitingBattle(let player, _) = engine.phase,
+              case .awaitingBattle(let player, let context)
+                  = engine.phase,
               player == localPlayerID
         else { return }
+        // 사람끼리 전투면 누른 순간 ABILITY 칸이 누른 사람
+        // 체스맨으로 바뀐다. 상대 차례가 됐다는 이유만으로는
+        // 바뀌지 않는다.
+        if initialBattleAbilityPlayerID(
+            engine: engine, attacker: context.attacker,
+            defender: context.defenderPlayer,
+            stage: context.stage, decisionPlayer: player) != nil {
+            battleAbilityPlayerID = player
+        }
         battleScreen?.rollPressed = true
         let cardID = selectedBattleCardID
         selectedBattleCardID = nil
@@ -9001,6 +9099,7 @@ struct BoardView: View {
                 ? $0 : nil
         } ?? 0
         selectedUnit = 0
+        battleAbilityPlayerID = nil
         syncDisplayPositions()
         markBoardEntry(skipEntry: true,
                        elapsedSeconds: snapshot.elapsedSeconds)
@@ -9038,6 +9137,7 @@ struct BoardView: View {
         lastPlayerCount = parties.count
         lastRoster = parties[localPlayerID]
         selectedUnit = 0
+        battleAbilityPlayerID = nil
         // 양쪽 엔진이 완전히 같아야 체크섬이 맞으므로 사람 둘 다
         // .human으로 두고, 조작 권한은 localPlayerID로 가른다.
         engine = GameEngine(

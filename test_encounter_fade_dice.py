@@ -698,6 +698,25 @@ def test_mve_link_node_full_numbering():
     assert merges == 66, merges
 
 
+
+def test_battle_entry_sound_once():
+    """전투 진입 1841은 전투 시작 이벤트에서 한 번만 난다.
+
+    조우 로그(연출 없음)에도 .battle을 붙이면 연출 뒤
+    trailing cue로 같은 소리가 0.05초 뒤 겹쳐 펑 소리가
+    커진다(2026-12-21 실기기 영상 20~21초).
+    """
+    engine = (Path(__file__).parent / "GameEngine.swift").read_text(
+        encoding="utf-8") if (Path(__file__).parent / "GameEngine.swift").exists() else (
+        Path(__file__).parents[2] / "repo/GameEngine.swift").read_text(
+            encoding="utf-8")
+    assert 'log("싸움 타일에서 강제 전투")' in engine
+    assert 'log("싸움 타일에서 강제 전투", sound: .battle)' not in engine
+    assert ': "상대 체스맨과 같은 칸에 착지, 전투")' in engine
+    assert '아레나 타일", sound: .battle' not in engine
+    assert engine.count('sound: .battle,\n            presentation: battleStart') == 1
+
+
 def main():
     test_duplicate_coords_exist()
     test_placed_monsters_in_dmo()
@@ -710,6 +729,7 @@ def main():
     test_swift_source()
     test_placed_monster_victory_stops_movement()
     test_opponent_passing_vs_landing()
+    test_battle_entry_sound_once()
     print("test_encounter_fade_dice: 전부 통과")
     return 0
 

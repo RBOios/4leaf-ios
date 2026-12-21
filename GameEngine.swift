@@ -4357,7 +4357,9 @@ struct GameEngine {
                 return
             }
         case .arena:
-            log("\(name(player)) 아레나 타일", sound: .battle,
+            // 전투 시작 이벤트가 .battle 소리를 내므로
+            // 아레나 안내에서 같은 소리를 겹치지 않는다.
+            log("\(name(player)) 아레나 타일",
                 presentation: present(.tile, player: player,
                                       label: "아레나"))
         default:
@@ -4579,7 +4581,10 @@ struct GameEngine {
         if tile(at: players[player].position) == .arena,
            let opponent = arenaCandidates.first(where: { $0.forced })
             ?? arenaCandidates.first {
-            log("싸움 타일에서 강제 전투", sound: .battle)
+            // 전투 시작 이벤트에서만 .battle 소리를 낸다.
+            // 조우 로그에도 붙이면 연출 뒤 trailing cue로
+            // 같은 1841이 0.05초 뒤 겹쳐 펑 소리가 커진다.
+            log("싸움 타일에서 강제 전투")
             // 지나는 중이면 남은 이동은 취소된다. 단 이동을
             // 시작하는 칸의 아레나 전투에서 이기면 아직
             // 굴린 칸을 하나도 안 쓴 상태라 남은 이동을 잇는다.
@@ -4617,8 +4622,7 @@ struct GameEngine {
                     ? "Raider 어빌리티로 강제 전투"
                     : opponent.forced
                         ? "Keeper 어빌리티로 강제 전투"
-                        : "상대 체스맨과 같은 칸에 착지, 전투",
-                sound: .battle)
+                        : "상대 체스맨과 같은 칸에 착지, 전투")
             startBattle(
                 attacker: player,
                 defenderPlayer: opponent.player,
