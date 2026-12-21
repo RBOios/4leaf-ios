@@ -549,7 +549,10 @@ def test_swift_source():
     assert "if p < 0.37" in swift
     assert "if p < 0.58" in swift
     assert "if p < 0.79" in swift
-    assert "min(raw, 0.37)" in swift
+    # 사라짐·나타남 동안 제자리 발 동작이 계속되므로
+    # 걷기 위상을 끝자락 도달 시점에 고정하지 않는다.
+    assert "min(raw, 0.37)" not in swift
+    assert "segment.fade\n                                ? elapsed" in swift
     # 칸 이동 소리는 없다. 3000은 주사위 착지 전용이다.
     assert "sound: .move" not in engine
     # 일반 상대는 통과, 착지/강제만 전투다.

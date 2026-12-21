@@ -2809,7 +2809,8 @@ enum GameLogStore {
             if !presentation.rolls.isEmpty {
                 line += " rolls=\(presentation.rolls)"
             }
-            if !presentation.secondaryRolls.isEmpty {
+            if !presentation.secondaryRolls.isEmpty,
+               presentation.battleRollSide != 0 {
                 line += " vs \(presentation.secondaryRolls)"
             }
             line += "]"
@@ -3239,6 +3240,12 @@ struct MoveSegment {
     // fade가 false인 구간은 연속 걷기/카메라
     // 이동 전용이다.
     var fade: Bool = false
+    // 끊긴 구간은 다음 발판 중심에서 제자리 발 동작을
+    // 하며 서서히 나타나고, 완전히 불투명해진 뒤에도
+    // 바로 걷지 않는다. 제자리 발 동작으로 잠깐
+    // 서 있다가 다음 이동을 시작한다
+    // (2026-12-22 사용자 정정).
+    static let gapFadeInHold: Double = 0.24
     // 워프/시작 귀환은 중심에서 더 길고 크게 사라졌다
     // 나타난다(끝자락 걷기 없음).
     var bigFade: Bool = false
@@ -3475,7 +3482,15 @@ struct BattleScreenState {
         keeperName = context.keeperName
         keeperDefenseDice = context.keeperDefenseDice
         keeperObjectID = context.keeperObjectID
-        if context.stage == .response {
+        if context.stage == .defenderRoll {
+            // 왼쪽(덮친 쪽) 공개가 끝난 상태로 들어온 경우다.
+            // 오른쪽 합계는 아직 00이고 주사위는 자리표시다.
+            attackDice = context.attackRolls
+            attackTotal = context.attackTotal
+            attackCountUp = Double(max(
+                0, context.attackTotal
+                    - (context.attackSupportTotal ?? 0)))
+        } else if context.stage == .response {
             attackDice = context.attackRolls
             defenseDice = context.defenseRolls
             attackTotal = context.attackTotal
@@ -3613,6 +3628,10 @@ struct BoardView: View {
         else { return nil }
         switch stage {
         case .preRoll:
+            return attacker
+        case .defenderRoll:
+            // 왼쪽 공개 뒤 오른쪽 ROLL 전이라 마지막으로
+            // 굴린 공격 측을 그대로 보여준다.
             return attacker
         case .response:
             return decisionPlayer == attacker ? defender : attacker
@@ -5944,7 +5963,13 @@ struct BoardView: View {
     @ViewBuilder
     private func battlePanel(engine: GameEngine, player: Int,
                              context: BattleContext) -> some View {
-        if context.stage == .response {
+        if context.stage == .defenderRoll {
+            Text(player == localPlayerID
+                 ? "\(engine.players[player].displayName) · ROLL을 눌러"
+                 : "\(engine.players[player].displayName) 전투 차례")
+                .font(.system(size: 13))
+                .foregroundStyle(.white)
+        } else if context.stage == .response {
             Text("전투 합계 \(context.attackTotal) vs \(context.defenseTotal)")
                 .font(.system(size: 13, weight: .bold))
                 .foregroundStyle(.white)
@@ -5975,7 +6000,7 @@ struct BoardView: View {
         }
         let current = engine.currentPlayer ?? 0
         if case .awaitingBattle(_, let context) = engine.phase {
-            let stage = context.stage == .preRoll ? "주사위 굴리기 전" : "주사위 결과"
+            let stage = context.stage == .preRoll ? "주사위 굴리기 전" : context.stage == .defenderRoll ? "방어 측 주사위 대기" : "주사위 결과"
             return "\(engine.turn)턴 · 전투 · \(stage)"
         }
         if case .awaitingJoin = engine.phase {
@@ -6217,6 +6242,7 @@ struct BoardView: View {
         // 캡처하면 연달아 이어진 앞 전투 결과가 덮인다.
         if !newEvents.contains(where: {
             $0.presentation?.kind == .dice
+                && $0.presentation?.battleRollSide != 0
                 && !($0.presentation?.secondaryRolls.isEmpty
                      ?? true)
         }) {
@@ -6550,7 +6576,10 @@ struct BoardView: View {
                 continue
             }
             let isBattleDice = presentation.kind == .dice
-                && !presentation.secondaryRolls.isEmpty
+                && (presentation.battleRollSide != nil
+                    || !presentation.secondaryRolls.isEmpty)
+            let isDefenderBattleDice = isBattleDice
+                && presentation.battleRollSide != 0
             if battleScreen != nil, playedBattleDice,
                !battleOutcomeShown {
                 if isBattleDice {
@@ -6605,7 +6634,7 @@ struct BoardView: View {
                 store.audio.play(sound)
             }
             await playStep(presentation)
-            if isBattleDice {
+            if isDefenderBattleDice {
                 playedBattleDice = true
                 battleOutcomeShown = false
                 captureBattleOutcomeSegment(
@@ -6654,7 +6683,8 @@ struct BoardView: View {
             if let next = event.presentation,
                next.kind == .battle
                 || (next.kind == .dice
-                    && !next.secondaryRolls.isEmpty) {
+                    && (next.battleRollSide != nil
+                        || !next.secondaryRolls.isEmpty)) {
                 break
             }
             if let totals = Self.parseBattleTotals(event.text) {
@@ -6722,7 +6752,8 @@ struct BoardView: View {
     @MainActor
     private func playDice(_ presentation: PresentationEvent) async {
         bannerText = nil
-        if !presentation.secondaryRolls.isEmpty {
+        if presentation.battleRollSide != nil
+            || !presentation.secondaryRolls.isEmpty {
             await playBattleDice(presentation)
             return
         }
@@ -6789,29 +6820,38 @@ struct BoardView: View {
     ) async {
         ensureBattleScreen(presentation: presentation)
         guard var battle = battleScreen else { return }
-        // 동점 다시 굴리기면 합계를 00으로 되돌리고 같은 순서를
-        // 다시 재생한다(엔진이 자동으로 다시 굴린 상태다).
-        battle.attackDice = Array(
-            repeating: 1, count: presentation.rolls.count)
-        battle.defenseDice = Array(
-            repeating: 1, count: presentation.secondaryRolls.count)
-        battle.attackTotal = nil
-        battle.defenseTotal = nil
-        battle.attackCountUp = 0
-        battle.defenseCountUp = 0
-        battle.attackRisingTotal = nil
-        battle.defenseRisingTotal = nil
-        battle.attackRisingStartedAt = nil
-        battle.defenseRisingStartedAt = nil
-        battle.deathSide = nil
-        battle.deathStartedAt = nil
-        battle.bonusStartedAt = nil
-        battle.bonusSide = nil
-        battle.bonusValue = nil
-        battle.bonusShown = false
-        battle.resultWinSide = nil
-        battle.resultText = nil
-        battle.bannerText = nil
+        // 공개는 왼쪽(덮친 쪽, side 0) 먼저, 오른쪽(방어 측,
+        // side 1)은 그쪽 ROLL 뒤에 따로 재생한다. 구버전
+        // 이벤트(battleRollSide 없음)는 양쪽을 한 번에 재생한다.
+        let sides = presentation.battleRollSide.map { [$0] }
+            ?? [battleFirstSide(battle),
+                1 - battleFirstSide(battle)]
+        if sides.contains(0) {
+            // 동점 다시 굴리기면 합계를 00으로 되돌리고 같은
+            // 순서를 다시 재생한다.
+            battle.attackDice = Array(
+                repeating: 1, count: presentation.rolls.count)
+            battle.defenseDice = Array(
+                repeating: 1,
+                count: presentation.secondaryRolls.count)
+            battle.attackTotal = nil
+            battle.defenseTotal = nil
+            battle.attackCountUp = 0
+            battle.defenseCountUp = 0
+            battle.attackRisingTotal = nil
+            battle.defenseRisingTotal = nil
+            battle.attackRisingStartedAt = nil
+            battle.defenseRisingStartedAt = nil
+            battle.deathSide = nil
+            battle.deathStartedAt = nil
+            battle.bonusStartedAt = nil
+            battle.bonusSide = nil
+            battle.bonusValue = nil
+            battle.bonusShown = false
+            battle.resultWinSide = nil
+            battle.resultText = nil
+            battle.bannerText = nil
+        }
         battle.glowSide = nil
         battle.glowMemberID = nil
         battle.glowStartedAt = nil
@@ -6819,7 +6859,7 @@ struct BoardView: View {
         battleScreen = battle
 
         let firstSide = battleFirstSide(battle)
-        for side in [firstSide, 1 - firstSide] {
+        for side in sides {
             if skipRequested { return }
             // 캐릭터 앞에 작은 빛이 나타났다 사라진 뒤에만
             // 공격 모션을 취한다(video3/battle-light.mp4:
@@ -6975,8 +7015,10 @@ struct BoardView: View {
             await wait(0.25)
         }
         // 양쪽 주사위 합이 나온 뒤에야 파티 지력 지원이
-        // 붙는다. 결과 확정 때까지 미루지 않는다.
-        await playBattleSupport(firstSide: firstSide)
+        // 붙는다. 왼쪽 공개만으로는 지원 연출을 하지 않는다.
+        if sides.contains(1) {
+            await playBattleSupport(firstSide: firstSide)
+        }
         battleScreen?.rollPressed = false
     }
 
@@ -7334,10 +7376,17 @@ struct BoardView: View {
         let targetOffset = followTarget(for: toCenter) ?? offset
         // 연속 칸 이동은 이전 구간 종료 시각에 바로 이어
         // 시작한다. 구간 사이 빈틈에서 투명도가 튀지 않는다.
+        // 다만 끊긴 구간은 페이드인이 끝나 완전히
+        // 불투명해진 뒤 정지 구간을 먼저 거친다. 다음
+        // 걷기는 그 정지가 끝난 뒤에만 시작한다.
         let now = Date()
         let start = max(now, nextMoveStart ?? now)
         let end = start.addingTimeInterval(duration * playbackSpeed)
-        nextMoveStart = end
+        let holdEnd = isGap
+            ? end.addingTimeInterval(
+                MoveSegment.gapFadeInHold * playbackSpeed)
+            : end
+        nextMoveStart = holdEnd
         activeSegment = MoveSegment(
             key: key, from: fromCenter, to: toCenter,
             start: start, duration: duration * playbackSpeed,
@@ -7363,6 +7412,13 @@ struct BoardView: View {
         // 전투 화면이 열릴 때 지운다.
         offset = targetOffset
         dragStart = targetOffset
+        if isGap {
+            // activeSegment를 유지한 채 기다리면 진행도 1,
+            // 불투명도 1인 채 다음 발판 중심에서 제자리
+            // 발 동작을 계속한다. 이 정지가 끝나기
+            // 전에는 다음 이동 구간을 재생하지 않는다.
+            await waitUntil(holdEnd)
+        }
         activeSegment = nil
     }
 
@@ -8030,9 +8086,20 @@ struct BoardView: View {
             if player == localPlayerID, canDecide, !isAnimating {
                 let cards = engine.battleCards(player: player)
                 if context.stage == .preRoll {
+                    // 방어 측 카드 결정은 굴림이 아니다. 왼쪽
+                    // (덮친 쪽) 공개가 먼저 나오고, 방어 측
+                    // ROLL은 그다음 단계에서 따로 누른다.
+                    if player != context.attacker {
+                        return cards.isEmpty
+                            ? "카드 없이 진행"
+                            : "카드를 고르고 확인"
+                    }
                     return cards.isEmpty
                         ? "ROLL을 눌러"
                         : "카드를 고르고 ROLL을 눌러"
+                }
+                if context.stage == .defenderRoll {
+                    return "ROLL을 눌러"
                 }
                 return cards.isEmpty
                     ? "ROLL을 눌러 결과 보기"
@@ -9295,6 +9362,16 @@ struct BoardView: View {
             else { return false }
             return player == localPlayerID
         }()
+        // 방어 측 카드 결정 단계는 굴림이 아니라 카드 확인이다.
+        // 왼쪽(덮친 쪽) 공개 뒤 방어 측 ROLL 단계에서만
+        // ROLL 버튼이 굴림처럼 움직인다.
+        let isDefenderCardDecision: Bool = {
+            guard case .awaitingBattle(let player, let context)
+                    = engine.phase
+            else { return false }
+            return context.stage == .preRoll
+                && player != context.attacker
+        }()
         Button {
             if canRoll {
                 battleRollPressed()
@@ -9304,7 +9381,9 @@ struct BoardView: View {
             // 비활성 때 모두 색이 그대로다. 눌림 축소도,
             // 투명도 감소도, 기본 버튼 스타일의 눌림 흐림도
             // 적용하지 않는다. 입력만 막는다.
-            RollButtonImage(kind: .battle, animated: canRoll)
+            RollButtonImage(kind: .battle,
+                                animated: canRoll
+                                    && !isDefenderCardDecision)
         }
         .buttonStyle(UndimmedButtonStyle())
         .allowsHitTesting(canRoll)
@@ -10304,13 +10383,20 @@ struct BoardView: View {
                             progress: raw)
                         center = state.center
                         opacity = state.opacity
-                        // 끝자락에 닿은 뒤 사라짐/나타남
-                        // 구간에서는 걷기 프레임을 고정한다.
-                        let walkProgress = segment.fade
-                            ? min(raw, 0.37) : raw
+                        // 끝자락에서 서서히 사라지고 다음
+                        // 발판에서 서서히 나타나는 동안에도
+                        // 제자리 발 동작은 멈추지 않는다.
+                        // 페이드인 뒤 정지 구간까지 걷기
+                        // 위상을 실제 시각으로 이어간다.
+                        let elapsed = max(
+                            0, now.timeIntervalSince(
+                                segment.start))
                         walkTime = segment.start
                             .timeIntervalSinceReferenceDate
-                            + Double(walkProgress) * segment.duration
+                            + (segment.fade
+                                ? elapsed
+                                : Double(raw)
+                                    * segment.duration)
                         if segment.fade, raw >= 0.58,
                            let toRef = segment.toRef {
                             // 나타남 구간 오프셋은 목적 칸 기준.
@@ -10327,11 +10413,9 @@ struct BoardView: View {
                                     * ((raw - 0.79) / 0.21)
                             }
                         }
-                        if segment.fade, raw >= 0.79 {
-                            // 다음 말판 중심에서 나타날 때는
-                            // 정면 대기 자세다.
-                            isMoving = false
-                        }
+                        // 나타나는 동안에도 이동 방향 모습으로
+                        // 제자리 발 동작을 하고, 모습이 다
+                        // 나타난 뒤 정지가 끝나면 이동한다.
                         // 몬스터 칸에서는 비켜 지나가지 않는다.
                         // 그 칸에 도착해 전투로 멈춘다(엔진 조우
                         // 판정). 옆으로 비키는 연출은 뚫고

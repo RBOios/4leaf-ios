@@ -1071,7 +1071,10 @@ struct BombState: Identifiable, Codable, Equatable {
 // (체인지/오리발/홀짝 저주/자폭)에 양쪽이 한 번씩 카드를 낼 수 있다.
 struct BattleContext: Equatable, Codable {
     enum Stage: String, Equatable, Codable {
-        case preRoll, response
+        // preRoll: 양쪽 카드 제출. defenderRoll: 왼쪽(덮친 쪽)
+        // 굴림 연출이 끝난 뒤 오른쪽(방어 측) ROLL 대기.
+        // response: 양쪽 굴림 뒤 대응/판정.
+        case preRoll, defenderRoll, response
     }
 
     let attacker: Int
@@ -1195,6 +1198,10 @@ struct PresentationEvent: Equatable, Codable {
     var battleKeeperName: String? = nil
     var battleKeeperDefenseDice: Int? = nil
     var battleKeeperObjectID: Int? = nil
+    // 전투 주사위 공개 순서. 0이면 왼쪽(덮친 쪽)만, 1이면
+    // 오른쪽(방어 측)만 재생한다. nil이면 구버전처럼 양쪽을
+    // 한 번에 재생한다.
+    var battleRollSide: Int? = nil
 }
 
 struct GameEvent: Identifiable, Equatable, Codable {
@@ -2366,7 +2373,7 @@ struct GameEngine {
             default:
                 return true
             }
-        case .response:
+        case .defenderRoll, .response:
             return false
         }
     }
@@ -4524,6 +4531,8 @@ struct GameEngine {
                 }
             }
             return .passBattle
+        case .defenderRoll:
+            return .passBattle
         case .response:
             if mine < theirs {
                 if let card = cards.first(where: { $0.effect == .change }) {
@@ -6086,22 +6095,47 @@ struct GameEngine {
         }
     }
 
-    // 결정 순서를 넘긴다. 굴리기 전 양쪽 -> 굴리기 -> 굴린 뒤 양쪽
-    // -> 판정. 키퍼 방어 측은 카드 결정을 건너뛴다.
+    // 결정 순서를 넘긴다. 굴리기 전 양쪽 카드 제출 ->
+    // 왼쪽(덮친 쪽) 굴림 공개 -> 오른쪽(방어 측) ROLL ->
+    // 오른쪽 굴림 공개 -> 판정. 원본 영상(video4)도 왼쪽
+    // 주사위·합계가 먼저 확정된 뒤 오른쪽이 이어진다.
+    // 방어 측이 낼 전투 카드가 없으면 카드 결정을 건너뛰어
+    // 덮쳐진 사람이 먼저 ROLL을 누르게 하지 않는다
+    // (2026-12-22 실기기 로그: 컴퓨터가 덮쳤는데 방어 측
+    // ROLL 프롬프트가 먼저 떠 선공처럼 보였다).
+    // 키퍼 방어 측은 카드 결정을 건너뛴다.
     private mutating func advanceBattle(context: inout BattleContext) {
         let attacker = context.attacker
         let defender = context.defenderPlayer
         switch context.stage {
         case .preRoll:
             if context.decisionPlayer == attacker, let defender {
-                context.decisionPlayer = defender
-                phase = .awaitingBattle(player: defender, context: context)
+                if hasUsableBattleCard(player: defender,
+                                       context: context) {
+                    context.decisionPlayer = defender
+                    phase = .awaitingBattle(player: defender,
+                                            context: context)
+                } else {
+                    rollBattle(context: &context)
+                }
             } else {
                 rollBattle(context: &context)
             }
+        case .defenderRoll:
+            revealDefenderRoll(context: &context)
         case .response:
             advanceBattleResponse(context: &context)
         }
+    }
+
+    private func hasUsableBattleCard(
+        player: Int, context: BattleContext
+    ) -> Bool {
+        !context.usedCardPlayers.contains(player)
+            && players[player].cards.contains {
+                battleCardUsable(player: player, card: $0,
+                                 context: context)
+            }
     }
 
     private func effectiveAttackDice(player: Int, unit: UnitState) -> Int {
@@ -6411,6 +6445,27 @@ struct GameEngine {
             }
             context.pendingGaugeCharges = pending
         }
+        // 양쪽 주사위는 카드 제출이 끝난 시점에 함께 확정하되
+        // 공개는 왼쪽(덮친 쪽) 먼저, 오른쪽(방어 측)은 그쪽
+        // ROLL 뒤에 한다. 왼쪽 공개 이벤트 문구에 오른쪽
+        // 주사위·합계를 싣지 않는다.
+        logBattleRoll(context: context, side: 0)
+        if let defender = context.defenderPlayer {
+            context.stage = .defenderRoll
+            context.decisionPlayer = defender
+            phase = .awaitingBattle(player: defender,
+                                    context: context)
+        } else {
+            // 키퍼/배치 몬스터는 ROLL을 누를 사람이 없어
+            // 왼쪽 공개 뒤 바로 오른쪽 공개로 이어간다.
+            revealDefenderRoll(context: &context)
+        }
+    }
+
+    private mutating func logBattleRoll(
+        context: BattleContext, side: Int
+    ) {
+        let attacker = context.attacker
         let defenderLabel = context.keeperName
             ?? context.defenderPlayer.map { name($0) } ?? "상대"
         var battlePresentation = present(
@@ -6437,15 +6492,30 @@ struct GameEngine {
             ?? context.keeperDefenseDice
         battlePresentation.battleKeeperObjectID =
             context.keeperObjectID
-        log("전투 \(name(attacker)) \(context.attackRolls) 합 \(context.attackTotal) vs "
-            + "\(defenderLabel) \(context.defenseRolls) 합 \(context.defenseTotal)",
-            sound: .battle,
-            presentation: battlePresentation)
+        battlePresentation.battleRollSide = side
+        if side == 0 {
+            log("전투 \(name(attacker)) \(context.attackRolls) "
+                + "합 \(context.attackTotal)",
+                sound: .battle,
+                presentation: battlePresentation)
+        } else {
+            log("전투 \(name(attacker)) \(context.attackRolls) 합 \(context.attackTotal) vs "
+                + "\(defenderLabel) \(context.defenseRolls) 합 \(context.defenseTotal)",
+                sound: .battle,
+                presentation: battlePresentation)
+        }
+    }
+
+    // 오른쪽(방어 측) ROLL 뒤 공개하고 판정으로 넘긴다.
+    private mutating func revealDefenderRoll(
+        context: inout BattleContext
+    ) {
+        logBattleRoll(context: context, side: 1)
         // 제출 카드/무장 어빌리티 발동 순서는 판정 단계에서
         // 분류 8 반지 -> 어빌리티 -> 9 홀짝 -> 11 오리발/체인지로
         // 처리한다(resolveBattle, Dice.dll 0x10cf0).
         context.stage = .response
-        context.decisionPlayer = attacker
+        context.decisionPlayer = context.attacker
         // 주사위 결과가 나온 뒤 낼 수 있는 대응 카드가 없으면
         // ROLL을 한 번 더 누르게 하지 않고 바로 판정한다.
         // 원본 참고 영상도 결과 뒤 보정/WIN·LOSE/죽는 연출로
@@ -8073,6 +8143,9 @@ struct GameSaveSnapshot: Codable {
                       } ?? true),
                       (presentation.battleKeeperName?.count ?? 0)
                         <= 100,
+                      (presentation.battleRollSide.map {
+                          (0...1).contains($0)
+                      } ?? true),
                       (presentation.battleKeeperDefenseDice.map {
                           (0...12).contains($0)
                       } ?? true),

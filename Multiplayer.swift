@@ -1323,6 +1323,9 @@ enum RoomSnapshotValidator {
                       (show.battleKeeperName?.count ?? 0) <= 100,
                       (show.battleKeeperObjectID.map {
                           (0...10000).contains($0)
+                      } ?? true),
+                      (show.battleRollSide.map {
+                          (0...1).contains($0)
                       } ?? true)
                 else { return "이벤트 연출 정보가 깨졌어" }
             }

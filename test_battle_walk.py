@@ -201,6 +201,35 @@ def test_battle_order():
     assert battle_order(0, 1, 2) == [0, 1]   # 컴퓨터끼리도 왼쪽부터
 
 
+def test_battle_roll_split_reveal():
+    """왼쪽(덮친 쪽) 공개 뒤 오른쪽(방어 측) ROLL.
+
+    2026-12-22 실기기 로그: 컴퓨터(attacker=1)가 덮쳤는데
+    방어 측(player=0)에게 낼 전투 카드가 없어도 ROLL
+    프롬프트가 먼저 떠 선공처럼 보였다. 방어 측 카드가
+    없으면 카드 결정을 건너뛰고 왼쪽 공개를 먼저 재생한
+    뒤, 방어 측 ROLL 단계에서 오른쪽을 공개해야 한다.
+    """
+    app = _swift_source("FourLeafApp.swift")
+    engine = _swift_source("GameEngine.swift")
+    if app is None or engine is None:
+        return
+    assert "case preRoll, defenderRoll, response" in engine
+    assert "hasUsableBattleCard(player: defender" in engine
+    assert "logBattleRoll(context: context, side: 0)" in engine
+    assert "context.stage = .defenderRoll" in engine
+    assert "logBattleRoll(context: context, side: 1)" in engine
+    # 왼쪽 공개 이벤트는 오른쪽 주사위를 문구에 싣지 않는다.
+    assert "presentation.battleRollSide != 0" in app
+    # 화면 연출은 공개 쪽만 재생하고, 지력 지원은 오른쪽
+    # 공개 뒤에만 붙는다.
+    assert "presentation.battleRollSide.map { [$0] }" in app
+    assert "if sides.contains(1) {" in app
+    # 방어 측 카드 결정은 굴림 프롬프트와 구분한다.
+    assert "카드를 고르고 확인" in app
+    assert "isDefenderCardDecision" in app
+
+
 def battle_sequence(local, attacker, defender):
     steps = ["BATTLE 화면 전환, 합계 00", "ROLL"]
     names = {0: "공격 측", 1: "방어 측"}
@@ -1270,11 +1299,67 @@ def test_guard_trailing_closure_compiles():
     assert "let skipEncounterKey =" in engine
 
 
+def test_gap_fade_coalesces_dummy_connector():
+    # 끊긴 구간은 실제 발판 -> 더미 연결 노드(연결종류
+    # 12, 더미 타일) -> 방향값 12 도착 노드 순서다.
+    # 따로 재생하면 발판 끝을 지나 더미 중심까지
+    # 불투명하게 걸어간 뒤 허공에서 사라진다. 연속
+    # 이동을 한 구간으로 합쳐 실제 발판 끝자락에서
+    # 페이드 아웃하고 다음 발판 중심에서 페이드 인한
+    # 뒤, 완전히 불투명해져 잠깐 서 있다가 걸어야
+    # 한다. 나타나자마자 바로 이동하면 안 된다
+    # (2026-12-22 사용자 지적·정정).
+    app = _swift_source("FourLeafApp.swift")
+    if app is None:
+        return
+    assert "func coalescingDummyMoves" in app
+    assert "let events = coalescingDummyMoves(rawEvents)" in app
+    merge = app.split("func coalescingDummyMoves")[1].split(
+        "private func playSteps")[0]
+    assert "middleNode.linkType == 12" in merge
+    assert "middleNode.tile == .dummy" in merge
+    assert "first.kind == .move" in merge
+    assert "first.kind == .retreat" in merge
+    assert "from: from, to: to" in merge
+    # 합쳐진 구간은 도착 방향값 12(전진)/출발 방향값
+    # 12(후퇴)로 페이드 구간이 된다.
+    assert "isGap = farStep || directionValue(to) == 12" in app
+    assert "isGap = farStep || directionValue(from) == 12" in app
+    # 페이드 비율: 끝자락 걷기 -> 제자리 사라짐 ->
+    # 보이지 않음/카메라 팬 -> 다음 중심 나타남.
+    assert move_state(0.2)[1] == 1
+    assert 0 < move_state(0.47)[1] < 1
+    assert move_state(0.68)[1] == 0
+    assert 0 < move_state(0.89)[1] < 1
+    assert move_state(1) == (1.0, 1)
+    # 페이드인 완료 뒤 정지 구간: 다음 이동 시작 시각은
+    # 구간 종료가 아니라 정지 종료로 미뤄지고, 정지
+    # 동안 activeSegment를 유지한다. 사라짐·나타남·
+    # 정지 내내 제자리 발 동작을 계속하고, 모습이 다
+    # 나타난 뒤 정지가 끝나야 다음 구간이 시작된다
+    # (2026-12-22 사용자 정정).
+    assert "static let gapFadeInHold: Double = 0.24" in app
+    assert "MoveSegment.gapFadeInHold * playbackSpeed" in app
+    assert "nextMoveStart = holdEnd" in app
+    play_move = app.split("private func playMove")[1].split(
+        "private static func boardHighlightEffectID")[0]
+    assert play_move.index("await waitUntil(end)") \
+        < play_move.index("await waitUntil(holdEnd)") \
+        < play_move.index("activeSegment = nil")
+    # 걷기 위상을 0.37에서 고정하거나 나타남 구간에서
+    # 정면 대기로 바꾸면 발 동작이 멈춘다.
+    assert "min(raw, 0.37)" not in app
+    assert "if segment.fade, raw >= 0.79" not in app
+    assert "segment.fade\n                                ? elapsed" in app
+
+
 if __name__ == "__main__":
     test_move_fade()
+    test_gap_fade_coalesces_dummy_connector()
     test_facing()
     test_walk_frame_sync()
     test_battle_order()
+    test_battle_roll_split_reveal()
     test_battle_sequence()
     test_count_up()
     test_total_includes_intellect()
