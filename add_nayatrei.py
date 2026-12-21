@@ -1,0 +1,446 @@
+#!/usr/bin/env python3
+"""나야트레이를 dice.pak에 커스텀 체스맨으로 추가한다.
+
+원작 주사위의 잔영에는 없는 캐릭터다. 사용자가 준 PC게임
+SpriteCode 1277 OBS(1277.obs) 원본 프레임만 주사위 OBS
+형식으로 변환한다. 새로 그린 그림은 없다.
+
+사용자 지정(2026-12-21):
+  공격 모션 frame_028~035
+  대기 정면 036, 037, 038, 037, 036 반복(숨쉬듯이)
+  전투 옆모습 대기 018, 019, 020, 019, 018 반복
+  효과음은 흑태자 효과음을 빠르게 세 번
+  속성 소드, 이동 3, 공격 3, 방어 2, 지력 1, 삼각 주사위
+  어빌리티: 상대보다 숫자가 낮게 나오면 한 번 더 굴림
+
+대기 반복은 루프에서 끝 프레임이 겹치지 않게
+[036, 037, 038, 037] 단계로 저장한다. 재생하면
+036, 037, 038, 037, 036, 037... 순서가 된다.
+걷기는 프레임 그림으로 판단했다. 뒤 003~008,
+옆 021~026, 앞 039~044다.
+옆 027은 고개를 푹 숙이는 자세라 걷기 반복에 넣으면
+걷다가 고개를 숙였다 올리는 것처럼 보여 뺐다
+(2026-12-21 사용자 실기기 보고). 패배는 뒤 009,
+옆 052, 앞 045, 어빌리티/승리는 앞 특수 동작
+046~051이다.
+
+방향 재정정(2026-12-21): PC 원본은 동작마다 보는
+쪽이 다르다. 옆 대기 018~020과 패배 옆 052는
+오른쪽을 보고, 걷기 옆 021~026과 공격 마지막
+찌르기 035는 왼쪽을 본다(땋은 머리가 오른쪽으로
+흩날리고 손톱이 왼쪽으로 뻗는다). 주사위 옆 슬롯
+규격은 왼쪽이라 오른쪽을 보는 대기·패배 프레임만
+거울상으로 변환해 규격에 맞춘다. 걷기까지 뒤집으면
+맵에서 이동 방향 반대로 거꾸로 걷는다(사용자 실기기
+사진 보고로 재확인). 선행 연출은 손톱이 위로 솟는
+017 대신 옆 대기 018을 쓴다. 공격 028~035는 그대로
+두고, 위로 솟는 중간 자세 031/033을 짧게 줄여 상대
+쪽으로 뻗는 찌르기 035를 길게 유지한다.
+
+흑태자(CHR 170/OBS3 1267) 공격 슬롯 12는 효과
+OBS3 1273 변이 0/1/2를 15/39/60틱에 스폰하고,
+각 변이 내부 1틱에서 소리 2179가 한 번씩 난다.
+사용자 지정으로 나야트레이는 원본 2179를 2배속으로
+줄인 SND/312.snd를 공격 슬롯 9/15/21틱에 세 번
+빠르게 낸다. 새 소리는 원본 샘플만 시간축으로
+압축한 것이고 다른 소리를 가져오지 않는다.
+
+추가 항목:
+  CHR/0509.chr          나야트레이 능력치
+  OBS/509.obs           1277 원본 프레임 변환본
+  ABL/0901.abl          재굴림
+  CardData/chm_509.gif  사용자가 준 얼굴 사진 변환본
+  SND/312.snd           흑태자 2179 원본 2배속본
+
+CHR/OBS 번호 509는 기존 dice.pak에 없는 번호다.
+SpriteCode 1277을 그대로 쓰면 기존 OBS3/1277.obs
+효과와 겹치므로 쓰지 않는다.
+소환 수치는 사용자가 정하지 않아 테스트용 160으로 둔다.
+이동 3/공격 3/방어 2/지력 1에 재굴림까지 감안해
+아슈레이(150)보다 조금 높고 강화병(169)보다 낮게 잡았다.
+"""
+import argparse
+import hashlib
+import io
+import struct
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+from add_veramod_awakened import encode_obs, put_cstring  # noqa: E402
+from pack_dice import pack, read_4lpk  # noqa: E402
+from sprite_decode import decode_frame, parse_animations, parse_sprites  # noqa: E402
+
+try:
+    from PIL import Image
+except ImportError as exc:  # pragma: no cover
+    raise SystemExit("Pillow가 필요하다: pip install Pillow") from exc
+
+CHAR_ID = 509
+ABILITY_ID = 901
+NAME = "나야트레이"
+SUMMON_POINT = 160
+GAUGE_CAP = 50
+# 흑태자 효과 OBS3 1273 변이 내부 소리 원본과,
+# 그 샘플을 2배속으로 압축한 나야트레이 전용 소리.
+SOURCE_ATTACK_SOUND = 2179
+ATTACK_SOUND = 312
+ATTACK_SOUND_SPEED = 2.0
+ATTACK_SOUND_TICKS = (9, 15, 21)
+
+# 슬롯: (프레임 단계 [(원본 프레임, 틱)], 효과, 소리).
+# 효과는 (시작, 길이, OBS ID, 변이, dx, dy),
+# 소리는 (시작, 길이, ID)다.
+# 0~2 대기 뒤/옆/앞, 3~5 이동 뒤/옆/앞,
+# 6~8 패배 뒤/옆/앞, 9~11 상태이상 뒤/옆/앞,
+# 12 공격, 13 선행 연출, 14~16 어빌리티/승리다.
+SLOTS = [
+    # 0 대기 뒤: 000, 001, 002, 001 반복.
+    ([(0, 6), (1, 6), (2, 6), (1, 6)], [], []),
+    # 1 대기 옆: 사용자 지정 018, 019, 020, 019, 018 반복.
+    ([(18, 6), (19, 6), (20, 6), (19, 6)], [], []),
+    # 2 대기 앞: 사용자 지정 036, 037, 038, 037, 036 반복.
+    ([(36, 6), (37, 6), (38, 6), (37, 6)], [], []),
+    # 3 이동 뒤.
+    ([(frame, 5) for frame in range(3, 9)], [], []),
+    # 4 이동 옆. 027은 고개를 푹 숙이는 자세라 빼고
+    # 021~026만 반복한다.
+    ([(frame, 5) for frame in range(21, 27)], [], []),
+    # 5 이동 앞.
+    ([(frame, 5) for frame in range(39, 45)], [], []),
+    # 6~8 패배. 진 쪽 흰 섬광 1112 변이 1을 함께 둔다.
+    ([(9, 36)], [(0, 15, 1112, 1, -4, -30)], []),
+    ([(52, 36)], [(0, 15, 1112, 1, -4, -30)], []),
+    ([(45, 36)], [(0, 15, 1112, 1, 0, -30)], []),
+    # 9~11 상태이상. 저주 코어 1114를 함께 둔다.
+    ([(0, 36)], [(0, 35, 1114, 0, -27, -55)], []),
+    ([(18, 36)], [(0, 35, 1114, 0, -27, -55)], []),
+    ([(36, 36)], [(0, 35, 1114, 0, -2, -45)], []),
+    # 12 공격: 사용자 지정 frame_028~035 한 번만.
+    # 위로 솟는 중간 자세 031/033은 1틱씩만 스치고,
+    # 상대 쪽으로 뻗는 찌르기 035를 길게 유지한다.
+    # 흑태자 소리 2배속본을 9/15/21틱에 세 번 낸다.
+    ([(28, 3), (29, 3), (30, 2), (31, 1),
+      (32, 3), (33, 1), (34, 2), (35, 15)],
+     [], [(tick, 14, ATTACK_SOUND)
+          for tick in ATTACK_SOUND_TICKS]),
+    # 13 선행 연출: 옆 대기 018 + 작은 빛 1099 변이 1.
+    # 017은 손톱이 위로 솟아 찌르기가 위로 나가는
+    # 것처럼 보여 쓰지 않는다.
+    ([(18, 24)], [(3, 10, 1099, 1, -20, -60)], []),
+    # 14~16 어빌리티/승리: 앞 특수 동작 + 별빛 1118.
+    ([(frame, 3) for frame in
+      (46, 47, 48, 49, 50, 51, 50, 49, 48, 47)],
+     [(3, 27, 1118, 0, -1, -110)], []),
+    ([(frame, 3) for frame in
+      (46, 47, 48, 49, 50, 51, 50, 49, 48, 47)],
+     [(3, 27, 1118, 0, -1, -110)], []),
+    ([(frame, 3) for frame in
+      (46, 47, 48, 49, 50, 51, 50, 49, 48, 47)],
+     [(3, 27, 1118, 0, -1, -110)], []),
+]
+
+
+def load_pc_frames(path):
+    """PC게임 OBS 메인 스프라이트 프레임을 읽는다.
+
+    0508과 같은 컨테이너 구조다. 파일 헤더의 스프라이트
+    표 첫 항목이 메인 스프라이트 오프셋이고, 그 뒤에
+    프레임 수·최대 ID·팔레트 768바이트·프레임 표
+    (id u16 + 절대 오프셋 u32)가 이어진다. 프레임
+    헤더는 id u16/데이터 크기 u32/너비·높이·앵커X·
+    앵커Y i16이며 픽셀 RLE는 주사위 OBS와 같은
+    구간 형식이다.
+    반환값은 프레임 ID -> (이미지, 앵커X, 앵커Y)다.
+    """
+    data = Path(path).read_bytes()
+    sprite_count = struct.unpack_from("<H", data, 2)[0]
+    assert sprite_count >= 1, path
+    _, sprite_offset = struct.unpack_from("<HI", data, 6)
+    _, frame_count, max_id = struct.unpack_from(
+        "<HHH", data, sprite_offset)
+    assert frame_count == 57 and max_id == 56, \
+        (frame_count, max_id)
+    palette = data[sprite_offset + 7:sprite_offset + 7 + 768]
+    table = sprite_offset + 7 + 768
+    frames = {}
+    for index in range(frame_count):
+        frame_id, offset = struct.unpack_from(
+            "<HI", data, table + index * 6)
+        header_id, size, width, height, anchor_x, anchor_y = \
+            struct.unpack_from("<HIhhhh", data, offset)
+        assert header_id == frame_id
+        payload = data[offset + 14:offset + 14 + size]
+        segments, cursor = struct.unpack_from("<HH", payload, 0)
+        origin_y = cursor // 640
+        image = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        pixels = image.load()
+        pos = 4
+        for segment in range(segments):
+            count = payload[pos] * 4 + payload[pos + 1]
+            pos += 2
+            if count == 0:
+                break
+            for j in range(count):
+                y, x = divmod(cursor + j, 640)
+                y -= origin_y
+                color = payload[pos + j]
+                if 0 <= x < width and 0 <= y < height:
+                    pixels[x, y] = (
+                        *palette[color * 3:color * 3 + 3], 255)
+            pos += count
+            cursor += count
+            if segment < segments - 1:
+                cursor += struct.unpack_from(
+                    "<H", payload, pos)[0]
+                pos += 2
+        frames[frame_id] = (image, anchor_x, anchor_y)
+    return frames
+
+
+# PC 원본에서 오른쪽을 보는 옆 방향 프레임. 주사위
+# 옆 슬롯 규격은 왼쪽이라 거울상으로 변환한다.
+# 걷기 021~026과 공격 028~035는 원본이 이미 왼쪽을
+# 보므로 변환하지 않는다. 걷기를 뒤집으면 맵에서
+# 거꾸로 걷는다.
+MIRRORED_FRAMES = {18, 19, 20, 52}
+
+
+# 패배 옆(052)과 어빌리티/승리(046~051)는 원본 프레임
+# 바닥 오프셋이 옆 대기(+9)보다 아래라 발이 가라앉는다.
+# 앵커 Y만 조정해 바닥을 +9에 맞춘다(그림 자체는 원본).
+BOTTOM_NORMALIZED_FRAMES = {46, 47, 48, 49, 50, 51, 52}
+
+
+def converted_frame(source_frames, frame_id):
+    image, anchor_x, anchor_y = source_frames[frame_id]
+    if frame_id in MIRRORED_FRAMES:
+        image = image.transpose(Image.FLIP_LEFT_RIGHT)
+        anchor_x = -anchor_x - image.width
+    if frame_id in BOTTOM_NORMALIZED_FRAMES:
+        anchor_y = 9 - image.height
+    return image, anchor_x, anchor_y
+
+
+def build_obs(source_frames):
+    """선택한 원본 프레임만 주사위 OBS 형식으로 바꾼다."""
+    selected = []
+    index_of = {}
+    for steps, _, _ in SLOTS:
+        for frame_id, _ in steps:
+            if frame_id not in index_of:
+                index_of[frame_id] = len(selected)
+                selected.append(frame_id)
+    frames = [converted_frame(source_frames, frame_id)
+              for frame_id in selected]
+    slot_steps = []
+    slots = []
+    for steps, effects, sounds in SLOTS:
+        converted = []
+        tick = 0
+        for frame_id, duration in steps:
+            converted.append((tick, duration, index_of[frame_id]))
+            tick += duration
+        slot_steps.append(converted)
+        slots.append((None, None, tick, None, effects, sounds))
+    obs, color_count = encode_obs(frames, slot_steps, slots)
+
+    # 변환본을 다시 읽어 슬롯·타이밍·픽셀·앵커를 확인한다.
+    sprites, _ = parse_sprites(obs)
+    animations = parse_animations(obs)
+    assert len(sprites) == 1
+    assert len(sprites[0].frames) == len(selected)
+    assert len(animations) == 17
+    assert [a.total_ticks for a in animations] == \
+        [slot[2] for slot in slots]
+    for slot, steps in enumerate(slot_steps):
+        assert animations[slot].frame_steps == steps, slot
+    # 사용자 지정 대기 반복과 공격 구간을 고정한다.
+    assert [selected[s[2]] for s in slot_steps[1]] == [18, 19, 20, 19]
+    assert [selected[s[2]] for s in slot_steps[2]] == [36, 37, 38, 37]
+    # 옆 걷기에 고개 숙이는 027이 섞이면 안 된다.
+    assert [selected[s[2]] for s in slot_steps[4]] == \
+        list(range(21, 27))
+    assert [selected[s[2]] for s in slot_steps[12]] == \
+        list(range(28, 36))
+    attack_sounds = [(r[0], r[1], r[3])
+                     for r in animations[12].records if r[2] == 1]
+    assert attack_sounds == [
+        (tick, 14, ATTACK_SOUND)
+        for tick in ATTACK_SOUND_TICKS], attack_sounds
+    for index, frame_id in enumerate(selected):
+        image, anchor_x, anchor_y = converted_frame(
+            source_frames, frame_id)
+        frame = sprites[0].frames[index]
+        assert (frame.width, frame.height) == image.size
+        assert (frame.anchor_x, frame.anchor_y) == \
+            (anchor_x, anchor_y)
+        rgba = decode_frame(frame, sprites[0].palette)
+        decoded = {(i % frame.width, i // frame.width)
+                   for i in range(frame.width * frame.height)
+                   if rgba[i * 4 + 3]}
+        source = {(x, y) for y in range(image.height)
+                  for x in range(image.width)
+                  if image.getpixel((x, y))[3]}
+        assert decoded == source, frame_id
+    return obs, len(selected), color_count
+
+
+def build_fast_attack_sound(items):
+    """흑태자 원본 2179 샘플을 2배속 WAV로 압축한다."""
+    source = items[f"SND2/{SOURCE_ATTACK_SOUND}.snd"]
+    assert source[:4] == b"RIFF" and source[8:12] == b"WAVE"
+    fmt = None
+    pcm = None
+    pos = 12
+    while pos + 8 <= len(source):
+        chunk = source[pos:pos + 4]
+        size = struct.unpack_from("<I", source, pos + 4)[0]
+        body = source[pos + 8:pos + 8 + size]
+        if chunk == b"fmt ":
+            fmt = struct.unpack_from("<HHIIHH", body, 0)
+        elif chunk == b"data":
+            pcm = body
+        pos += 8 + size + (size & 1)
+    assert fmt is not None and pcm is not None
+    audio_format, channels, rate, _, _, bits = fmt
+    assert (audio_format, channels, bits) == (1, 1, 16), fmt
+    samples = struct.unpack(f"<{len(pcm) // 2}h", pcm)
+    out_count = round(len(samples) / ATTACK_SOUND_SPEED)
+    out = []
+    for index in range(out_count):
+        at = index * ATTACK_SOUND_SPEED
+        low = int(at)
+        high = min(low + 1, len(samples) - 1)
+        frac = at - low
+        out.append(round(samples[low] * (1 - frac)
+                         + samples[high] * frac))
+    data = struct.pack(f"<{len(out)}h", *out)
+    header = struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF", 36 + len(data), b"WAVE", b"fmt ", 16,
+        1, channels, rate, rate * channels * 2,
+        channels * 2, bits, b"data", len(data))
+    return header + data
+
+
+def build_chr(items):
+    """기존 베라모드 CHR을 복제해 이름/능력치만 바꾼다."""
+    data = bytearray(items["CHR/0136.chr"])
+    assert len(data) == 472
+    put_cstring(data, 196, 64, NAME)
+    put_cstring(data, 260, 64, str(CHAR_ID))
+    struct.pack_into("<I", data, 388, 1)  # 분류
+    # 능력치: [2]방어2 [3]소드(1) [4]재굴림(901)
+    # [5]복제 잔존 제거 [6]공격3 [7]이동3(삼각 주사위 3개)
+    # [8]소환160(테스트용) [9]지력1.
+    stats = {2: 2, 3: 1, 4: ABILITY_ID, 5: 0, 6: 3, 7: 3,
+             8: SUMMON_POINT, 9: 1}
+    for index, value in stats.items():
+        struct.pack_into("<H", data, 448 + index * 2, value)
+    # 어빌리티 타일 성공 눈: 지력1 원본은 전부 1개뿐이라
+    # 베라모드 복제 마스크(1·5·6눈)를 1눈만 남긴다.
+    for eye in range(6):
+        struct.pack_into("<I", data, 392 + eye * 4,
+                         1 if eye == 0 else 0)
+    return bytes(data)
+
+
+def build_abl(items):
+    """GS ABL을 복제해 재굴림으로 바꾼다."""
+    data = bytearray(items["ABL/0056.abl"])
+    struct.pack_into("<I", data, 252, GAUGE_CAP)
+    struct.pack_into("<I", data, 256, ABILITY_ID)
+    put_cstring(data, 260, 64, "재굴림")
+    # GS 꼬리 필드(트리거/효과 타입/보정량) 잔존 제거.
+    struct.pack_into("<H", data, 326, 0)
+    struct.pack_into("<H", data, 330, 0)
+    struct.pack_into("<I", data, 332, 0)
+    return bytes(data)
+
+
+def build_portrait(face_path):
+    """준 얼굴 사진을 기존 초상 크기 56x69 GIF로 바꾼다."""
+    image = Image.open(face_path).convert("RGB")
+    # 56:69 비율로 가운데를 잘라 얼굴이 찌그러지지 않게 한다.
+    target_ratio = 56 / 69
+    width, height = image.size
+    if width / height > target_ratio:
+        crop_width = round(height * target_ratio)
+        left = (width - crop_width) // 2
+        image = image.crop((left, 0, left + crop_width, height))
+    else:
+        crop_height = round(width / target_ratio)
+        top = (height - crop_height) // 2
+        image = image.crop((0, top, width, top + crop_height))
+    image = image.resize((56, 69), Image.LANCZOS)
+    out = io.BytesIO()
+    image.convert("P", palette=Image.ADAPTIVE, colors=256) \
+        .save(out, format="GIF")
+    return out.getvalue()
+
+
+def find_custom_file(*relative_paths):
+    here = Path(__file__).resolve().parent
+    candidates = []
+    for relative in relative_paths:
+        candidates += [
+            here / relative,
+            Path.home() / "workspace" / relative,
+        ]
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+    raise SystemExit(f"파일을 찾지 못했다: {candidates}")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--obs", help="1277.obs 원본 경로")
+    parser.add_argument("--face", help="얼굴 사진 경로")
+    parser.add_argument("--pak", required=True)
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--preview",
+                        help="변환 미리보기 PNG를 쓸 경로")
+    args = parser.parse_args()
+
+    obs_path = Path(args.obs) if args.obs else find_custom_file(
+        "../ios-port/custom/nayatrei/1277.obs",
+        "games/4leaf/ios-port/custom/nayatrei/1277.obs")
+    face_path = Path(args.face) if args.face else find_custom_file(
+        "user/media_library/image/image-dfe48b53.png")
+    source_frames = load_pc_frames(obs_path)
+    obs, frame_count, color_count = build_obs(source_frames)
+
+    if args.preview:
+        picks = [36, 18, 0, 24, 32, 35, 45, 50]
+        sheet = Image.new("RGBA", (130 * len(picks), 150),
+                          (105, 112, 120, 255))
+        for i, frame_id in enumerate(picks):
+            image, anchor_x, anchor_y = converted_frame(
+                source_frames, frame_id)
+            sheet.alpha_composite(
+                image, (i * 130 + 65 + anchor_x, 140 + anchor_y))
+        sheet.convert("RGB").save(args.preview)
+
+    items = read_4lpk(Path(args.pak))
+    items[f"CHR/{CHAR_ID:04d}.chr"] = build_chr(items)
+    items[f"OBS/{CHAR_ID}.obs"] = obs
+    items[f"ABL/{ABILITY_ID:04d}.abl"] = build_abl(items)
+    items[f"CardData/chm_{CHAR_ID}.gif"] = \
+        build_portrait(face_path)
+    items[f"SND/{ATTACK_SOUND}.snd"] = \
+        build_fast_attack_sound(items)
+    items = dict(sorted(items.items()))
+    total = pack(items, Path(args.out))
+    assert read_4lpk(Path(args.out)) == items
+    digest = hashlib.md5(Path(args.out).read_bytes()).hexdigest()
+    print(f"{args.out}: {len(items)} entries, {total} bytes, "
+          f"md5 {digest}")
+    print(f"OBS/{CHAR_ID}.obs: {len(obs)} bytes, "
+          f"{frame_count} frames, {color_count} colors")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

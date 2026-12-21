@@ -17,6 +17,17 @@
 오라를 함께 1~2px씩 위아래로 움직여 숨 쉬는 대기
 동작을 만든다(2026-12-21 사용자 지시).
 이동 슬롯 3~5는 걷는 방향 오라를 5틱마다 넘긴다.
+패배 슬롯 6~8은 무릎 꿇은 자세가 대기 자세보다
+낮고 옆모습 frame_049는 중심도 왼쪽으로 치우쳐,
+대기 오라를 그대로 붙이면 오라만 서 있는 높이로
+솟아 자세와 맞지 않는다(2026-12-21 실기기 사진).
+그래서 패배 오라는 방향별 패배/대기 캐릭터 높이
+비율(뒤 62/81, 옆 63/77, 앞 64/77)로 세로만
+줄이고, 밑변은 그대로 둔 채 중심을 패배 자세
+중심에 맞춘다. 옆모습은 캐릭터 너비 56px보다
+오라 너비 52~53px가 좁아 너비도 56px에 맞춘다.
+새로 그린 그림은 없고 0575 원본 픽셀을
+최근접으로 줄인 것뿐이다.
 공격 슬롯 12만 오라를 끈다(2026-12-21 사용자 지시).
 선행 연출 슬롯 13과 그 밖의 슬롯은 오라를 그대로
 두른다. 공격 연출은 사용자가 준 동영상 기준으로
@@ -48,21 +59,35 @@ frame_068 원본 검 픽셀을 돌리고 위쪽부터 잘라낸
 PC게임 OBS 0508 원본 프레임만 쓴다(2026-12-21
 사용자 지시). 검 소환 구간은 손 똑바로 들고 검이
 일직선 위로 서므로, 옆모습 25~26의 비스듬한 작은
-불꽃이 아니라 정면 50~52 수직 불기둥이 검 각도와
-맞는다. 50/51/52를 3/3/21틱으로 이어 붙인
-OBS/508.obs 슬롯 9를 등장 시작 0틱에 30틱
-스폰하고, 수직 검 중심선 x≈38과 검 끝·손잡이에
-맞게 dx=51, dy=-46으로 옮긴다(프레임 50 윗변이
-검 끝 y=-142, 아랫변이 손 y=-88에 온다).
+불꽃이 아니라 정면 50 수직 불기둥이 검 각도와
+맞는다. 정면 51은 대각선으로 기울고 52는 대각선
+쐐기 모양이라 소환 구간에 미리 나오면 검보다 먼저
+대각선 불꽃이 보인다(2026-12-21 실기기 사진).
+그래서 소환·소멸은 수직인 50만 밝기 단계로 쓰고,
+중심을 수직 검 중심선 x≈38에, 윗변을 검 끝
+y=-142에 맞춘 (dx,dy)=(48,-46)으로 스폰한다.
+검 스르륵 나오는 것처럼 불도 밝기
+25% -> 50% -> 65% -> 85% -> 100%로 스르륵
+나오고, 검 사라질 때도 85% -> 65% -> 50% ->
+25%로 역순으로 줄어 82틱에 꺼져 검 소멸과
+함께 스르륵 사라지게 한다(2026-12-21 사용자 지시).
+밝기는 원본 픽셀 색을 같은 비율로 낮춘 것이며
+가산 합성에서 그대로 페이드로 보인다.
 휘두르기 궤적은 옆모습 슬롯 3 프레임 25~36이다.
 원본 PC 0507 슬롯 43에서 첫 휘두르기
 frame_058~063에 0508 슬롯 3을, 두 번째
 frame_064~068에 슬롯 4(37~44)를, 세 번째
 frame_069~071에 슬롯 5(45~49)를 스폰하므로,
 37~49는 지금의 한 번 휘두르기에는 맞지 않는다.
-슬롯 3을 휘두르기 시작 30틱에 26틱 스폰한다
-(dx=0, dy=0, 속도 10% 완화에 맞춰 프레임 길이를
-누적 경계 기준으로 늘린다).
+슬롯 3은 검 휘두르는 속도와 똑같이 맞춘다
+(2026-12-21 사용자 지시). 33틱에 시작하면
+frame_060에서 불꽃 궤적이 검보다 앞서 나가므로
+(2026-12-21 실기기 사진), 휘두르기 첫 자세
+frame_058이 시작되는 30틱에 시작해 자세별로
+25=58, 26=59, 27=60, 28=61, 29=62,
+30~36=63 마무리 유지에 맞춘 23틱 동안 재생하고,
+검 귀환이 시작되는 53틱에 끝난다(dx=0, dy=0).
+소환 불기둥은 30틱까지 이어진다.
 0508 슬롯 3~8 레코드에는 소리 이벤트가 없다.
 소리는 사용자가 정확히 찾아준 PC게임 원본으로,
 검 소환 시작 0틱에 309(SND/309.snd)를 한 번,
@@ -203,29 +228,56 @@ def _slow_steps(steps, factor=1.1):
 ATTACK_STEPS = _slow_steps(ATTACK_STEPS)
 ATTACK_TOTAL_TICKS = sum(duration for _, duration in ATTACK_STEPS)
 # 불 효과는 PC게임 OBS 0508 원본 프레임만 쓴다.
-# 소환은 정면 50~52 수직 불기둥(슬롯 9, 원래
-# 3/3/21틱을 속도 완화에 맞춰 3/4/23틱, 총 30틱)을
-# 등장 시작 0틱에 스폰한다. 옆모습
+# 소환은 정면 50 수직 불기둥이다. 옆모습
 # 25~26은 비스듬한 작은 불꽃이라 수직 검과 각도가
-# 맞지 않는다. dx=51, dy=-46이면 프레임 50 윗변이
-# 검 끝 y=-142, 아랫변이 손 y=-88에 오고, 넓어지는
-# 51/52도 검 중심선 x≈38을 덮는다.
-# 휘두르기는 옆모습 슬롯 3 프레임 25~36(원래
-# 프레임당 2틱, 총 24틱을 속도 완화에 맞춰
-# 총 26틱으로 늘림)을 휘두르기 시작 30틱에 스폰한다.
+# 맞지 않고, 정면 51은 대각선으로 기울며 52는
+# 대각선 쐐기 모양이라 소환 구간에 미리 나오면
+# 검보다 먼저 대각선 불꽃이 보인다(2026-12-21
+# 실기기 사진). 그래서 소환·소멸은 수직인 50만
+# 쓰고 (48,-46)으로 중심선 x≈38·검 끝 y=-142에
+# 맞춘다. 검 스르륵 나오는 것처럼 불도 밝기
+# 25/50/65/85/100% 단계로 스르륵 나오게
+# 슬롯 9~13으로 나눈다. 소환은 0틱부터
+# 3/4/4/5/14틱으로 휘두르기 불꽃이 시작되는
+# 30틱까지 이어지고, 검 소멸 구간 66~82틱에는
+# 85/65/50/25%를 각 4틱 역순으로 재생해
+# 검과 함께 스르륵 사라진다. 밝기는 원본
+# 픽셀 색을 비율대로 낮춘 것이며 가산 합성에서
+# 페이드로 보인다. 모양·앵커는 원본 그대로다.
+# 휘두르기는 옆모습 슬롯 3 프레임 25~36을
+# 검 휘두르는 속도와 똑같이 맞춘다. 33틱에
+# 시작하면 frame_060에서 궤적이 검보다 앞서
+# 나가므로(2026-12-21 실기기 사진), 첫 자세
+# frame_058 시작인 30틱에 스폰해 자세별로
+# 25=58, 26=59, 27=60, 28=61, 29=62,
+# 30~36=63에 맞춘 23틱으로 검 귀환 시작
+# 53틱에 끝낸다.
 # 원본 PC 0507 슬롯 43은 첫 휘두르기
 # frame_058~063에 슬롯 3, 두 번째 frame_064~068에
 # 슬롯 4(37~44), 세 번째 frame_069~071에 슬롯
 # 5(45~49)를 스폰하므로 37~49는 쓰지 않는다.
-FIRE_SUMMON_FRAMES = [50, 51, 52]
-FIRE_SUMMON_DURATIONS = [3, 4, 23]
+FIRE_SUMMON_FRAMES = [50]
+# (프레임, 밝기%) 소환 페이드인 단계. 슬롯 9~13이다.
+FIRE_FADE_STEPS = [(50, 25), (50, 50), (50, 65),
+                   (50, 85), (50, 100)]
+FIRE_SUMMON_DURATIONS = [3, 4, 4, 5, 14]
 FIRE_SWING_FRAMES = list(range(25, 37))
 FIRE_SWING_TICKS = 2
-# 속도 10% 완화: 프레임 경계를 1.1배 누적 반올림해
-# 총 24틱 -> 26틱으로 늘린다.
-FIRE_SWING_DURATIONS = [2, 2, 3, 2, 2, 2, 3, 2, 2, 2, 2, 2]
-ATTACK_FIRE_EFFECTS = [(0, 30, 508, 9, 51, -46),
-                       (30, 26, 508, 3, 0, 0)]
+# 검 휘두르기(frame_058~063, 30~53틱)와 같은
+# 23틱이다. 궤적 프레임 25~29는 자세
+# 58~62 구간 30~46틱에 각각 맞추고, 잔불
+# 30~36은 마무리 유지 46~53틱에 맞춘다.
+FIRE_SWING_DURATIONS = [3, 3, 4, 3, 3, 1, 1, 1, 1, 1, 1, 1]
+ATTACK_FIRE_EFFECTS = [(0, 3, 508, 9, 48, -46),
+                       (3, 4, 508, 10, 48, -46),
+                       (7, 4, 508, 11, 48, -46),
+                       (11, 5, 508, 12, 48, -46),
+                       (16, 14, 508, 13, 48, -46),
+                       (30, 23, 508, 3, 0, 0),
+                       (66, 4, 508, 12, 48, -46),
+                       (70, 4, 508, 11, 48, -46),
+                       (74, 4, 508, 10, 48, -46),
+                       (78, 4, 508, 9, 48, -46)]
 # 소리는 사용자가 정확히 찾아준 PC게임 원본이다.
 # 검 소환 시작 0틱에 309를 한 번, 휘두르기
 # 33틱에 311을 한 번, 검 소멸 시작 66틱에
@@ -343,6 +395,34 @@ def composite(char_frame, aura_frame, bob_dy=0):
     return canvas, min_x, min_y
 
 
+def fit_defeat_aura(char_frame, idle_frame, aura_frame):
+    """패배 자세에 맞게 오라 높이와 중심을 맞춘다.
+
+    패배 자세는 대기 자세보다 낮아(뒤 62/81, 옆
+    63/77, 앞 64/77) 대기 오라를 그대로 붙이면
+    오라 윗부분이 머리 위로 31~43px 솟아 서 있는
+    오라처럼 보인다. 오라 세로를 패배/대기 높이
+    비율로 줄이고 밑변은 그대로 둬 발밑 위치를
+    유지하며, 중심을 패배 자세 중심에 맞춘다.
+    옆모습 frame_049는 너비 56px·중심 x=-5라
+    오라 너비 52~53px·중심 x≈0.5와 어긋나므로
+    너비도 캐릭터 너비에 맞춘다. 새로 그린 그림은
+    없고 0575 원본 픽셀을 최근접으로 줄인 것뿐이다.
+    """
+    char_image, char_x, _ = char_frame
+    idle_image = idle_frame[0]
+    aura_image, aura_x, aura_y = aura_frame
+    scale_y = char_image.height / idle_image.height
+    scale_x = max(1.0, char_image.width / aura_image.width)
+    width = round(aura_image.width * scale_x)
+    height = round(aura_image.height * scale_y)
+    image = aura_image.resize((width, height), Image.NEAREST)
+    char_center = char_x + char_image.width / 2
+    anchor_x = round(char_center - width / 2)
+    anchor_y = aura_y + aura_image.height - height
+    return image, anchor_x, anchor_y
+
+
 def attack_pose_frame(char_frames, pose):
     """공격 포즈를 캐릭터 프레임으로 바꾼다.
 
@@ -439,6 +519,12 @@ def build_frames(char_frames, aura_frames):
             # 옆모습 공격 세트는 이미 왼쪽을 보므로
             # 거울상으로 뒤집지 않는다.
             char_frame = attack_pose_frame(char_frames, pose)
+            if slot in (6, 7, 8):
+                # 패배 오라는 무릎 꿇은 자세 높이에 맞춰
+                # 줄이고 중심을 자세 중심에 맞춘다.
+                idle_frame = char_frames[[6, 42, 78][slot - 6]]
+                aura_frame = fit_defeat_aura(
+                    char_frame, idle_frame, aura_frame)
             image, anchor_x, anchor_y = composite(
                 char_frame, aura_frame, bob_dy)
             steps.append((tick, next_tick - tick, len(frames)))
@@ -589,34 +675,45 @@ def build_fire_obs(fire_frames):
     """0508 소환·휘두르기 프레임을 주사위 OBS로 바꾼다.
 
     슬롯 3은 원본 옆모습 휘두르기 프레임 25~36을
-    속도 완화에 맞춰 총 26틱으로 늘린다. 슬롯 9는
-    소환용으로 정면 수직 불기둥 50/51/52를
-    3/4/23틱, 총 30틱으로 이어 붙인 것이다.
-    나머지 슬롯은 빈 슬롯(-1)이다. 프레임 그림·
-    앵커는 원본 그대로이며 새로 그린 것은 없다.
+    검 자세 구간에 맞춰 총 23틱으로 재생한다. 슬롯
+    9~13은 소환·소멸용 정면 수직 불기둥
+    50만 밝기 25/50/65/85/100% 단계로 담은
+    것이다. 대각선인 51/52는 소환 구간에 쓰지
+    않는다. 나머지 슬롯은
+    빈 슬롯(-1)이다. 모양·앵커는 원본 그대로고
+    밝기만 원본 색을 비율대로 낮췄다.
     """
-    selected = FIRE_SWING_FRAMES + FIRE_SUMMON_FRAMES
-    frames = [fire_frames[frame_id] for frame_id in selected]
+    selected = FIRE_SWING_FRAMES + [
+        frame_id for frame_id, _ in FIRE_FADE_STEPS]
+    frames = [fire_frames[frame_id]
+              for frame_id in FIRE_SWING_FRAMES]
+    for frame_id, brightness in FIRE_FADE_STEPS:
+        image, anchor_x, anchor_y = fire_frames[frame_id]
+        dimmed = Image.new("RGBA", image.size)
+        dimmed.putdata([
+            (red * brightness // 100,
+             green * brightness // 100,
+             blue * brightness // 100, alpha)
+            for red, green, blue, alpha in image.getdata()])
+        frames.append((dimmed, anchor_x, anchor_y))
     swing_steps = []
     tick = 0
     for index, duration in enumerate(FIRE_SWING_DURATIONS):
         swing_steps.append((tick, duration, index))
         tick += duration
-    assert tick == 26
-    summon_steps = []
-    tick = 0
-    for index, duration in enumerate(FIRE_SUMMON_DURATIONS):
-        summon_steps.append(
-            (tick, duration, len(FIRE_SWING_FRAMES) + index))
-        tick += duration
-    assert tick == 30
+    assert tick == 23
+    summon_steps = [[(0, duration,
+                      len(FIRE_SWING_FRAMES) + index)]
+                    for index, duration in
+                    enumerate(FIRE_SUMMON_DURATIONS)]
     empty = (None, None, -1, None, [], [])
     slots = [empty, empty, empty,
-             (None, None, 26, None, [], []),
-             empty, empty, empty, empty, empty,
-             (None, None, 30, None, [], [])]
+             (None, None, 23, None, [], []),
+             empty, empty, empty, empty, empty] + [
+                 (None, None, duration, None, [], [])
+                 for duration in FIRE_SUMMON_DURATIONS]
     slot_steps = [[], [], [], swing_steps,
-                  [], [], [], [], [], summon_steps]
+                  [], [], [], [], []] + summon_steps
     obs, color_count = encode_obs(frames, slot_steps, slots)
     # 변환본을 다시 읽어 원본 프레임과 픽셀·앵커가
     # 같은지, 슬롯 타이밍이 맞는지 확인한다.
@@ -625,9 +722,11 @@ def build_fire_obs(fire_frames):
     assert len(sprites) == 1
     assert len(sprites[0].frames) == len(selected)
     assert [a.total_ticks for a in animations] == \
-        [-1, -1, -1, 26, -1, -1, -1, -1, -1, 30]
+        [-1, -1, -1, 23, -1, -1, -1, -1, -1,
+         3, 4, 4, 5, 14]
     assert animations[3].frame_steps == swing_steps
-    assert animations[9].frame_steps == summon_steps
+    for index, steps in enumerate(summon_steps):
+        assert animations[9 + index].frame_steps == steps
     # 0508 자체에는 소리 이벤트가 없어야 한다.
     assert all(not [r for r in a.records if r[2] == 1]
                for a in animations)
@@ -846,7 +945,7 @@ def main():
     print(f"OBS/{CHAR_ID}.obs: {len(obs)} bytes, "
           f"{frame_count} frames, {color_count} colors")
     print(f"OBS/508.obs: {len(fire_obs)} bytes, "
-          f"{len(FIRE_SWING_FRAMES) + len(FIRE_SUMMON_FRAMES)} "
+          f"{len(FIRE_SWING_FRAMES) + len(FIRE_FADE_STEPS)} "
           f"frames, {fire_colors} colors")
     print(f"SND/309.snd: {len(summon_sound)} bytes")
     print(f"SND/311.snd: {len(swing_sound)} bytes")

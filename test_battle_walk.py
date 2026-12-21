@@ -4,7 +4,7 @@
 FourLeafApp.swift의 표시 규칙을 수치 모델로 미러링한다:
 - 이어진 말판 이동은 불투명도 1로 연속 걷고, 끊긴
   구간(방향값 12 진입 139개)에서만 끝자락에서 사라져
-  다음 말판 끝자락에 나타난다. 방향값 12 노드에서
+  다음 말판 중심에 나타난다. 방향값 12 노드에서
   인접 말판으로 나가는 진출은 연속 걷기다.
   워프/시작 귀환만 중심에서 사라졌다 나타난다.
 - 방향은 이동 방향 쪽 옆을 보고 걷는다(아래만 앞).
@@ -57,7 +57,9 @@ def move_state(progress, big=False, distance=180.0, fade=True,
     """Swift MoveSegment.moveState 미러: (중심 벡터 비율, 불투명도).
 
     이어진 말판은 연속 걷고, 끊긴 구간만 끝자락까지
-    걸으며 사라지고 다음 말판 끝자락에서 걸으며 나타난다.
+    걸은 뒤 제자리에서 사라지고 다음 말판 중심에서 나타난다.
+    사용자 영상 비율은 걷기 37%, 사라짐 21%,
+    보이지 않음 21%, 나타남 21%다.
     """
     p = min(1, max(0, progress))
     if big:
@@ -71,25 +73,24 @@ def move_state(progress, big=False, distance=180.0, fade=True,
     dist = math.hypot(dx, dy)
     unit_x, unit_y = dx / dist, dy / dist
     from_edge = _edge_distance(unit_x, unit_y, dist) / dist
-    to_edge = _edge_distance(-unit_x, -unit_y, dist) / dist
-    if p < 0.4:
-        opacity = 1 if p < 0.32 else 1 - _smooth((p - 0.32) / 0.08)
-        return from_edge * (p / 0.4), opacity
-    if p < 0.6:
-        return (from_edge if p < 0.5 else 1 - to_edge), 0
-    opacity = _smooth((p - 0.6) / 0.08) if p < 0.68 else 1
-    return (1 - to_edge) + to_edge * ((p - 0.6) / 0.4), opacity
+    if p < 0.37:
+        return from_edge * (p / 0.37), 1
+    if p < 0.58:
+        return from_edge, 1 - _smooth((p - 0.37) / 0.21)
+    if p < 0.79:
+        return 1.0, 0
+    return 1.0, _smooth((p - 0.79) / 0.21)
 
 
 def camera_progress(progress, fade=True):
     p = min(1, max(0, progress))
     if not fade:
         return p
-    if p < 0.4:
+    if p < 0.58:
         return 0
-    if p > 0.6:
+    if p > 0.79:
         return 1
-    return _smooth((p - 0.4) / 0.2)
+    return _smooth((p - 0.58) / 0.21)
 
 
 def test_move_fade():
@@ -97,20 +98,21 @@ def test_move_fade():
     for i in range(101):
         pos, op = move_state(i / 100, fade=False)
         assert op == 1 and abs(pos - i / 100) < 1e-9
-    # 끊긴 구간: 끝자락까지 걷고 사라졌다 다음 말판
-    # 끝자락에 나타나 중심까지 걷는다.
+    # 끊긴 구간: 끝자락까지 걷고 제자리에서 사라졌다
+    # 다음 말판 중심에서 나타난다.
     edge = _edge_distance(1, 0, 180) / 180
     assert move_state(0) == (0.0, 1)
     assert move_state(1) == (1.0, 1)
-    assert abs(move_state(0.4)[0] - edge) < 1e-9
-    assert move_state(0.5) == (1 - edge, 0)
-    assert abs(move_state(0.6)[0] - (1 - edge)) < 1e-9
-    assert move_state(0.2)[1] == 1 and move_state(0.8)[1] == 1
-    assert 0 < move_state(0.36)[1] < 1
-    assert 0 < move_state(0.64)[1] < 1
+    assert abs(move_state(0.37)[0] - edge) < 1e-9
+    assert move_state(0.47)[0] == edge
+    assert move_state(0.68) == (1.0, 0)
+    assert move_state(0.89)[0] == 1.0
+    assert move_state(0.2)[1] == 1
+    assert 0 < move_state(0.47)[1] < 1
+    assert 0 < move_state(0.89)[1] < 1
     assert _edge_distance(0, 1, 360) < _edge_distance(0, -1, 360)
-    assert camera_progress(0.2) == 0
-    assert camera_progress(0.8) == 1
+    assert camera_progress(0.47) == 0
+    assert camera_progress(0.89) == 1
     fracs = [move_state(p / 100)[0] for p in range(101)]
     assert all(a <= b for a, b in zip(fracs, fracs[1:]))
     # 큰 페이드(워프/귀환)는 중심에서 사라져 중심에 나타난다.
@@ -587,8 +589,9 @@ def test_battle_facing():
         assert "upToFootY: pawn.footY + cellOffset(for: pawn).y" in swift
         assert "footY: center.y" in swift
         assert "drawItems(upToDepth:" not in swift
-        # 지력 지원 속성 아이콘(원본 Attribute.gif 행).
-        assert '"Gif/Attribute.gif"' in swift
+        # 지력 지원 때 속성 아이콘은 뜨지 않는다
+        # (사용자 영상 +3/+2, battle-death +3).
+        assert "battleSupportIcon" not in swift
         assert "bonusAttribute" in swift
         assert "attribute: support.member.attribute" in swift
         assert '"IMG/dialog.bmp"' in swift
@@ -772,13 +775,14 @@ def test_party_members_drawn_side_by_side_on_board():
     if app is None:
         return
     assert "pawn.unit.members.enumerated().reversed()" in app
-    assert "memberCount - 1" in app
-    # 선발(members[0])이 오른쪽 앞자리, 후발 합류 멤버는
-    # 왼쪽 뒤에 선다. x 오프셋 부호가 반대면 후발이
-    # 선발 자리에 서는 버그가 된다(build56 사진).
-    assert "CGFloat(memberCount - 1) / 2" in app
-    assert "- CGFloat(memberCount - 1) / 2) * 36" in app
-    assert "memberIndex == 0" in app
+    # 보드 파티 슬롯(video4): 2인은 앞 멤버 오른쪽 앞(+18,0),
+    # 뒤 멤버 왼쪽 뒤(-18,-8). 3인은 앞 멤버 가운데 앞,
+    # 뒤 멤버 둘이 좌우 뒤(±36,-8).
+    assert "case (2, 0): return CGPoint(x: 18, y: 0)" in app
+    assert "case (2, _): return CGPoint(x: -18, y: -8)" in app
+    assert "case (3, 0): return CGPoint(x: 0, y: 0)" in app
+    assert "case (3, 1): return CGPoint(x: -36, y: -8)" in app
+    assert "case (3, _): return CGPoint(x: 36, y: -8)" in app
     assert 'Text("\\(pawn.unit.members.count)")' not in app
 
 
@@ -855,11 +859,21 @@ def test_ability_slot_upper_body_and_glow_sound_support():
     # 1배, 머리 윗변 12px)에 맞춰 각성만 높이 제한을 빼고
     # 프레임 윗변을 -15px에 둬 머리를 12px에 맞춘다.
     assert 'member.obsID == "507"' in slot
-    assert ".offset(y: awakened ? -15 : 12)" in slot
+    assert 'member.obsID == "509"' in slot
+    assert ".offset(y: awakened ? -15" in slot
+    assert ": nayatrei ? 1 : 12)" in slot
     assert min(1, 76 / 59) == 1  # 각성 1배 유지
     assert -15 + 27 == 12  # 캐릭터 머리 윗변
     assert (92 - 59) / 2 >= 8  # 오라 포함 양옆 여백
     assert 56 - 12 == 44  # 보이는 상반신 높이, 다른 체스맨과 동일
+    # 나야트레이 앞모습 42x88의 무기 끝은 프레임
+    # 윗변(y=0)에 있다. 사용자 지시로 무기 끝이
+    # 칸 윗변에 닿기 직전인 1px 아래에 둬 보이는
+    # 높이는 55px이다. 너비 여백은 (92-42)/2=25px.
+    assert min(1, 76 / 42, 92 / 88) == 1
+    assert 1 + 0 == 1  # 무기 끝과 칸 윗변 사이 1px
+    assert 56 - 1 == 55
+    assert (92 - 42) / 2 == 25
     # 빛 소리는 효과 OBS 소리 이벤트(1099 -> 2121)를
     # 메인/서포트 빛 단계에서 모두 튼다.
     assert "playBattleGlowSound(battle, side: side)" in app
@@ -878,6 +892,39 @@ def test_ability_slot_upper_body_and_glow_sound_support():
         "private func countUpBattleTotal")[0]
     assert "await wait(0.65)" not in bonus
     assert "countUpBattleTotal" in bonus
+    # 합계 숫자는 한 번에 바뀌지 않는다. 작은 숫자가
+    # 00 아래에서 올라와 닿은 뒤 큰 숫자가 바뀐다
+    # (사용자 영상: 작은 13 -> 큰 13, 양쪽 동일).
+    # 지력 지원 +@도 닿은 뒤에야 큰 합계가 바뀐다.
+    count = app.split("private func countUpBattleTotal")[1].split(
+        "// MVE 노드 방향값")[0]
+    assert "attackRisingTotal = rising" in count
+    assert "defenseRisingTotal = rising" in count
+    assert count.index("await wait(duration)") < count.index(
+        "attackCountUp = Double(total)")
+    assert count.index("await wait(duration)") < count.index(
+        "defenseCountUp = Double(total)")
+    assert "OriginalSmallBattleNumber" in app
+    assert "battleTotalView(battle, side: 0" in app
+    assert "battleTotalView(battle, side: 1" in app
+    assert "risingValue: nil, duration: 17.0 / 30.0" in bonus
+    # +@는 금색 OBS 1133이 아니라 OBS 1167 작은 숫자고,
+    # 합계 뒤에 그려 올라와 가려진다. 다음 지원자까지
+    # 멈춤이 없다.
+    bonus_view = app.split("private func battleBonusView")[1].split(
+        "private func battleResultLabel")[0]
+    assert "OriginalBonusNumber(value: bonus)" in bonus_view
+    assert "objectID: 1133" not in bonus_view
+    assert "await wait(0.25)" not in bonus
+    assert app.index("battleBonusView(battle, side: 0") < \
+        app.index("battleTotalView(battle, side: 0")
+    # 빛 단계는 슬롯 13 전체를 재생한다(전형 24틱,
+    # 셰라자드/버몬트 36틱). 효과는 원본 틱에만 재생.
+    glow_dur = app.split(
+        "private func battleGlowRawDuration")[1].split(
+        "private func playBattleGlowSound")[0]
+    assert "animations[13].totalTicks" in glow_dur
+    assert "max(24, slotTicks, effectTicks)" in glow_dur
 
 
 def test_glow_pose_and_effect_together_saladin():
@@ -1102,6 +1149,19 @@ def test_board_card_effect_not_screen_blended_or_truncated():
     assert "Double(ticks) / 30" in app
     assert 77 / 30 > 0.45 and 63 / 30 > 0.45
     assert 76 / 30 > 0.45
+    # 별모양 마법진(1118)은 체스맨보다 먼저 그리고
+    # 발밑 원점에 중심을 둬 체스맨이 그 위에 선다.
+    # 나머지 카드 효과는 말 뒤에 그린다.
+    assert "highlightIsStar" in app
+    assert app.index("if highlightIsStar {") < app.index(
+        "// 플레이어 말 표시")
+    assert "current.id == 1118 ? 0 : 60" in app
+    # 어빌리티 제단(winAbility 프레임 0 앵커
+    # (-165,-206)) 원점이 별모양 마법진 중심이다.
+    # 발동 멤버 발밑 앵커를 원점에 맞추고, 제단 앞
+    # 받침 앵커 y 134를 발 위치로 쓰지 않는다.
+    assert "134\n                                        - CGFloat(frame.height) / 2" not in app
+    assert "CGFloat(frame.anchorY)\n                                        + CGFloat(frame.height) / 2" in app
 
 
 def test_defeated_monster_hidden_during_followup_move():

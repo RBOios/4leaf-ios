@@ -1361,24 +1361,26 @@ enum RoomSnapshotValidator {
                 }
             }
         }
-        // 카드풀: 비어 있거나 가중치가 크면 뽑기에서 크래시한다.
-        guard !engine.cardPool.isEmpty,
-              engine.cardPool.count <= 64 else {
+        // 카드풀은 원본 CardList 21종, 가중치 최대 4다.
+        guard engine.cardPool.count == 21 else {
             return "카드 정보가 깨졌어"
         }
         var seenPoolIDs: Set<Int> = []
         for card in engine.cardPool {
             guard card.id > 0, card.id <= 1000,
-                  card.name.count <= 64,
+                  card.name.count <= 50,
                   seenPoolIDs.insert(card.id).inserted,
-                  (card.weight.map { (1...16).contains($0) } ?? true),
-                  (card.category.map { (0...32).contains($0) } ?? true),
-                  (card.effectID.map { (0...64).contains($0) } ?? true)
+                  (card.weight.map { (1...4).contains($0) } ?? true),
+                  (card.category.map { (0...20).contains($0) } ?? true),
+                  (card.effectID.map { (0...50).contains($0) } ?? true)
             else { return "카드 정보가 깨졌어" }
             if !validCardIDs.isEmpty,
                !validCardIDs.contains(card.id) {
                 return "지금 dice.pak에 없는 카드가 들어 있어"
             }
+        }
+        if !validCardIDs.isEmpty, seenPoolIDs != validCardIDs {
+            return "카드 정보가 깨졌어"
         }
         // 체크섬 계산 전에 private 필드(tileOverrides 등)를
         // 인코딩으로 읽어 범위부터 검사한다.
@@ -1507,15 +1509,22 @@ enum RoomSnapshotValidator {
                       (0...3).contains(unit.jailedTurns),
                       (-1...1).contains(unit.nextRollBias)
                 else { return "말 위치가 맵 범위를 벗어났어" }
-                guard unit.effects.count <= 256 else {
+                guard unit.effects.count <= 512 else {
                     return "지속 효과 정보가 깨졌어"
                 }
                 let unitMemberIDs = Set(unit.members.map(\.id))
                 for effect in unit.effects {
                     let turnsOK = effect.kind == .wisdomRing
                         ? (1...1000).contains(effect.remainingTurns)
-                        : (1...10).contains(effect.remainingTurns)
-                    guard turnsOK,
+                        : effect.kind == .reroll
+                            ? (1...2).contains(effect.remainingTurns)
+                            : (1...10).contains(effect.remainingTurns)
+                    let rerollSourceOK = effect.kind != .reroll
+                        || unit.members.contains {
+                            $0.id == effect.sourceMemberID
+                                && $0.ability == .reroll
+                        }
+                    guard turnsOK, rerollSourceOK,
                           (0...4).contains(effect.magnitude),
                           unitMemberIDs.contains(effect.sourceMemberID),
                           (effect.position.map { graph.contains($0) }
@@ -1525,14 +1534,14 @@ enum RoomSnapshotValidator {
                 for (memberID, penalty)
                     in unit.permanentDicePenalty {
                     guard unitMemberIDs.contains(memberID),
-                          (0...10).contains(penalty) else {
+                          (0...100).contains(penalty) else {
                         return "주사위 감소 정보가 깨졌어"
                     }
                 }
                 for member in unit.members {
                     guard member.id > 0, member.id <= 1000,
-                          member.name.count <= 64,
-                          member.obsID.count <= 64,
+                          member.name.count <= 50,
+                          member.obsID.count <= 20,
                           (0...12).contains(member.attackDice),
                           (0...12).contains(member.defenseDice),
                           (0...4).contains(member.moveDice),
@@ -1587,18 +1596,47 @@ enum RoomSnapshotValidator {
                 return "이벤트 연출 정보가 깨졌어"
             }
         }
-        guard engine.keepers.count <= 700,
-              engine.bombs.count <= 128 else {
+        guard engine.keepers.count <= 10_000,
+              engine.bombs.count <= 10_000 else {
             return "키퍼 정보가 깨졌어"
         }
         var keeperIDs: Set<Int> = []
         for keeper in engine.keepers {
+            // 배치 몬스터는 objectID 필수, 소환 키퍼는 원본
+            // 소환 표의 이름/방어/속성과 맞아야 한다.
+            let summonOK: Bool = {
+                if keeper.owner == -1 {
+                    return keeper.objectID != nil
+                }
+                guard let objectID =
+                        KeeperState.summonObjectIDs[keeper.name],
+                      let attribute =
+                        KeeperState.summonAttributeRaws[keeper.name]
+                else { return false }
+                let defenseOK: Bool
+                switch keeper.name {
+                case "마장기": defenseOK = keeper.defenseDice == 6
+                case "해골 선장": defenseOK = keeper.defenseDice == 4
+                case "고렘", "리치", "아지다하카":
+                    defenseOK = keeper.defenseDice == 3
+                case "좀비", "해골병사":
+                    defenseOK = keeper.defenseDice == 2
+                default: defenseOK = keeper.defenseDice == 1
+                }
+                return defenseOK
+                    && (keeper.objectID == nil
+                        || keeper.objectID == objectID)
+                    && (keeper.attributeRaw == nil
+                        || keeper.attributeRaw == attribute)
+            }()
             guard keeper.id >= 0, keeper.id <= 1_000_000,
+                  summonOK,
                   keeper.owner == -1
                     || players.indices.contains(keeper.owner),
                   graph.contains(keeper.position),
                   keeperIDs.insert(keeper.id).inserted,
-                  (0...12).contains(keeper.defenseDice),
+                  (0...6).contains(keeper.defenseDice),
+                  !keeper.name.isEmpty,
                   keeper.name.count <= 64,
                   (keeper.objectID.map { (0...10000).contains($0) }
                       ?? true),
@@ -1610,21 +1648,23 @@ enum RoomSnapshotValidator {
         }
         var bombIDs: Set<Int> = []
         for bomb in engine.bombs {
+            let justInstalledOK: Bool = {
+                guard let by = bomb.justInstalledBy else {
+                    return bomb.justInstalledUnitID == nil
+                }
+                guard by == bomb.owner,
+                      let unitID = bomb.justInstalledUnitID,
+                      players.indices.contains(by),
+                      let unit = players[by].units.first(
+                        where: { $0.id == unitID })
+                else { return false }
+                return graph.sameCell(unit.position, bomb.position)
+            }()
             guard bomb.id >= 0, bomb.id <= 1_000_000,
+                  justInstalledOK,
                   players.indices.contains(bomb.owner),
                   graph.contains(bomb.position),
-                  bombIDs.insert(bomb.id).inserted,
-                  (bomb.justInstalledBy.map {
-                      players.indices.contains($0)
-                  } ?? true),
-                  (bomb.justInstalledUnitID.map { unitID in
-                      bomb.justInstalledBy.map { owner in
-                          players.indices.contains(owner)
-                              && players[owner].units.contains {
-                                  $0.id == unitID
-                              }
-                      } ?? false
-                  } ?? true) else {
+                  bombIDs.insert(bomb.id).inserted else {
                 return "왕폭탄 정보가 깨졌어"
             }
         }
@@ -1654,6 +1694,7 @@ enum RoomSnapshotValidator {
                     where: { $0.id == prompt.candidateUnitID }),
                   active.id == players[player].activeUnit.id,
                   graph.sameCell(active.position, candidate.position),
+                  !graph.sameCell(active.position, graph.start),
                   active.members.count + candidate.members.count
                       <= PartyRules.maxPartySize,
                   prompt.activeNames == active.members.map(\.name),
@@ -1689,16 +1730,23 @@ enum RoomSnapshotValidator {
                   (context.defenseSupportTotal.map {
                       (0...40).contains($0)
                   } ?? true),
-                  (0...12).contains(context.keeperDefenseDice),
+                  (0...6).contains(context.keeperDefenseDice),
                   (context.effectiveKeeperDefenseDice.map {
-                      (0...12).contains($0)
+                      (0...6).contains($0)
                   } ?? true),
                   (context.attackerFixedDiceCount.map {
-                      (0...12).contains($0)
+                      (0...6).contains($0)
                   } ?? true),
                   (context.defenderFixedDiceCount.map {
-                      (0...12).contains($0)
-                  } ?? true)
+                      (0...6).contains($0)
+                  } ?? true),
+                  context.gaugeCharged != true
+                    || context.pendingGaugeCharges == nil,
+                  context.nullifiedBy == nil
+                    || context.selfDestructBy == -2,
+                  context.fixedDiceCancelled != true
+                    || (context.attackerFixedDice == true
+                        && context.defenderFixedDice == true)
             else { return "전투 정보가 깨졌어" }
             // 방어 측이 플레이어면 키퍼 필드가 비어야 하고,
             // 키퍼전이면 실제 키퍼와 일치해야 한다.
@@ -1726,9 +1774,10 @@ enum RoomSnapshotValidator {
                           == keeper.resolvedObjectID,
                       context.keeperAttributeRaw
                           == keeper.attributeRaw,
-                      (context.keeperOwner.map {
-                          $0 == keeper.owner
-                      } ?? true),
+                      context.keeperOwner == keeper.owner,
+                      context.effectiveKeeperDefenseDice
+                          == engine.effectiveKeeperDefenseDice(
+                              keeper),
                       let attackerUnit = players[context.attacker]
                         .units.first(where: {
                             $0.id == context.attackerUnitID
@@ -1766,20 +1815,27 @@ enum RoomSnapshotValidator {
                       sides.contains($0)
                   } ?? true),
                   (context.pendingGaugeCharges?.values.allSatisfy {
-                      (0...500).contains($0)
+                      (0...60).contains($0)
                   } ?? true),
                   (context.selfDestructBy.map {
                       $0 == -2 || sides.contains($0)
                   } ?? true),
                   context.triggeredEffects.count <= 64,
                   context.triggeredEffects.allSatisfy({ marker in
-                      // "kind-player" 형식이고 플레이어가 양쪽 중 하나다.
-                      guard let dash = marker.lastIndex(of: "-"),
-                            let owner = Int(
-                                marker[marker.index(after: dash)...])
+                      if marker == "curseDestroyed-attack"
+                          || marker == "curseDestroyed-defense" {
+                          return true
+                      }
+                      let parts = marker.split(separator: "-")
+                      guard parts.count == 2,
+                            ["valkyrie", "duckFeet", "change",
+                             "oddCurse", "evenCurse",
+                             "selfDestruct", "reroll",
+                             "wisdomRing"]
+                                .contains(String(parts[0])),
+                            let owner = Int(parts[1])
                       else { return false }
                       return sides.contains(owner)
-                          && marker.count <= 48
                   })
             else { return "전투 카드 정보가 깨졌어" }
             // 제출/적용 카드 관계: 쓴 플레이어 기록 없이 공짜
@@ -1830,6 +1886,61 @@ enum RoomSnapshotValidator {
                 guard context.attackTotal == context.defenseTotal
                 else { return "전투 정보가 깨졌어" }
             } else {
+                // 지원 합계 재계산(키퍼전 방어 지원은 0)과
+                // 게이지 예정량 총합 절반 대조.
+                if let attackUnit = players[context.attacker]
+                    .units.first(where: {
+                        $0.id == context.attackerUnitID
+                    }) {
+                    var support = attackUnit.intellectSupport(
+                            attacking: true,
+                            mapAttribute: engine.mapAttribute)
+                        + attackUnit.wisdomRingBonus(
+                            attacking: true)
+                    if attackUnit.members.count == 1 {
+                        support = min(
+                            support,
+                            max(0, 9
+                                - attackUnit.members[0].intellect))
+                    }
+                    guard context.attackSupportTotal
+                            .map({ $0 == support }) ?? true
+                    else { return "전투 정보가 깨졌어" }
+                }
+                if let defender = context.defenderPlayer,
+                   let defenderUnitID = context.defenderUnitID,
+                   let defenseUnit = players[defender].units
+                    .first(where: { $0.id == defenderUnitID }) {
+                    var support = defenseUnit.intellectSupport(
+                            attacking: false,
+                            mapAttribute: engine.mapAttribute)
+                        + defenseUnit.wisdomRingBonus(
+                            attacking: false)
+                    if defenseUnit.members.count == 1 {
+                        support = min(
+                            support,
+                            max(0, 9
+                                - defenseUnit.members[0]
+                                    .intellect))
+                    }
+                    guard context.defenseSupportTotal
+                            .map({ $0 == support }) ?? true
+                    else { return "전투 정보가 깨졌어" }
+                } else {
+                    guard (context.defenseSupportTotal ?? 0) == 0
+                    else { return "전투 정보가 깨졌어" }
+                }
+                if context.gaugePendingLocked != true,
+                   let pending = context.pendingGaugeCharges {
+                    guard pending[context.attacker]
+                            == max(0, context.attackTotal / 2),
+                          context.defenderPlayer.map({
+                              pending[$0]
+                                == max(0,
+                                       context.defenseTotal / 2)
+                          }) ?? (pending.count == 1)
+                    else { return "전투 정보가 깨졌어" }
+                }
                 guard let attackUnit = players[context.attacker]
                         .units.first(where: {
                             $0.id == context.attackerUnitID
@@ -1880,7 +1991,10 @@ enum RoomSnapshotValidator {
                 }
             }
         case .finished(let winner):
-            guard players.indices.contains(winner) else {
+            guard players.indices.contains(winner),
+                  players[winner].units.contains(where: {
+                      graph.node($0.position).tile == .goal
+                  }) else {
                 return "승자 정보가 깨졌어"
             }
         }
@@ -1971,7 +2085,8 @@ enum RoomSnapshotValidator {
             }
         }
         if let warp = intValue("consecutiveWarpCount") {
-            guard (0...16).contains(warp) else {
+            guard (0...16).contains(warp),
+                  !isRollPhase || warp == 0 else {
                 return "워프 정보가 깨졌어"
             }
         }
@@ -2035,7 +2150,7 @@ enum RoomSnapshotValidator {
             guard valid else { return "조우 정보가 깨졌어" }
         }
         if let declined = root["declinedJoins"] as? [Any] {
-            guard declined.count <= 10_000 else {
+            guard declined.count <= 64 else {
                 return "합류 거절 정보가 깨졌어"
             }
             for item in declined {
@@ -2045,9 +2160,11 @@ enum RoomSnapshotValidator {
                     .compactMap { Int($0) }
                 guard parts.count == 3,
                       (0..<playerCount).contains(parts[0]),
-                      (0...1000).contains(parts[1]),
-                      (0...1000).contains(parts[2]),
-                      parts[1] != parts[2] else {
+                      parts[1] != parts[2],
+                      engine.players[parts[0]].units.contains(
+                        where: { $0.id == parts[1] }),
+                      engine.players[parts[0]].units.contains(
+                        where: { $0.id == parts[2] }) else {
                     return "합류 거절 정보가 깨졌어"
                 }
             }
@@ -2110,6 +2227,14 @@ enum RoomSnapshotValidator {
                     engine.phase,
                   firstPlayer == joinPlayer
             else { return "후속 처리 정보가 깨졌어" }
+        }
+        if isJoinPhase, pending.isEmpty {
+            return "후속 처리 정보가 깨졌어"
+        }
+        if isBattlePhase,
+           continuationItems("battleContinuation").isEmpty,
+           root["battleLoserContinuation"] == nil {
+            return "후속 처리 정보가 깨졌어"
         }
         if !continuationItems("battleContinuation").isEmpty {
             guard isBattlePhase

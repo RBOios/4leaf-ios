@@ -152,12 +152,14 @@ def main():
     from add_veramod_awakened import (
         ATTACK_FIRE_EFFECTS, ATTACK_SOUNDS, ATTACK_STEPS,
         ATTACK_TOTAL_TICKS, AURA_COLOR_MAP, AURA_TICKS,
-        FIRE_SUMMON_DURATIONS, FIRE_SUMMON_FRAMES,
+        FIRE_FADE_STEPS, FIRE_SUMMON_DURATIONS,
+        FIRE_SUMMON_FRAMES,
         FIRE_SWING_DURATIONS, FIRE_SWING_FRAMES,
         IDLE_BOB, SLOTS, SWORD_REVEAL_THRESHOLDS,
         SWORD_VERTICAL_ANGLE,
         attack_pose_frame, build_fire_obs, composite,
-        load_pc_fire_frames, recolor_aura_frames)
+        fit_defeat_aura, load_pc_fire_frames,
+        recolor_aura_frames)
     from PIL import Image
     # 오라는 사진처럼 검은 외곽선 없는 연한 분홍 네온이다.
     # 진한 마젠타(녹색 0~68)가 남지 않게 녹색을 126 이상으로
@@ -253,24 +255,43 @@ def main():
           and reveal_tops == [36, 26, 16, 6, -4]
           and vertical_y + 135 == -7)
     # 불 효과는 PC게임 OBS 0508 원본 프레임만 쓴다.
-    # 소환은 수직 검과 각도가 맞는 정면 50~52 수직
-    # 불기둥(슬롯 9, 0틱 30틱, dx=51/dy=-46으로 검
-    # 끝·손잡이에 맞춤), 휘두르기는 원본 PC 0507
-    # 슬롯 43 첫 휘두르기 frame_058~063에 대응하는
-    # 옆모습 슬롯 3 프레임 25~36(30틱 26틱)이다.
+    # 소환은 수직 검과 각도가 맞는 정면 50 수직
+    # 불기둥만 쓴다. 대각선인 51/52를 쓰면 소환
+    # 구간에 대각선 불꽃이 미리 나온다. 중심
+    # x≈38·윗변 y=-142에 맞춘다. 검 스르륵
+    # 나오는 것처럼 불도 밝기
+    # 25/50/65/85/100%로 스르륵 나오고, 소멸
+    # 구간 66~82틱에는 역순으로 줄어 검과 함께
+    # 스르륵 사라진다.
+    # 휘두르기는 원본 PC 0507 슬롯 43 첫 휘두르기
+    # frame_058~063에 대응하는 옆모습 슬롯 3
+    # 프레임 25~36을 검 자세 58~63 구간과 똑같이
+    # 30틱부터 23틱으로 재생한다(dx=0/dy=0).
+    # 소환 불기둥은 30틱까지 이어진다.
     # 37~49는 두 번째·세 번째 휘두르기용이라 안 쓴다.
     fire_frames = load_pc_fire_frames(
         Path(__file__).parents[1] / "ios-port/custom/"
         "veramod-awakened/0508.obs")
     fire_obs, _ = build_fire_obs(fire_frames)
     check("각성 공격 불 효과 0508",
-          FIRE_SUMMON_FRAMES == [50, 51, 52]
-          and FIRE_SUMMON_DURATIONS == [3, 4, 23]
+          FIRE_SUMMON_FRAMES == [50]
+          and FIRE_FADE_STEPS == [(50, 25), (50, 50),
+                                  (50, 65), (50, 85),
+                                  (50, 100)]
+          and FIRE_SUMMON_DURATIONS == [3, 4, 4, 5, 14]
           and FIRE_SWING_FRAMES == list(range(25, 37))
-          and FIRE_SWING_DURATIONS == [2, 2, 3, 2, 2, 2, 3, 2, 2, 2, 2, 2]
+          and FIRE_SWING_DURATIONS == [3, 3, 4, 3, 3, 1, 1, 1, 1, 1, 1, 1]
           and ATTACK_FIRE_EFFECTS == [
-              (0, 30, 508, 9, 51, -46),
-              (30, 26, 508, 3, 0, 0)]
+              (0, 3, 508, 9, 48, -46),
+              (3, 4, 508, 10, 48, -46),
+              (7, 4, 508, 11, 48, -46),
+              (11, 5, 508, 12, 48, -46),
+              (16, 14, 508, 13, 48, -46),
+              (30, 23, 508, 3, 0, 0),
+              (66, 4, 508, 12, 48, -46),
+              (70, 4, 508, 11, 48, -46),
+              (74, 4, 508, 10, 48, -46),
+              (78, 4, 508, 9, 48, -46)]
           and SLOTS[12][4] == ATTACK_FIRE_EFFECTS
           and len(fire_obs) > 0)
     # 칼 휘두를 때(공격 슬롯 12)만 오라를 끄고, 선행
@@ -287,6 +308,96 @@ def main():
                             (66, 32, 310)]
           and SLOTS[12][5] == ATTACK_SOUNDS)
     check("각성 패배 옆 frame_049", SLOTS[7][0] == [49])
+    # 패배 오라는 무릎 꿇은 자세에 맞춰 줄인다.
+    # 대기 오라를 그대로 붙이면 머리 위로 31~43px
+    # 솟아 서 있는 오라처럼 보이고, 옆모습
+    # frame_049(너비 56·중심 -5)는 오라(너비
+    # 52~53·중심 약 0.5)와 중심도 어긋난다.
+    # 방향별 패배/대기 높이 비율로 세로를 줄이고
+    # 밑변을 유지한 채 중심을 자세 중심에 맞춘다.
+    aura_frames = recolor_aura_frames(load_frames(
+        Path(__file__).parents[1] / "ios-port/custom/"
+        "veramod-awakened/0575_aura_frames.zip"))
+    defeat_fits = []
+    for defeat_id, idle_id, aura_id in [(13, 6, 2),
+                                        (49, 42, 14),
+                                        (85, 78, 26)]:
+        char_image, char_x, char_y = char_frames[defeat_id]
+        aura_image, aura_x, aura_y = aura_frames[aura_id]
+        fit_image, fit_x, fit_y = fit_defeat_aura(
+            char_frames[defeat_id], char_frames[idle_id],
+            aura_frames[aura_id])
+        defeat_fits.append(
+            fit_y + fit_image.height == aura_y + aura_image.height
+            and abs((fit_x + fit_image.width / 2)
+                    - (char_x + char_image.width / 2)) <= 1
+            and fit_image.width >= char_image.width
+            and 0 <= char_y - fit_y <= 24
+            and fit_image.height < aura_image.height)
+    check("각성 패배 오라 자세 맞춤", all(defeat_fits))
+    # 나야트레이: 원작에 없는 추가 체스맨. SpriteCode
+    # 1277 원본 프레임만 쓰고, 공격 028~035, 대기 정면
+    # 036~038, 전투 옆 대기 018~020을 오르락내리락
+    # 반복해 숨쉬듯이 보인다. 효과음은 흑태자 2179
+    # 원본을 2배속으로 줄인 312를 빠르게 세 번 낸다.
+    from add_nayatrei import (
+        ABILITY_ID as NAYA_ABILITY_ID, ATTACK_SOUND,
+        ATTACK_SOUND_SPEED, ATTACK_SOUND_TICKS,
+        CHAR_ID as NAYA_CHAR_ID, MIRRORED_FRAMES,
+        SLOTS as NAYA_SLOTS,
+        SOURCE_ATTACK_SOUND, SUMMON_POINT as NAYA_SUMMON,
+        load_pc_frames)
+    check("나야트레이 재굴림 어빌리티 존재",
+          "case reroll = 901" in engine
+          and NAYA_ABILITY_ID == 901
+          and NAYA_CHAR_ID == 509
+          and NAYA_SUMMON == 160)
+    check("나야트레이 대기 숨쉬기 반복",
+          [frame for frame, _ in NAYA_SLOTS[1][0]] == [18, 19, 20, 19]
+          and [frame for frame, _ in NAYA_SLOTS[2][0]] == [36, 37, 38, 37])
+    check("나야트레이 걷기 방향 판단",
+          [frame for frame, _ in NAYA_SLOTS[3][0]] == list(range(3, 9))
+          and [frame for frame, _ in NAYA_SLOTS[4][0]] == list(range(21, 27))
+          and [frame for frame, _ in NAYA_SLOTS[5][0]] == list(range(39, 45)))
+    # 원본 옆 대기 018~020·패배 052는 오른쪽, 걷기
+    # 021~026·공격 035는 왼쪽을 본다. 027은 고개를
+    # 푹 숙이는 자세라 걷기 반복에서 뺐다. 주사위 옆 슬롯
+    # 규격(왼쪽)에 맞춰 오른쪽 프레임만 뒤집는다.
+    # 걷기를 뒤집으면 맵에서 거꾸로 걷는다.
+    check("나야트레이 거울상은 오른쪽 프레임만",
+          MIRRORED_FRAMES == {18, 19, 20, 52})
+    check("나야트레이 공격 028~035+흑태자 소리 빠르게 세 번",
+          [frame for frame, _ in NAYA_SLOTS[12][0]] == list(range(28, 36))
+          and SOURCE_ATTACK_SOUND == 2179
+          and ATTACK_SOUND == 312
+          and ATTACK_SOUND_SPEED == 2.0
+          and ATTACK_SOUND_TICKS == (9, 15, 21)
+          and NAYA_SLOTS[12][2] == [(9, 14, 312), (15, 14, 312),
+                                    (21, 14, 312)]
+          and [t for _, t in NAYA_SLOTS[12][0]] == [3, 3, 2, 1, 3, 1, 2, 15]
+          and NAYA_SLOTS[13][0] == [(18, 24)])
+    naya_frames = load_pc_frames(
+        Path(__file__).parents[1] / "ios-port/custom/"
+        "nayatrei/1277.obs")
+    check("나야트레이 1277 프레임 57개",
+          len(naya_frames) == 57
+          and naya_frames[36][0].size == (42, 88)
+          and naya_frames[35][0].size == (92, 61))
+    # 재굴림 판정 모델: 상대보다 낮을 때만 한 번 더 굴리고
+    # 새 결과로 바꾼다. 동점이면 굴리지 않는다.
+    def reroll_total(mine, theirs, new_rolls, bonus=0, support=0):
+        if mine >= theirs:
+            return mine, False
+        return max(0, sum(new_rolls) + bonus) + support, True
+    check("재굴림 낮을 때만 한 번",
+          reroll_total(8, 13, [6, 6, 6], bonus=2, support=1) == (21, True)
+          and reroll_total(13, 13, [1, 1, 1]) == (13, False)
+          and reroll_total(15, 13, [1, 1, 1]) == (15, False))
+    check("재굴림 엔진 연결",
+          "kind: .reroll, turns: 2" in engine
+          and "재굴림 어빌리티 발동" in engine
+          and engine.count('triggeredEffects.insert("reroll-') == 2)
+
     # ABILITY 칸 체스맨은 자기 턴이 아니어도 색이
     # 꺼지지 않고 항상 켜져 있다(2026-12-21 정정).
     app = (Path(__file__).parent / "FourLeafApp.swift").read_text()

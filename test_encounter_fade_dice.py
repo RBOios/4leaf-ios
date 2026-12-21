@@ -9,7 +9,7 @@
   전투를 걸지 않는다(빌드 #35 피드백). 원본 DMO 배치
   몬스터 501개 중 시작 칸 배치는 0개다.
 - 이어진 말판 이동은 불투명도 1로 연속 걷고, 말판이
-  끊긴 구간에서만 끝자락에서 사라져 다음 말판 끝자락에
+  끊긴 구간에서만 끝자락에서 사라져 다음 말판 중심에
   나타난다. 방향값 12는 도착 노드로 들어오는 간선이
   끊겼다는 뜻이라 전진 진입 139개만 페이드하고,
   방향값 12 노드에서 인접 말판으로 나가는 141개는
@@ -28,8 +28,8 @@
   나와 값이 나온다.
 - 맵 이동 주사위 낙하 곡선은 위에서 떨어져 튀며 우측
   하단으로 내려와 정지로 수렴한다. 전투 주사위는
-  공격 모션 뒤 하나씩 왼쪽에서 굴러 들어와 자기 칸에
-  멈춘다(video3/battle-dice.mp4 대조). 맵 ROLL은 파란
+  공격 모션 뒤 전부가 한꺼번에 돌기 시작하고 숫자는
+  왼쪽부터 하나씩 확정된다(video4 원본 대조). 맵 ROLL은 파란
   OBS 1177, 전투 ROLL은 분홍 eventRoll1.spr다.
 """
 import math
@@ -61,9 +61,9 @@ def move_state(p, distance=180.0, fade=True, dx=None, dy=0.0):
     """Swift MoveSegment.moveState 미러. (위치 비율, 불투명도).
 
     이어진 말판(fade=False)은 불투명도 1로 연속 걷는다.
-    끊긴 구간만 끝자락까지 걸으며 사라지고(0~0.4),
-    보이지 않는 구간(0.4~0.6)을 거쳐 다음 말판
-    끝자락에서 걸으며 나타난다(0.6~1).
+    끊긴 구간만 끝자락까지 걷고(0~0.37) 제자리에서
+    사라진 뒤(0.37~0.58), 보이지 않는 구간(0.58~0.79)을
+    거쳐 다음 말판 중심에서 나타난다(0.79~1).
     """
     p = min(1, max(0, p))
     if not fade:
@@ -73,14 +73,13 @@ def move_state(p, distance=180.0, fade=True, dx=None, dy=0.0):
     dist = math.hypot(dx, dy)
     unit_x, unit_y = dx / dist, dy / dist
     from_edge = edge_distance(unit_x, unit_y, dist) / dist
-    to_edge = edge_distance(-unit_x, -unit_y, dist) / dist
-    if p < 0.4:
-        opacity = 1.0 if p < 0.32 else 1 - smooth((p - 0.32) / 0.08)
-        return from_edge * (p / 0.4), opacity
-    if p < 0.6:
-        return (from_edge if p < 0.5 else 1 - to_edge), 0.0
-    opacity = smooth((p - 0.6) / 0.08) if p < 0.68 else 1.0
-    return (1 - to_edge) + to_edge * ((p - 0.6) / 0.4), opacity
+    if p < 0.37:
+        return from_edge * (p / 0.37), 1.0
+    if p < 0.58:
+        return from_edge, 1 - smooth((p - 0.37) / 0.21)
+    if p < 0.79:
+        return 1.0, 0.0
+    return 1.0, smooth((p - 0.79) / 0.21)
 
 
 def camera_progress(p, fade=True):
@@ -88,11 +87,11 @@ def camera_progress(p, fade=True):
     p = min(1, max(0, p))
     if not fade:
         return p
-    if p < 0.4:
+    if p < 0.58:
         return 0.0
-    if p > 0.6:
+    if p > 0.79:
         return 1.0
-    return smooth((p - 0.4) / 0.2)
+    return smooth((p - 0.58) / 0.21)
 
 
 def is_gap(kind, dx, dy, from_dir, to_dir):
@@ -132,29 +131,29 @@ def dice_transform(progress, index):
     return rotation, offset_x, offset_y, 1.0
 
 
-def battle_dice_roll(progress, size=48):
-    """Swift battleDiceRollTransform 미러."""
-    p = min(1, max(0, progress))
-    eased = 1 - (1 - p) ** 3
-    # 굴러가는 그림은 원본 1171 슬롯 12 프레임이다.
-    return 0, -(size + 8) * (1 - eased), 0.0
+def battle_dice_spin(cycles, index):
+    """Swift battleDiceSpinProgress 미러."""
+    shifted = cycles + index * 0.17
+    return shifted - math.floor(shifted)
 
 
 def test_battle_dice_roll():
-    # 전투 주사위는 왼쪽에서 굴러 들어와 자기 칸에 멈춘다.
-    # 세로 이동(떨어져 튐)은 없다.
-    prev_x = None
-    for i in range(101):
-        rotation, offset_x, offset_y = battle_dice_roll(i / 100)
-        assert offset_y == 0
-        assert rotation == 0
-        assert -56 <= offset_x <= 0
-        if prev_x is not None:
-            assert offset_x >= prev_x
-        prev_x = offset_x
-    assert battle_dice_roll(0) == (0, -56.0, 0.0)
-    assert battle_dice_roll(1) == (0, 0.0, 0.0)
-    assert battle_dice_roll(0.5)[0] == 0
+    # 전투 주사위 전부가 한꺼번에 돌고, 확정 간격이
+    # 지나도 아직 확정되지 않은 주사위는 프레임이
+    # 1에서 얼지 않고 계속 돈다.
+    for index in range(4):
+        phases = [battle_dice_spin(c / 10, index)
+                  for c in range(41)]
+        assert all(0 <= phase < 1 for phase in phases)
+        # 사이클이 1을 넘어도 위상이 되돌아 계속 변한다.
+        assert len({round(phase, 6) for phase in phases}) > 8
+    # 주사위마다 위상이 어긋나 같은 프레임으로 얼지 않는다.
+    assert len({round(battle_dice_spin(0.3, i), 6)
+                for i in range(4)}) == 4
+    # 확정 순서: rollingIndex 앞은 확정, 그 번호부터는 회전.
+    for rolling_index in range(5):
+        spinning = [i for i in range(4) if i >= rolling_index]
+        assert spinning == list(range(rolling_index, 4))
 
 
 def encounter_at_start(opponents, peace, forced=False,
@@ -274,28 +273,30 @@ def test_fade_continuity():
         pos, op = move_state(i / 100, fade=False)
         assert op == 1.0 and abs(pos - i / 100) < 1e-9
     # 끊긴 구간만 끝자락에서 사라지고 다음 말판
-    # 끝자락에 나타난다. 끝자락은 원본 타일 윗면
+    # 중심에 나타난다. 끝자락은 원본 타일 윗면
     # 육각형 경계 안쪽이라 방향마다 다르다.
     assert move_state(0) == (0.0, 1.0)
     assert move_state(1) == (1.0, 1.0)
     edge = edge_distance(1, 0, 180) / 180
-    assert abs(move_state(0.4)[0] - edge) < 1e-9
-    assert move_state(0.5) == (1 - edge, 0.0)
+    assert abs(move_state(0.37)[0] - edge) < 1e-9
+    assert move_state(0.47)[0] == edge
+    assert move_state(0.68) == (1.0, 0.0)
     # 앞쪽(아래) 경계는 24px, 뒤쪽(위)은 48px라
     # 고정 64px면 앞쪽 허공에서 사라진다.
     assert abs(edge_distance(0, 1, 360) - 24 * 0.92) < 1e-9
     assert abs(edge_distance(0, -1, 360) - 48 * 0.92) < 1e-9
     assert edge_distance(1, 0, 360) > edge_distance(0, 1, 360)
-    # 걸으며 사라지고 걸으며 나타난다(제자리 페이드 없음).
-    assert move_state(0.36)[0] < move_state(0.4)[0]
-    assert 0 < move_state(0.36)[1] < 1
-    assert move_state(0.6)[0] < move_state(0.64)[0]
-    assert 0 < move_state(0.64)[1] < 1
-    # 카메라는 끝자락 걷기 동안 고정, 보이지 않을 때만 팬.
-    assert camera_progress(0.2) == 0.0
-    assert camera_progress(0.4) == 0.0
-    assert camera_progress(0.6) == 1.0
-    assert camera_progress(0.8) == 1.0
+    # 끝자락 제자리에서 사라지고 다음 중심 제자리에서
+    # 나타난다(페이드 중 걷지 않음).
+    assert move_state(0.37)[0] == move_state(0.47)[0]
+    assert 0 < move_state(0.47)[1] < 1
+    assert move_state(0.79)[0] == move_state(0.89)[0] == 1.0
+    assert 0 < move_state(0.89)[1] < 1
+    # 카메라는 걷기/사라짐 동안 고정, 보이지 않을 때만 팬.
+    assert camera_progress(0.37) == 0.0
+    assert camera_progress(0.58) == 0.0
+    assert camera_progress(0.79) == 1.0
+    assert camera_progress(0.89) == 1.0
     assert camera_progress(0.2, fade=False) == 0.2
     # 방향값 12 진입만 페이드, 진출 인접은 연속 걷기.
     assert is_gap("move", 2, 0, 3, 12)
@@ -454,17 +455,23 @@ def test_swift_source():
     # 보드/전투 배경 탭 건너뛰기는 없다. ROLL 탭이 함께 인식돼
     # 이동/빛/주사위 연출이 시작하자마자 건너뛰어지는 것을 막는다.
     assert swift.count("skipRequested = true") == 1
-    # 전투 주사위는 개별로 하나씩 왼쪽에서 굴러 들어오고,
-    # 맵 이동 주사위만 떨어져 튄다. 서로 섞이지 않는다.
+    # 전투 주사위는 전부가 한꺼번에 돌고 숫자는 하나씩
+    # 확정되며, 맵 이동 주사위만 떨어져 튄다.
     assert "rollingDieIndex" in swift
-    assert "battleDiceRollTransform" in swift
-    assert "battleDiceSpinTransform" not in swift
+    assert "battleDiceSpinProgress" in swift
+    assert "battleDiceRollTransform" not in swift
     grid = swift.split("private func diceGrid")[1].split(
         "private func boardCanvas")[0]
-    assert "battleDiceRollTransform" in grid  # 하나씩 굴러 들어옴
-    assert "index == rollingIndex" in grid
-    assert "index >= rollingIndex" not in grid
-    assert "snapInterval" not in swift  # 동시 굴림 금지
+    assert "battleDiceSpinProgress" in grid
+    # 다음 확정 번호부터 끝까지 전부 돈다.
+    assert "index >= rollingIndex" in grid
+    assert "index == rollingIndex" not in grid
+    # 시작 시각은 한 번만 잡고 확정마다 번호만 올린다.
+    assert "battleScreen?.rollingDieIndex = 0" in swift
+    assert "battleScreen?.rollingDieIndex = dieIndex + 1" in swift
+    assert swift.count("battleScreen?.rollingStartedAt = Date()") == 1
+    # 진행도를 1에서 자르면 남은 주사위가 얼어 끊긴다.
+    assert "return max(0, now.timeIntervalSince(started)" in swift
     assert "diceRollTransform" not in grid
     overlay = swift.split("private func diceOverlayView")[1].split(
         "private func battleTotal")[0]
@@ -483,7 +490,7 @@ def test_swift_source():
     assert ".blendMode(.plusLighter)" in swift
     assert "battleAttackTotalTicks" in swift
     assert ") / 30.0" in swift
-    # 전투 주사위 착지 간격은 약 0.96초(video4, 18회차).
+    # 전투 주사위 확정 간격은 약 0.96초(video4, 18회차).
     assert "0.96 * playbackSpeed" in swift
     assert "await wait(0.96)" in swift
     assert "battleAttackEffectView" in swift
@@ -516,7 +523,7 @@ def test_swift_source():
     # 않게 ROLL 중심 대칭 + 작은 크기로 모은다(video4).
     assert "Double(stageWidth) - 231" in swift  # 오른쪽 기둥 왼쪽 135
     # 착지 중심 y270 = ROLL 중심 345-75 (24회차).
-    assert "let baseY = 190 + 80 * travel" in swift
+    assert "let baseY = 170 + 100 * travel" in swift
     assert "Double(index) * 104" not in swift
     # 텔레포트 구체(OBS 1162)는 31프레임 애니메이션을
     # 반투명으로 말 위에 겹친다. 검은 정지 구체가 아니다.
@@ -533,10 +540,16 @@ def test_swift_source():
     assert "isGap = farStep || directionValue(to) == 12" in swift
     assert "isGap = farStep || directionValue(from) == 12" in swift
     assert "directionValue(to) == 12\n            || directionValue(from) == 12" not in swift
-    # 카메라는 보이지 않는 구간에만 팬한다.
-    assert "guard fade, !bigFade else { return p }" in swift
-    assert "return Self.smooth((p - 0.4) / 0.2)" in swift
-    assert "segment.fade {" not in swift
+    # 카메라는 보이지 않는 구간에만 팬한다. 워프(bigFade)는
+    # 사라짐 0~0.3, 정지 0.3~0.45, 팬 0.45~0.75, 나타남 0.75~1.
+    assert "return Self.smooth((p - 0.45) / 0.3)" in swift
+    assert "guard fade else { return p }" in swift
+    assert "return Self.smooth((p - 0.58) / 0.21)" in swift
+    assert "if segment.fade {" in swift  # 끝자락 간격 수축
+    assert "if p < 0.37" in swift
+    assert "if p < 0.58" in swift
+    assert "if p < 0.79" in swift
+    assert "min(raw, 0.37)" in swift
     # 칸 이동 소리는 없다. 3000은 주사위 착지 전용이다.
     assert "sound: .move" not in engine
     # 일반 상대는 통과, 착지/강제만 전투다.

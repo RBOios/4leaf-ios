@@ -140,7 +140,6 @@ def decode_frame(frame, palette):
     if len(data) < 4:
         return bytes(rgba)  # 빈 프레임(2바이트)
     _segments, cursor = struct.unpack_from("<HH", data, 0)
-    origin_y = cursor // PITCH
     pos = 4
     while pos < len(data):
         if pos + 2 > len(data):
@@ -154,7 +153,6 @@ def decode_frame(frame, palette):
             raise ValueError("리터럴 픽셀이 잘림")
         for j in range(count):
             y, x = divmod(cursor + j, PITCH)
-            y -= origin_y
             if 0 <= x < width and 0 <= y < height:
                 p = data[pos + j]
                 o = (y * width + x) * 4
@@ -223,7 +221,7 @@ def _parse_animation_table(data, start, frame_count):
     if start < 0 or start + 4 > len(data):
         return None
     slot_count = struct.unpack_from("<I", data, start)[0]
-    if slot_count == 0 or slot_count > 64:
+    if slot_count == 0 or slot_count > 512:
         return None
     pos = start + 4
     result = []

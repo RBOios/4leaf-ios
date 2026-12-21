@@ -3,12 +3,14 @@
 
 GameEngine.swift의 합류 규칙(이동 중 지나가는 모든 칸에서 합류
 여부를 묻고, 거절하면 같은 이동에서 다시 묻지 않으며, 최대 3명,
-합류해도 남은 이동 계속, 후진 경로에서도 판정)을
+합류해도 남은 이동 계속, 후진 경로에서도 판정, 단 시작 지점에서는
+전투 패배 후퇴로 되돌아와도 합류하지 않음)을
 선형 경로 모델로 미러링해 시나리오를 확인한다.
 게임 데이터는 포함하지 않는다.
 """
 
 MAX_PARTY = 3
+START_POS = 0
 
 
 class Unit:
@@ -36,6 +38,9 @@ class Player:
         return self.units[self.active]
 
     def merge(self):
+        # 시작 지점에서는 어느 경로로 도착해도 합류하지 않는다.
+        if self.unit.pos == START_POS:
+            return
         # 후보를 한 명씩 묻는다. 응답이 없으면 합류로 본다.
         while True:
             active = self.active
@@ -168,6 +173,20 @@ def main():
     p.move_steps(2)
     check("파티가 단독에 합류해도 단독이 맨 뒤",
           p.unit.members == ["A", "B", "C"])
+
+    # 12) 전투 패배 후퇴로 시작 지점까지 되돌아가도, 그곳에
+    # 아군 파티원이 있어도 합류를 묻지 않는다. 시작 지점을
+    # 벗어난 칸에서는 기존대로 합류한다.
+    p = Player([Unit(["A"], 0), Unit(["B"], 0), Unit(["C"], 3)])
+    p.unit.pos = 2
+    p.unit.history = [0, 1, 2]
+    p.retreat(2)
+    check("시작 지점 후퇴 도착 시 미합류",
+          p.unit.pos == 0 and p.prompts == 0 and len(p.units) == 3)
+    p.move_steps(3)
+    check("시작 지점 밖에서는 합류",
+          p.unit.members == ["C", "A"] and p.prompts == 1
+          and len(p.units) == 2)
 
     print("전부 통과")
 
