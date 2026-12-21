@@ -189,7 +189,7 @@ struct CardKind: Identifiable, Hashable, Codable {
         case .gaugePlus50: return "활성 말 어빌리티 게이지 +50% (합류 팀 전원)"
         case .gaugePlus25: return "활성 말 어빌리티 게이지 +25% (합류 팀 전원)"
         case .armageddon: return "전원 주사위 수 올림 절반 (사용자 턴 종료 3회까지, 지력 제외)"
-        case .dove: return "이 말은 5턴간 플레이어와 전투하지 않음 (아레나 포함, Raider/Keeper 제외)"
+        case .dove: return "이 말은 5턴간 플레이어와 전투하지 않음 (싸움 타일·Raider/Keeper 강제 전투 제외)"
         case .change: return "전투 양측 최종값을 뒤바꿈"
         case .oddCurse: return "상대 최종값이 홀수면 상대 마지막 주사위 파괴"
         case .evenCurse: return "상대 최종값이 짝수면 상대 마지막 주사위 파괴"
@@ -296,7 +296,7 @@ enum AbilityKind: Int, Codable, CaseIterable {
         case .evenCurse: return "3턴간 전투에서 짝수저주 사용"
         case .armageddon: return "아마게돈 사용"
         case .valkyrie: return "2턴간 전투에서 발키리의창 사용"
-        case .peace: return "비둘기 사용 (3턴 전투 회피, 아레나 포함)"
+        case .peace: return "비둘기 사용 (3턴 전투 회피, 싸움 타일·Raider/Keeper 강제 전투 제외)"
         case .oddCurse: return "3턴간 전투에서 홀수저주 사용"
         case .curseTile: return "지금 타일을 신의저주 타일로 변경"
         case .gs: return "2턴간 공격/방어 주사위 전부 6"
@@ -2475,9 +2475,7 @@ struct GameEngine {
                                     && (unit.hasEffect(.raiderAura)
                                         || $0.keeperAuraActive(
                                             graph: graph)
-                                        || (onArena
-                                            && !unit.hasPeace
-                                            && !$0.hasPeace))
+                                        || onArena)
                             }
                     }
                     if forcedHere { score += 6 }
@@ -2765,9 +2763,7 @@ struct GameEngine {
                                     && (active.hasEffect(.raiderAura)
                                         || $0.keeperAuraActive(
                                             graph: graph)
-                                        || (onArena
-                                            && !active.hasPeace
-                                            && !$0.hasPeace))
+                                        || onArena)
                             }
                     }) {
                         score += opponentBattlePenalty(
@@ -2799,9 +2795,7 @@ struct GameEngine {
                                     && (active.hasEffect(.raiderAura)
                                         || $0.keeperAuraActive(
                                             graph: graph)
-                                        || (onArena
-                                            && !active.hasPeace
-                                            && !$0.hasPeace))
+                                        || onArena)
                             }
                     }
                     if forcedHere {
@@ -3004,7 +2998,10 @@ struct GameEngine {
                     default: break
                     }
                     // 평화 상태 상대/내 평화면 착지 전투가 없다.
-                    if !active.hasPeace {
+                    // 싸움 타일은 위 강제 전투 벌점으로 이미
+                    // 셌으므로 여기서 또 세지 않는다.
+                    if !active.hasPeace,
+                       tile(at: effectiveRef) != .arena {
                         score += opponentBattlePenalty(
                             at: effectiveRef, forced: false)
                     }
@@ -3145,8 +3142,8 @@ struct GameEngine {
         // 공격하는 전투, 뒤쪽 상대는 상대가 덮치는 방어
         // 전투다. 같은 칸 상대는 양쪽 다 가능하다.
         // 평화(비둘기) 중에는 강제 전투(키퍼/Raider/
-        // Keeper 오라)를 빼고 조우가 없으므로 버프를
-        // 아낀다(44회차).
+        // Keeper 오라/싸움 타일)를 빼고 조우가 없으므로
+        // 버프를 아낀다(44회차).
         enum EncounterKind { case attack, defense, either }
         func encounterLikely(unit: Int, distance: Int,
                              turns: Int,
@@ -3186,6 +3183,8 @@ struct GameEngine {
                     && players[other].units.contains { foe in
                         let forced = myRaider
                             || foe.keeperAuraActive(graph: graph)
+                            || tile(at: foe.position) == .arena
+                            || tile(at: position) == .arena
                         if !forced,
                            unitState.hasPeace || foe.hasPeace {
                             return false
@@ -3930,14 +3929,16 @@ struct GameEngine {
                             }) { penalty += 100 }
                             let ownUnit = players[player]
                                 .units[unit]
-                            if !ownUnit.hasPeace {
+                            if tile(at: ref) == .arena
+                                || !ownUnit.hasPeace {
                                 for other in players.indices
                                 where other != player
                                     && !sameTeam(other, player) {
                                     for foe in players[other].units
                                     where graph.sameCell(
                                         foe.position, ref)
-                                        && !foe.hasPeace {
+                                        && (tile(at: ref) == .arena
+                                            || !foe.hasPeace) {
                                         let diff = Double(
                                             foe.defenseDiceCount
                                             - ownUnit
@@ -5574,11 +5575,14 @@ struct GameEngine {
             return
         }
         // 비둘기로 피할 수 있는 상대 뒤에 일반 상대가 겹쳐 있어도
-        // 그 상대와는 전투한다. 강제 전투(Raider/Keeper)만
-        // 비둘기를 무시하고, 아레나 강제 전투는 비둘기로 피한다.
+        // 그 상대와는 전투한다. 강제 전투(Raider/Keeper)와
+        // 싸움 타일 강제 전투는 비둘기/Peace를 무시한다.
+        // 상대가 싸움 타일에 서 있는데 비둘기를 쓴 말이
+        // 지나가도 전투해야 한다(2026-12-22 실기기 로그).
+        let onArena = tile(at: players[player].position) == .arena
         let candidates = encounterCandidates(player: player)
         let eligible = candidates.filter {
-            $0.forced
+            $0.forced || onArena
                 || (!players[player].activeUnit.hasPeace
                     && !$0.unit.hasPeace)
         }
@@ -5674,10 +5678,10 @@ struct GameEngine {
         }) { return true }
         let onArena = tile(at: position) == .arena
         return encounterCandidates(player: player).contains {
-            $0.forced
+            $0.forced || onArena
                 || (!players[player].activeUnit.hasPeace
                     && !$0.unit.hasPeace
-                    && (!passing || onArena))
+                    && !passing)
         }
     }
 
@@ -5741,14 +5745,9 @@ struct GameEngine {
         }
         // 싸움 타일은 지나는 중 상대가 있으면 전투가 강제되고
         // 남은 이동이 취소된다(0x9cf0). 키퍼화가 아니다.
-        // 단 비둘기/Peace 중에는 아레나 강제 전투도 피한다.
-        // Raider/Keeper 강제 전투는 아래에서 비둘기를 무시한다.
+        // 비둘기/Peace를 쓴 말도, 상대가 비둘기/Peace여도
+        // 싸움 타일 강제 전투는 피할 수 없다.
         let arenaCandidates = encounterCandidates(player: player)
-            .filter {
-                $0.forced
-                    || (!players[player].activeUnit.hasPeace
-                        && !$0.unit.hasPeace)
-            }
         // 전투 패배 후퇴로 상대 체스맨 칸에 착지해도 새
         // 전투를 걸지 않는다(빌드 #83 실기기 피드백).
         // 배치 몬스터/키퍼/왕폭탄 판정은 위에서 그대로 한다.

@@ -4,8 +4,9 @@
 FourLeafApp.swift의 표시 규칙을 수치 모델로 미러링한다:
 - 이어진 말판 이동은 불투명도 1로 연속 걷고, 끊긴
   구간(중심 거리 150px 초과: 방향값 12 진입 139개와
-  동서 216px 구간 411개)에서만 끝자락에서 사라져
-  다음 말판 중심에 나타난다. 이어진 말판(96/약
+  동서 216px 구간 411개)에서는 출발 중심에서
+  몸만 돌리고 제자리 발 동작으로 사라져 다음 말판
+  중심에 나타난다. 끝자락까지 이동하지 않는다. 이어진 말판(96/약
   118px)은 연속 걷기다.
   워프/시작 귀환만 중심에서 사라졌다 나타난다.
 - 방향은 이동 방향 쪽 옆을 보고 걷는다(아래만 앞).
@@ -44,23 +45,15 @@ def _smooth(t):
     return t * t * (3 - 2 * t)
 
 
-def _edge_distance(unit_x, unit_y, distance):
-    bounds = [(0, -1, 48), (0, 1, 24), (1, -1, 84),
-              (1, 1, 60), (-1, -1, 84), (-1, 1, 60)]
-    boundary = min(limit / (nx * unit_x + ny * unit_y)
-                   for nx, ny, limit in bounds
-                   if nx * unit_x + ny * unit_y > 0)
-    return min(distance * 0.38, boundary * 0.92)
-
 
 def move_state(progress, big=False, distance=180.0, fade=True,
                dx=None, dy=0.0):
     """Swift MoveSegment.moveState 미러: (중심 벡터 비율, 불투명도).
 
-    이어진 말판은 연속 걷고, 끊긴 구간만 끝자락까지
-    걸은 뒤 제자리에서 사라지고 다음 말판 중심에서 나타난다.
-    사용자 영상 비율은 걷기 37%, 사라짐 21%,
-    보이지 않음 21%, 나타남 21%다.
+    이어진 말판은 연속 걷고, 끊긴 구간은 출발 중심에서
+    몸만 돌리고 제자리 발 동작으로 사라진 뒤 다음 말판
+    중심에서 나타난다. 비율은 사라짐 30%, 보이지 않음
+    40%, 나타남 30%다.
     """
     p = min(1, max(0, progress))
     if big:
@@ -69,29 +62,22 @@ def move_state(progress, big=False, distance=180.0, fade=True,
         return 1.0, _smooth((p - 0.5) * 2)
     if not fade:
         return p, 1
-    if dx is None:
-        dx = distance
-    dist = math.hypot(dx, dy)
-    unit_x, unit_y = dx / dist, dy / dist
-    from_edge = _edge_distance(unit_x, unit_y, dist) / dist
-    if p < 0.37:
-        return from_edge * (p / 0.37), 1
-    if p < 0.58:
-        return from_edge, 1 - _smooth((p - 0.37) / 0.21)
-    if p < 0.79:
+    if p < 0.30:
+        return 0.0, 1 - _smooth(p / 0.30)
+    if p < 0.70:
         return 1.0, 0
-    return 1.0, _smooth((p - 0.79) / 0.21)
+    return 1.0, _smooth((p - 0.70) / 0.30)
 
 
 def camera_progress(progress, fade=True):
     p = min(1, max(0, progress))
     if not fade:
         return p
-    if p < 0.58:
+    if p < 0.30:
         return 0
-    if p > 0.79:
+    if p > 0.70:
         return 1
-    return _smooth((p - 0.58) / 0.21)
+    return _smooth((p - 0.30) / 0.40)
 
 
 def test_move_fade():
@@ -99,21 +85,19 @@ def test_move_fade():
     for i in range(101):
         pos, op = move_state(i / 100, fade=False)
         assert op == 1 and abs(pos - i / 100) < 1e-9
-    # 끊긴 구간: 끝자락까지 걷고 제자리에서 사라졌다
-    # 다음 말판 중심에서 나타난다.
-    edge = _edge_distance(1, 0, 180) / 180
+    # 끊긴 구간: 출발 중심에서 몸만 돌리고 제자리
+    # 발 동작으로 사라졌다 다음 말판 중심에서 나타난다.
+    # 끝자락까지 이동하지 않는다.
     assert move_state(0) == (0.0, 1)
     assert move_state(1) == (1.0, 1)
-    assert abs(move_state(0.37)[0] - edge) < 1e-9
-    assert move_state(0.47)[0] == edge
-    assert move_state(0.68) == (1.0, 0)
-    assert move_state(0.89)[0] == 1.0
-    assert move_state(0.2)[1] == 1
-    assert 0 < move_state(0.47)[1] < 1
-    assert 0 < move_state(0.89)[1] < 1
-    assert _edge_distance(0, 1, 360) < _edge_distance(0, -1, 360)
-    assert camera_progress(0.47) == 0
-    assert camera_progress(0.89) == 1
+    assert move_state(0.15)[0] == 0.0
+    assert move_state(0.29)[0] == 0.0
+    assert move_state(0.5) == (1.0, 0)
+    assert move_state(0.85)[0] == 1.0
+    assert 0 < move_state(0.15)[1] < 1
+    assert 0 < move_state(0.85)[1] < 1
+    assert camera_progress(0.15) == 0
+    assert camera_progress(0.85) == 1
     fracs = [move_state(p / 100)[0] for p in range(101)]
     assert all(a <= b for a, b in zip(fracs, fracs[1:]))
     # 큰 페이드(워프/귀환)는 중심에서 사라져 중심에 나타난다.
@@ -472,12 +456,16 @@ def test_battle_facing():
         assert "Capsule()" not in effect_src
         assert "RadialGradient" not in effect_src
         assert "step.dx" in effect_src and "step.dy" in effect_src
-        # 캐릭 발밑이 대좌 상판에 밀착한다. 컨테이너
-        # 중심 y 247 안 발밑 y 84는 보드 y 246이고,
-        # 슬롯 1 발밑 중앙값(원점 +10)은 보드 y 약
-        # 256으로 상판(245.5~273.5) 가운데에 닿는다.
-        # 기존 y 76은 1:1 전투에서 떠 보였다.
-        assert "CGPoint(x: 110, y: 84)" in swift
+        # 캐릭 발밑이 대좌 상판 가운데에 닿는다.
+        # 원본 winBattle.spr #1 상판은 프레임
+        # y 5~45라 보드 y 240.5~280.5, 가운데
+        # y 260.5다(video4 발밑 약 y 232/0.8).
+        # 컨테이너 중심 y 247 안 발밑 y 88은 보드
+        # y 250이고, 슬롯 1 발밑 중앙값(원점 +10)은
+        # 보드 y 약 260이다. 기존 y 84는 발이
+        # 가운데보다 위에 있었다.
+        assert "CGPoint(x: 110, y: 88)" in swift
+        assert "CGPoint(x: 110, y: 84)" not in swift
         assert "CGPoint(x: 110, y: 76)" not in swift
         assert "CGPoint(x: 110, y: 107)" not in swift
         # 맵 드래그로 둘러본 뒤에는 고정을 다시 켜
@@ -1349,25 +1337,23 @@ def test_gap_fade_coalesces_dummy_connector():
     assert dist((1, 0), (2, 1)) == 96
     assert 118 < dist((0, 0), (1, 0)) < 119
     assert dist((0, 0), (1, 0)) <= 150 < 180
-    # 동쪽 216px: 타일 윗면 동쪽 경계는 중심에서
-    # 60px라 끝자락은 92%인 55.2px 지점이다. 거기서
-    # 제자리로 사라지고(카메라 고정), 보이지 않을
-    # 때만 카메라가 팬해 다음 중심에서 나타난다.
-    east_edge = _edge_distance(1, 0, 216)
-    assert abs(east_edge - 55.2) < 1e-9
-    assert abs(move_state(0.37, dx=216)[0]
-               - east_edge / 216) < 1e-9
-    assert move_state(0.47, dx=216)[0] == east_edge / 216
-    assert move_state(0.68, dx=216) == (1.0, 0)
-    assert camera_progress(0.37) == 0
-    assert camera_progress(0.58) == 0
-    assert camera_progress(0.79) == 1
-    # 페이드 비율: 끝자락 걷기 -> 제자리 사라짐 ->
+    # 동쪽 216px: 출발 중심에서 옆으로만 돌리고
+    # 제자리 걸음으로 사라진다(카메라 고정). 동쪽
+    # 끝자락으로 이동하지 않고, 보이지 않을 때만
+    # 카메라가 팬해 다음 중심에서 나타난다.
+    assert move_state(0.15, dx=216)[0] == 0.0
+    assert move_state(0.29, dx=216)[0] == 0.0
+    assert move_state(0.5, dx=216) == (1.0, 0)
+    assert camera_progress(0.15) == 0
+    assert camera_progress(0.30) == 0
+    assert camera_progress(0.70) == 1
+    # 페이드 비율: 중심 제자리 사라짐 ->
     # 보이지 않음/카메라 팬 -> 다음 중심 나타남.
-    assert move_state(0.2)[1] == 1
-    assert 0 < move_state(0.47)[1] < 1
-    assert move_state(0.68)[1] == 0
-    assert 0 < move_state(0.89)[1] < 1
+    assert 0 < move_state(0.15)[1] < 1
+    assert move_state(0.5)[1] == 0
+    assert 0 < move_state(0.85)[1] < 1
+    assert "edgeDistance(" not in app
+    assert "return (from, 1 - Self.smooth(p / 0.30))" in app
     assert move_state(1) == (1.0, 1)
     # 페이드인 완료 뒤 정지 구간: 다음 이동 시작 시각은
     # 구간 종료가 아니라 정지 종료로 미뤄지고, 정지
@@ -1383,10 +1369,9 @@ def test_gap_fade_coalesces_dummy_connector():
     assert play_move.index("await waitUntil(end)") \
         < play_move.index("await waitUntil(holdEnd)") \
         < play_move.index("activeSegment = nil")
-    # 걷기 위상을 0.37에서 고정하거나 나타남 구간에서
+    # 걷기 위상을 고정하거나 나타남 구간에서
     # 정면 대기로 바꾸면 발 동작이 멈춘다.
-    assert "min(raw, 0.37)" not in app
-    assert "if segment.fade, raw >= 0.79" not in app
+    assert "if segment.fade, raw >= 0.70" not in app
     assert "segment.fade\n                                ? elapsed" in app
 
 

@@ -3260,10 +3260,13 @@ struct MoveSegment {
     let duration: Double
     // 원작 이동(사용자 설명 + 참고 영상 프레임 대조):
     // 이어진 말판은 중심에서 중심까지 연속으로 걷고
-    // 깜빡이지 않는다. 말판이 끊긴 구간에서만 끝자락까지
-    // 걸어가 그 자리에서 투명하게 사라지고 다음 말판
-    // 중심에서 투명하게 나타난다(2026-12-21 사용자 영상:
-    // 끝자락 도달 뒤 사라짐, 카메라 이동 뒤 중심 나타남).
+    // 깜빡이지 않는다. 말판이 끊긴 구간에서는 출발
+    // 말판 중심에서 이동 방향으로 몸만 돌리고 제자리
+    // 발 동작을 하며 투명하게 사라진다. 끝자락까지
+    // 걸어가지 않는다(2026-12-22 사용자 사진·영상 정정:
+    // 중심에서 옆으로만 돌리고 제자리 걸음에서 사라짐).
+    // 보이지 않는 동안 카메라가 이동한 뒤 다음 말판
+    // 중심에서 투명하게 나타난다.
     // fade가 false인 구간은 연속 걷기/카메라
     // 이동 전용이다.
     var fade: Bool = false
@@ -3286,39 +3289,13 @@ struct MoveSegment {
         return t * t * (3 - 2 * t)
     }
 
-    // 원본 타일 스프라이트(145x97, 앵커 -72,-48)의 윗면
-    // 육각형 경계까지 거리. 중심 기준 꼭짓점은
-    // (-72,-12), (-36,-48), (36,-48), (72,-12),
-    // (36,24), (-36,24)다. 방향마다 끝 위치가 달라
-    // 고정 64px를 쓰면 앞쪽에서는 말판 밖 허공에서,
-    // 옆쪽에서는 말판 안쪽에서 사라진다. 경계의 92%
-    // 지점을 끝자락으로 잡아 발이 윗면 안에 남게 한다.
-    private static func edgeDistance(
-        unitX: CGFloat, unitY: CGFloat, distance: CGFloat
-    ) -> CGFloat {
-        let bounds: [(CGFloat, CGFloat, CGFloat)] = [
-            (0, -1, 48), (0, 1, 24),
-            (1, -1, 84), (1, 1, 60),
-            (-1, -1, 84), (-1, 1, 60),
-        ]
-        var boundary = CGFloat.greatestFiniteMagnitude
-        for (nx, ny, limit) in bounds {
-            let dot = nx * unitX + ny * unitY
-            if dot > 0 {
-                boundary = min(boundary, limit / dot)
-            }
-        }
-        return min(distance * 0.38, boundary * 0.92)
-    }
-
     // 진행도 -> (발밑 위치, 불투명도).
     // 이어진 말판 이동/후퇴는 불투명도 1로 중심에서
-    // 중심까지 연속으로 걷는다. 끊긴 구간은 사용자 영상
-    // 프레임 대조대로 중심 -> 끝자락 걷기 37%, 끝자락
-    // 제자리에서 투명하게 사라짐 21%, 보이지 않는
-    // 구간(카메라 팬) 21%, 다음 말판 중심에서 투명하게
-    // 나타남 21%다. 다음 말판 끝자락에서 중심까지
-    // 걸어오지 않는다.
+    // 중심까지 연속으로 걷는다. 끊긴 구간은 출발 중심
+    // 제자리에서 투명하게 사라짐 30%, 보이지 않는
+    // 구간(카메라 팬) 40%, 다음 말판 중심에서 투명하게
+    // 나타남 30%다. 위치는 사라짐 내내 출발 중심,
+    // 나타남 내내 다음 중심으로 고정된다.
     // 큰 페이드(워프/귀환)는 중심에서 사라져 다음
     // 중심에 나타난다.
     func moveState(progress: CGFloat)
@@ -3340,39 +3317,19 @@ struct MoveSegment {
                 x: from.x + (to.x - from.x) * p,
                 y: from.y + (to.y - from.y) * p), 1)
         }
-        let dx = to.x - from.x
-        let dy = to.y - from.y
-        let distance = hypot(dx, dy)
-        guard distance > 0 else { return (to, 1) }
-        let unitX = dx / distance
-        let unitY = dy / distance
-        let fromEdge = Self.edgeDistance(
-            unitX: unitX, unitY: unitY,
-            distance: distance) / distance
-        let fraction: CGFloat
-        let opacity: CGFloat
-        if p < 0.37 {
-            fraction = fromEdge * (p / 0.37)
-            opacity = 1
-        } else if p < 0.58 {
-            fraction = fromEdge
-            opacity = 1 - Self.smooth((p - 0.37) / 0.21)
-        } else if p < 0.79 {
-            fraction = 1
-            opacity = 0
-        } else {
-            fraction = 1
-            opacity = Self.smooth((p - 0.79) / 0.21)
+        if p < 0.30 {
+            return (from, 1 - Self.smooth(p / 0.30))
         }
-        return (CGPoint(
-            x: from.x + dx * fraction,
-            y: from.y + dy * fraction), opacity)
+        if p < 0.70 {
+            return (to, 0)
+        }
+        return (to, Self.smooth((p - 0.70) / 0.30))
     }
 
     // 카메라 이동 진행도. 이어진 말판은 이동과 같은
-    // 속도로 따라간다. 끊긴 구간은 끝자락 걷기와
-    // 사라짐 동안 카메라를 고정하고, 말이 보이지 않는
-    // 0.58~0.79 구간에만 다음 말판으로 팬한 뒤 다시
+    // 속도로 따라간다. 끊긴 구간은 제자리 사라짐 동안
+    // 카메라를 고정하고, 말이 보이지 않는
+    // 0.30~0.70 구간에만 다음 말판으로 팬한 뒤 다시
     // 고정한다. 전 구간 선형 팬이면 페이드 중 말이
     // 화면에서 뒤로 밀렸다 앞으로 튀어 보인다.
     func cameraProgress(progress: CGFloat) -> CGFloat {
@@ -3383,9 +3340,9 @@ struct MoveSegment {
             return Self.smooth((p - 0.45) / 0.3)
         }
         guard fade else { return p }
-        if p < 0.58 { return 0 }
-        if p > 0.79 { return 1 }
-        return Self.smooth((p - 0.58) / 0.21)
+        if p < 0.30 { return 0 }
+        if p > 0.70 { return 1 }
+        return Self.smooth((p - 0.30) / 0.40)
     }
 
     func progress(at now: Date) -> CGFloat {
@@ -5183,7 +5140,7 @@ struct BoardView: View {
                                     unitID: unit.id),
                                    segment.fade || segment.bigFade,
                                    segment.progress(at: Date())
-                                    >= (segment.bigFade ? 0.45 : 0.58),
+                                    >= (segment.bigFade ? 0.45 : 0.30),
                                    let toRef = segment.toRef {
                                     ref = toRef
                                 }
@@ -6578,7 +6535,7 @@ struct BoardView: View {
     // 지나 발판 없는 더미 중심까지 불투명하게 걸어간
     // 뒤에야 허공에서 사라져, 발판 끝에서 사라지는
     // 모습이 되지 않는다. 더미를 거치는 연속 이동은
-    // 한 구간으로 합쳐 실제 발판 끝자락에서 페이드
+    // 한 구간으로 합쳐 실제 발판 중심에서 페이드
     // 아웃하고 다음 발판 중심에서 페이드 인하게 한다.
     // 후퇴도 마찬가지로 더미를 거치면 한 구간으로
     // 합쳐 실제 발판 중심에서 나타난다.
@@ -7418,7 +7375,7 @@ struct BoardView: View {
             dy: toCenter.y - fromCenter.y)
         displayPositions[key] = from
         // 원작 이동: 이어진 말판은 연속으로 걷고, 말판이
-        // 끊긴 구간에서만 끝자락에서 사라져 다음 말판
+        // 끊긴 구간에서만 출발 중심에서 사라져 다음 말판
         // 중심에 나타난다. 끊김 판정은 원본 MVE 노드
         // 좌표로 계산한 화면 중심 거리다. 도달 가능
         // 이동 간선(다음 노드/분기/합류) 전수 대조에서
@@ -7470,13 +7427,14 @@ struct BoardView: View {
             duration = 2.2; bigFade = true
         case .retreat:
             duration = isGap
-                ? min(1.3, max(1.05, 0.98 + stepDistance / 1800))
+                ? min(1.0, max(0.85, 0.82 + stepDistance / 1800))
                 : 0.28
             bigFade = false
         default:
-            // 사용자 영상 끊긴 구간 전체 약 1.36초다.
+            // 끊긴 구간은 끝자락 걷기가 없어 사라짐·
+            // 카메라·나타남만 약 1초다.
             duration = isGap
-                ? min(1.5, max(1.25, 1.18 + stepDistance / 1600))
+                ? min(1.1, max(0.95, 0.88 + stepDistance / 1600))
                 : 0.42
             bigFade = false
         }
@@ -8551,17 +8509,22 @@ struct BoardView: View {
     // winBattle.spr #0 앵커(-112,-205)와 video4
     // 프레임 대조로 원점은 stage 약 (398,269),
     // 보드 기준 y 239다. #1 대좌(355x113, 앵커
-    // -180,-4)는 중심 y 292에 두면 윗변 235.5,
-    // 상판 프레임 y 5~45가 보드 y 240.5~280.5다.
+    // -180,-4)는 중심 y 292에 두면 윗변 235.5이고,
+    // 원본 픽셀 대조로 상판은 프레임 y 5~45(뒤쪽
+    // 녹색 테두리 5~10, 돌바닥 11~37, 앞쪽 녹색
+    // 테두리 38~45)라 보드 y 240.5~280.5,
+    // 가운데는 y 260.5다. video4 전투 프레임
+    // (640x480, 대좌 윗변 약 y 212)에서도 발밑은
+    // 상판 가운데 약 y 232에 닿는다.
     // 체스맨 컨테이너(중심 y 247, 높이 170) 안
-    // 발밑 원점 y 84는 보드 y 246이다. 슬롯 1
+    // 발밑 원점 y 88은 보드 y 250이다. 슬롯 1
     // 프레임 발밑(불투명 픽셀 아래변, 중앙값 원점
-    // +10)은 보드 y 약 256으로 대좌 상판
-    // (보드 y 245.5~273.5) 가운데에 닿는다.
-    // 기존 y 76(발 보드 y 약 248)은 상판 뒤쪽
-    // 가장자리에 닿아 1:1 전투에서 떠 보였다
-    // (video4 전투 프레임 발 위치 대조).
-    private var battleFoot: CGPoint { CGPoint(x: 110, y: 84) }
+    // +10)은 보드 y 약 260으로 상판 가운데에
+    // 닿는다. 기존 y 84(발 보드 y 약 256)는
+    // 가운데보다 위에 서 있었다(사용자 지적).
+    // 파티 메인은 +2라 앞쪽, 서포트는 -2/-4라
+    // 뒤쪽에 서서 평균이 가운데에 온다.
+    private var battleFoot: CGPoint { CGPoint(x: 110, y: 88) }
 
     // 파티 멤버 자리(battle-party-three-original.png,
     // video4 전투, battle-death 2명 파티): 2명·3명 모두
@@ -10451,8 +10414,8 @@ struct BoardView: View {
             // 말 배치: 발밑 원점(프레임 앵커의 반대 지점)이
             // 타일 중심과 정확히 겹친다. 혼자 있는 말은 오프셋이
             // 없고, 같은 칸에 여럿이 있을 때만 중심을 기준으로
-            // 대칭으로 편다. 이동 중인 말은 끝자락까지
-            // 걸어가 사라지고 다음 말판 끝자락에 나타난다.
+            // 대칭으로 편다. 이동 중인 말은 끊긴 구간에서
+            // 출발 중심 제자리로 사라지고 다음 중심에 나타난다.
             struct PawnDraw {
                 let key: PawnKey
                 let playerID: Int
@@ -10463,8 +10426,8 @@ struct BoardView: View {
                 let scale: CGFloat
                 let isMoving: Bool
                 let walkTime: Double?
-                // 끝자락 페이드 중 파티 옆 멤버가 허공으로
-                // 나가지 않게 간격을 줄이는 비율.
+                // 파티 멤버 간격 비율. 끊긴 구간에서도
+                // 제자리라 간격을 줄이지 않는다.
                 let memberSpread: CGFloat
                 // 발밑 y. 이동 중 보간된 center에서 계산해
                 // 깊이가 칸 경계에서 한 번에 바뀌지 않는다.
@@ -10481,7 +10444,7 @@ struct BoardView: View {
                     var pawnScale: CGFloat = 1
                     var isMoving = false
                     var walkTime: Double? = nil
-                    var memberSpread: CGFloat = 1
+                    let memberSpread: CGFloat = 1
                     if let segment = activeSegment, segment.key == key {
                         isMoving = true
                         let raw = segment.progress(at: now)
@@ -10490,7 +10453,7 @@ struct BoardView: View {
                             progress: raw)
                         center = state.center
                         opacity = state.opacity
-                        // 끝자락에서 서서히 사라지고 다음
+                        // 출발 중심에서 서서히 사라지고 다음
                         // 발판에서 서서히 나타나는 동안에도
                         // 제자리 발 동작은 멈추지 않는다.
                         // 페이드인 뒤 정지 구간까지 걷기
@@ -10504,22 +10467,12 @@ struct BoardView: View {
                                 ? elapsed
                                 : Double(raw)
                                     * segment.duration)
-                        if segment.fade, raw >= 0.58,
+                        if segment.fade, raw >= 0.30,
                            let toRef = segment.toRef {
                             // 나타남 구간 오프셋은 목적 칸 기준.
                             displayRef = toRef
                         }
-                        if segment.fade {
-                            if raw < 0.58 {
-                                memberSpread = 1 - 0.45
-                                    * min(1, raw / 0.37)
-                            } else if raw < 0.79 {
-                                memberSpread = 0.55
-                            } else {
-                                memberSpread = 0.55 + 0.45
-                                    * ((raw - 0.79) / 0.21)
-                            }
-                        }
+                        // memberSpread는 1로 고정한다.
                         // 나타나는 동안에도 이동 방향 모습으로
                         // 제자리 발 동작을 하고, 모습이 다
                         // 나타난 뒤 정지가 끝나면 이동한다.

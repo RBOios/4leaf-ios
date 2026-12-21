@@ -113,7 +113,8 @@ def encounter(remaining, forced=False, peace=False, arena=False,
     """encounterCheck/hasCellEncounter 통일 미러."""
     if keeper:
         return True
-    if arena and not peace:
+    if arena:
+        # 싸움 타일 강제 전투는 비둘기/Peace를 무시한다.
         return True
     if forced:
         return True
@@ -123,9 +124,9 @@ def encounter(remaining, forced=False, peace=False, arena=False,
 
 
 def test_encounter():
-    check("아레나 비둘기로 피함",
-          not encounter(3, arena=True, peace=True)
-          and not encounter(0, arena=True, peace=True))
+    check("아레나 강제 전투는 비둘기 무시",
+          encounter(3, arena=True, peace=True)
+          and encounter(0, arena=True, peace=True))
     check("아레나 강제 전투 통과 중",
           encounter(3, arena=True))
     check("Raider/Keeper 강제 전투는 비둘기 무시",
@@ -221,7 +222,7 @@ def test_swift_source():
         "mergeEffects", "skipEncounterKey", "gaugeCharged",
         "submittedCardIDs", "keeperAuraActive(graph:",
         "setTileOverride", "changeApplied",
-        "아레나 강제 전투도 피한다",
+        "싸움 타일 강제 전투는 비둘기/Peace를 무시한다",
         "turns: 2,\n                      magnitude: 2",  # 방어 A
         "kind: .fixedDefense, turns: 3",              # Block
         "kind: .peace, turns: 3",                     # Peace

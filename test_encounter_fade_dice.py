@@ -9,8 +9,9 @@
   전투를 걸지 않는다(빌드 #35 피드백). 원본 DMO 배치
   몬스터 501개 중 시작 칸 배치는 0개다.
 - 이어진 말판 이동은 불투명도 1로 연속 걷고, 말판이
-  끊긴 구간에서만 끝자락에서 사라져 다음 말판 중심에
-  나타난다. 방향값 12는 도착 노드로 들어오는 간선이
+  끊긴 구간에서는 출발 중심에서 몸만 돌리고 제자리
+  발 동작으로 사라져 다음 말판 중심에 나타난다.
+  끝자락까지 이동하지 않는다. 방향값 12는 도착 노드로 들어오는 간선이
   끊겼다는 뜻이지만 동서 216px 구간은 방향값 2/5라
   중심 거리 150px 초과를 기준으로 페이드한다.
   이어진 말판(96/약 118px)은 연속 걷기다.
@@ -46,39 +47,23 @@ def smooth(t):
     return t * t * (3 - 2 * t)
 
 
-def edge_distance(unit_x, unit_y, distance):
-    """원본 타일 윗면 육각형 경계 92% 지점까지 거리."""
-    bounds = [(0, -1, 48), (0, 1, 24), (1, -1, 84),
-              (1, 1, 60), (-1, -1, 84), (-1, 1, 60)]
-    boundary = min(limit / (nx * unit_x + ny * unit_y)
-                   for nx, ny, limit in bounds
-                   if nx * unit_x + ny * unit_y > 0)
-    return min(distance * 0.38, boundary * 0.92)
-
 
 def move_state(p, distance=180.0, fade=True, dx=None, dy=0.0):
     """Swift MoveSegment.moveState 미러. (위치 비율, 불투명도).
 
     이어진 말판(fade=False)은 불투명도 1로 연속 걷는다.
-    끊긴 구간만 끝자락까지 걷고(0~0.37) 제자리에서
-    사라진 뒤(0.37~0.58), 보이지 않는 구간(0.58~0.79)을
-    거쳐 다음 말판 중심에서 나타난다(0.79~1).
+    끊긴 구간은 출발 중심 제자리에서 사라진 뒤
+    (0~0.30), 보이지 않는 구간(0.30~0.70)을 거쳐
+    다음 말판 중심에서 나타난다(0.70~1).
     """
     p = min(1, max(0, p))
     if not fade:
         return p, 1.0
-    if dx is None:
-        dx = distance
-    dist = math.hypot(dx, dy)
-    unit_x, unit_y = dx / dist, dy / dist
-    from_edge = edge_distance(unit_x, unit_y, dist) / dist
-    if p < 0.37:
-        return from_edge * (p / 0.37), 1.0
-    if p < 0.58:
-        return from_edge, 1 - smooth((p - 0.37) / 0.21)
-    if p < 0.79:
+    if p < 0.30:
+        return 0.0, 1 - smooth(p / 0.30)
+    if p < 0.70:
         return 1.0, 0.0
-    return 1.0, smooth((p - 0.79) / 0.21)
+    return 1.0, smooth((p - 0.70) / 0.30)
 
 
 def camera_progress(p, fade=True):
@@ -86,11 +71,11 @@ def camera_progress(p, fade=True):
     p = min(1, max(0, p))
     if not fade:
         return p
-    if p < 0.58:
+    if p < 0.30:
         return 0.0
-    if p > 0.79:
+    if p > 0.70:
         return 1.0
-    return smooth((p - 0.58) / 0.21)
+    return smooth((p - 0.30) / 0.40)
 
 
 def is_gap(kind, dx, dy, from_dir, to_dir):
@@ -271,31 +256,22 @@ def test_fade_continuity():
     for i in range(101):
         pos, op = move_state(i / 100, fade=False)
         assert op == 1.0 and abs(pos - i / 100) < 1e-9
-    # 끊긴 구간만 끝자락에서 사라지고 다음 말판
-    # 중심에 나타난다. 끝자락은 원본 타일 윗면
-    # 육각형 경계 안쪽이라 방향마다 다르다.
+    # 끊긴 구간은 출발 중심에서 몸만 돌리고 제자리
+    # 발 동작으로 사라져 다음 말판 중심에 나타난다.
+    # 끝자락까지 이동하지 않는다.
     assert move_state(0) == (0.0, 1.0)
     assert move_state(1) == (1.0, 1.0)
-    edge = edge_distance(1, 0, 180) / 180
-    assert abs(move_state(0.37)[0] - edge) < 1e-9
-    assert move_state(0.47)[0] == edge
-    assert move_state(0.68) == (1.0, 0.0)
-    # 앞쪽(아래) 경계는 24px, 뒤쪽(위)은 48px라
-    # 고정 64px면 앞쪽 허공에서 사라진다.
-    assert abs(edge_distance(0, 1, 360) - 24 * 0.92) < 1e-9
-    assert abs(edge_distance(0, -1, 360) - 48 * 0.92) < 1e-9
-    assert edge_distance(1, 0, 360) > edge_distance(0, 1, 360)
-    # 끝자락 제자리에서 사라지고 다음 중심 제자리에서
-    # 나타난다(페이드 중 걷지 않음).
-    assert move_state(0.37)[0] == move_state(0.47)[0]
-    assert 0 < move_state(0.47)[1] < 1
-    assert move_state(0.79)[0] == move_state(0.89)[0] == 1.0
-    assert 0 < move_state(0.89)[1] < 1
-    # 카메라는 걷기/사라짐 동안 고정, 보이지 않을 때만 팬.
-    assert camera_progress(0.37) == 0.0
-    assert camera_progress(0.58) == 0.0
-    assert camera_progress(0.79) == 1.0
-    assert camera_progress(0.89) == 1.0
+    assert move_state(0.15)[0] == 0.0
+    assert move_state(0.29)[0] == 0.0
+    assert move_state(0.5) == (1.0, 0.0)
+    assert 0 < move_state(0.15)[1] < 1
+    assert move_state(0.70)[0] == move_state(0.85)[0] == 1.0
+    assert 0 < move_state(0.85)[1] < 1
+    # 카메라는 사라짐 동안 고정, 보이지 않을 때만 팬.
+    assert camera_progress(0.15) == 0.0
+    assert camera_progress(0.30) == 0.0
+    assert camera_progress(0.70) == 1.0
+    assert camera_progress(0.85) == 1.0
     assert camera_progress(0.2, fade=False) == 0.2
     # 방향값 12 진입만 페이드, 진출 인접은 연속 걷기.
     assert is_gap("move", 2, 0, 3, 12)
@@ -539,14 +515,14 @@ def test_swift_source():
     assert "sphere.opacity = 0.55" in swift
     assert "effectAnimations(\n                    effectID: 1162)" in swift or "effectID: 1162" in swift
     assert "620 - 300 * travel" not in swift
-    # 끊긴 구간만 끝자락 페이드다. 이어진 말판은 연속 걷기.
+    # 끊긴 구간만 중심 제자리 페이드다. 이어진 말판은 연속 걷기.
     # 방향값 12만 보면 동서 216px 구간(방향값 2/5)을
     # 놓치므로 화면 중심 거리 150px 초과를 함께 본다.
     # 방향값 12는 진입 간선에만 붙으므로 전진은 도착,
     # 후퇴는 출발 노드만 본다(진출에서 또 사라지지 않음).
     assert "let disconnectedStep = stepDistance > 150" in swift
-    assert "edgeDistance(" in swift
-    assert "boundary * 0.92" in swift
+    assert "edgeDistance(" not in swift
+    assert "return (from, 1 - Self.smooth(p / 0.30))" in swift
     assert "fade: isGap" in swift
     assert "isGap = disconnectedStep" in swift
     assert "|| directionValue(from) == 12" in swift
@@ -555,14 +531,11 @@ def test_swift_source():
     # 사라짐 0~0.3, 정지 0.3~0.45, 팬 0.45~0.75, 나타남 0.75~1.
     assert "return Self.smooth((p - 0.45) / 0.3)" in swift
     assert "guard fade else { return p }" in swift
-    assert "return Self.smooth((p - 0.58) / 0.21)" in swift
-    assert "if segment.fade {" in swift  # 끝자락 간격 수축
-    assert "if p < 0.37" in swift
-    assert "if p < 0.58" in swift
-    assert "if p < 0.79" in swift
+    assert "return Self.smooth((p - 0.30) / 0.40)" in swift
+    assert "if p < 0.30" in swift
+    assert "if p < 0.70" in swift
     # 사라짐·나타남 동안 제자리 발 동작이 계속되므로
-    # 걷기 위상을 끝자락 도달 시점에 고정하지 않는다.
-    assert "min(raw, 0.37)" not in swift
+    # 걷기 위상을 고정하지 않는다.
     assert "segment.fade\n                                ? elapsed" in swift
     # 칸 이동 소리는 없다. 3000은 주사위 착지 전용이다.
     assert "sound: .move" not in engine
@@ -665,6 +638,11 @@ def test_opponent_passing_vs_landing():
     # 비둘기는 착지 전투만 피하고 강제 전투는 못 피한다.
     assert not opponent_battle(remaining=0, peace=True)
     assert opponent_battle(remaining=0, peace=True, forced=True)
+    # 싸움 타일에 상대가 서 있으면 비둘기를 쓴 말이
+    # 지나가도, 딱 착지해도 강제 전투다(2026-12-22 로그:
+    # PK 맵, 사용자 아레나, CPU 비둘기 후 통과).
+    assert opponent_battle(remaining=1, peace=True, arena=True)
+    assert opponent_battle(remaining=0, peace=True, arena=True)
 
 
 def test_mve_link_node_full_numbering():
@@ -725,6 +703,8 @@ def test_battle_entry_sound_once():
         Path(__file__).parents[2] / "repo/GameEngine.swift").read_text(
             encoding="utf-8")
     assert 'log("싸움 타일에서 강제 전투")' in engine
+    assert "싸움 타일 강제 전투는 비둘기/Peace를 무시한다" in engine
+    assert "아레나 강제 전투도 피한다" not in engine
     assert 'log("싸움 타일에서 강제 전투", sound: .battle)' not in engine
     assert ': "상대 체스맨과 같은 칸에 착지, 전투")' in engine
     assert '아레나 타일", sound: .battle' not in engine
