@@ -446,6 +446,10 @@ Swift 컴파일러가 없어 컴파일과 실기기 확인(발밑 중심,
   확인을 누르면 왼쪽 선공이 자동으로 재생되고, 방어 측
   ROLL은 그다음 defenderRoll 단계에서 따로 누른다.
   플레이어가 ROLL을 눌러 CPU 공격을 대신 굴려주지 않는다.
+  빌드 #100에서 이 분리 때 @ViewBuilder가 Bool 헬퍼
+  isDefenderCardDecision에 붙고 battleRollButton(some View)
+  에서는 빠져 opaque return type 컴파일 오류가 났다.
+  @ViewBuilder는 battleRollButton에 붙이는 것으로 고쳤다.
   두 합을 비교해 진 쪽 죽는 연출(쓰러짐/가라앉음/페이드)이
   나오고, 차이만큼 말판에서 뒤로 후퇴한다(차이 7 이상이면
   시작 지점 귀환, 기존 규칙). 이기면 상대 쪽에 같은 방식으로

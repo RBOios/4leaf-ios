@@ -9438,7 +9438,6 @@ struct BoardView: View {
         }
     }
 
-    @ViewBuilder
     // 방어 측이 전투 카드를 제출하는 단계인지. 이 단계는
     // 굴림이 아니다. 원본은 양쪽이 굴리기 전에 전투 카드를
     // 제출하고(Dice.dll 0x10cf0) 왼쪽이 먼저 공개되므로,
@@ -9455,6 +9454,7 @@ struct BoardView: View {
             && player != context.attacker
     }
 
+    @ViewBuilder
     private func battleRollButton(_ battle: BattleScreenState,
                                   engine: GameEngine) -> some View {
         let canRoll: Bool = {

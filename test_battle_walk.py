@@ -224,6 +224,12 @@ def test_battle_roll_split_reveal():
     assert "카드 없이 확인" in app
     assert "카드 확인" in app
     assert "!isDefenderCardDecision(engine)" in app
+    # 빌드 #100 컴파일 오류 회귀 방지: @ViewBuilder는 Bool
+    # 헬퍼가 아니라 some View를 돌려주는 battleRollButton에
+    # 붙어야 한다. let 선언 뒤 Button만 있는 본문은
+    # ViewBuilder 없이는 opaque return type을 정하지 못한다.
+    assert "@ViewBuilder\n    private func battleRollButton" in app
+    assert "@ViewBuilder\n    // 방어 측이 전투 카드" not in app
 
 
 def battle_sequence(local, attacker, defender):
