@@ -8,9 +8,10 @@ import AVFoundation
 // 파일명이 숫자뿐이라 이벤트 매핑은 길이/채널/파형으로 추정한 것이다.
 // 근거는 RULES.md 사운드 절 참고.
 //
-// BGM: MIDI 7곡. AVMIDIPlayer는 사운드폰트가 필요해 번들 파일을
-// 늘리는 대신, MIDI를 파싱해 간이 신스로 PCM을 렌더링해 반복 재생한다.
-// 게임 데이터 파생 파일을 저장소에 올리지 않기 위한 선택이다.
+// BGM: 원본 Dice/MIDI 7곡. 현재 dice.pak에는 같은 번호
+// MP3 7개만 들어 있어 MP3를 먼저 재생하고, .mid가 있는
+// 구 pak에서만 MIDI 파싱 간이 신스 렌더링으로 폴백한다
+// (50회차).
 
 @MainActor
 final class SoundManager: NSObject, ObservableObject {
@@ -271,6 +272,9 @@ final class SoundManager: NSObject, ObservableObject {
 
     // 한 행동에서 여러 이벤트가 나오면 짧은 간격으로 이어 재생한다.
     func play(cues: [SoundCue]) {
+        // 효과음이 꺼져 있으면 큐 간격 계산으로 소리를
+        // 디코딩하지 않는다(48회차).
+        guard soundEnabled else { return }
         var deduped: [SoundCue] = []
         for cue in cues where deduped.last != cue {
             deduped.append(cue)
@@ -1093,12 +1097,21 @@ enum MidiSynth {
                                 }
                             }
                         case 120, 123:
+                            // All Sound/Notes Off는 서스테인
+                            // 중 노트도 끝낸다(51회차).
                             for (key, indices) in active where key >> 8 == channel {
                                 for index in indices {
                                     rawNotes[index].endTick = tick
                                 }
                             }
                             active = active.filter { $0.key >> 8 != channel }
+                            for index in sustained
+                            where rawNotes[index].channel == channel {
+                                rawNotes[index].endTick = tick
+                            }
+                            sustained = sustained.filter {
+                                rawNotes[$0].channel != channel
+                            }
                         default:
                             break
                         }

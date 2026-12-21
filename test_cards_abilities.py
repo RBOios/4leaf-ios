@@ -58,8 +58,23 @@ def tick(remaining):
 
 
 def main():
-    dice = Path(sys.argv[1] if len(sys.argv) > 1
-                else Path(__file__).parents[1] / "extracted/4LEAF/Dice")
+    if len(sys.argv) > 1:
+        dice = Path(sys.argv[1])
+    else:
+        # repo/와 ios-port/tools/ 양쪽 배치에서 찾는다
+        # (49회차).
+        candidates = [
+            Path(__file__).parents[1] / "extracted/4LEAF/Dice",
+            Path(__file__).parents[2] / "extracted/4LEAF/Dice",
+        ]
+        dice = next((c for c in candidates if c.exists()),
+                    candidates[0])
+    _custom_candidates = [
+        Path(__file__).parents[1] / "ios-port/custom",
+        Path(__file__).parents[1] / "custom",
+    ]
+    CUSTOM = next((c for c in _custom_candidates if c.exists()),
+                  _custom_candidates[0])
 
     # 데이터 전수 대조
     crd = dict(read_pak(dice / "CRD.pak"))
@@ -143,7 +158,10 @@ def main():
 
     # 베라모드(각성): 원작에 없는 추가 체스맨. Destroy와
     # Block을 함께 걸어 단독 공격/방어 주사위 합이 각 24다.
-    engine = (Path(__file__).parent / "GameEngine.swift").read_text()
+    _swift = Path(__file__).parent
+    if not (_swift / "GameEngine.swift").exists():
+        _swift = Path(__file__).parents[2] / "repo"
+    engine = (_swift / "GameEngine.swift").read_text()
     check("Destroy+Block 어빌리티 존재",
           "case destroyBlock = 900" in engine)
     check("Destroy+Block 공/방 4개 고정",
@@ -230,7 +248,7 @@ def main():
     # 좌표는 앵커를 더해 원본 프레임 좌표로 되돌린다.
     from add_veramod_awakened import load_frames
     char_frames = load_frames(
-        Path(__file__).parents[1] / "ios-port/custom/"
+        CUSTOM /
         "veramod-awakened/0507_frames.zip")
     vertical_image, vertical_x, vertical_y = attack_pose_frame(
         char_frames, ('tilt', SWORD_VERTICAL_ANGLE))
@@ -270,7 +288,7 @@ def main():
     # 소환 불기둥은 30틱까지 이어진다.
     # 37~49는 두 번째·세 번째 휘두르기용이라 안 쓴다.
     fire_frames = load_pc_fire_frames(
-        Path(__file__).parents[1] / "ios-port/custom/"
+        CUSTOM /
         "veramod-awakened/0508.obs")
     fire_obs, _ = build_fire_obs(fire_frames)
     check("각성 공격 불 효과 0508",
@@ -316,7 +334,7 @@ def main():
     # 방향별 패배/대기 높이 비율로 세로를 줄이고
     # 밑변을 유지한 채 중심을 자세 중심에 맞춘다.
     aura_frames = recolor_aura_frames(load_frames(
-        Path(__file__).parents[1] / "ios-port/custom/"
+        CUSTOM /
         "veramod-awakened/0575_aura_frames.zip"))
     defeat_fits = []
     for defeat_id, idle_id, aura_id in [(13, 6, 2),
@@ -359,12 +377,11 @@ def main():
           [frame for frame, _ in NAYA_SLOTS[3][0]] == list(range(3, 9))
           and [frame for frame, _ in NAYA_SLOTS[4][0]] == list(range(21, 27))
           and [frame for frame, _ in NAYA_SLOTS[5][0]] == list(range(39, 45)))
-    # frame_018 원본이 오른쪽 전투 자세, 그 거울상이
-    # 왼쪽 전투 자세다. 앱이 왼쪽 진영만 뒤집으므로
-    # pak에 넣을 때 미리 뒤집으면 양쪽이 바뀐다.
+    # 옆 대기 018~020만 거울상 변환한다(41회차).
+    # 공격·패배와 같은 왼쪽 보기 규격으로 맞춘다.
     # 027은 고개를 푹 숙이는 자세라 걷기에서 뺐다.
-    check("나야트레이 거울상 변환 없음",
-          MIRRORED_FRAMES == set())
+    check("나야트레이 옆 대기만 거울상 변환",
+          MIRRORED_FRAMES == {18, 19, 20})
     check("나야트레이 공격 031~035+흑태자 소리 빠르게 세 번",
           [frame for frame, _ in NAYA_SLOTS[12][0]] == list(range(31, 36))
           and SOURCE_ATTACK_SOUND == 2179
@@ -376,8 +393,13 @@ def main():
           and [t for _, t in NAYA_SLOTS[12][0]] == [3, 4, 2, 3, 15]
           and NAYA_SLOTS[13][0] == [(18, 24)])
     naya_frames = load_pc_frames(
-        Path(__file__).parents[1] / "ios-port/custom/"
+        CUSTOM /
         "nayatrei/1277.obs")
+    check("나야트레이 패배 옆 027만+구체 1112",
+          NAYA_SLOTS[6] == ([], [], [])
+          and NAYA_SLOTS[8] == ([], [], [])
+          and NAYA_SLOTS[7][0] == [(27, 36)]
+          and NAYA_SLOTS[7][1] == [(0, 15, 1112, 1, -4, -30)])
     check("나야트레이 1277 프레임 57개",
           len(naya_frames) == 57
           and naya_frames[36][0].size == (42, 88)
@@ -399,7 +421,7 @@ def main():
 
     # ABILITY 칸 체스맨은 자기 턴이 아니어도 색이
     # 꺼지지 않고 항상 켜져 있다(2026-12-21 정정).
-    app = (Path(__file__).parent / "FourLeafApp.swift").read_text()
+    app = (_swift / "FourLeafApp.swift").read_text()
     check("ABILITY 칸 항상 켜짐",
           ".saturation(1)" in app
           and "자기 턴이" in app

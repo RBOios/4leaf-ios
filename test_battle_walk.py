@@ -185,21 +185,20 @@ def test_walk_frame_sync():
 
 
 def battle_order(local, attacker, defender):
-    """내 캐릭터 먼저, 없으면 공격 측 먼저. 0=공격 측, 1=방어 측."""
-    if local == attacker:
-        first = 0
-    elif defender is not None and local == defender:
-        first = 1
-    else:
-        first = 0
-    return [first, 1 - first]
+    """왼쪽 선공·오른쪽 후공.
+
+    덮친 쪽(공격 측)은 항상 왼쪽 side 0, 방어 측은
+    오른쪽 side 1에 배치되므로 위치 기준과 공격/방어
+    기준이 같다.
+    """
+    return [0, 1]
 
 
 def test_battle_order():
-    assert battle_order(0, 0, 1) == [0, 1]   # 내가 공격
-    assert battle_order(0, 1, 0) == [1, 0]   # 내가 방어, 내 먼저
-    assert battle_order(0, 0, None) == [0, 1]  # 몬스터 상대
-    assert battle_order(0, 1, 2) == [0, 1]   # 컴퓨터끼리
+    assert battle_order(0, 0, 1) == [0, 1]   # 내가 왼쪽 공격 측
+    assert battle_order(0, 1, 0) == [0, 1]   # CPU 왼쪽 선공, 나 오른쪽 후공
+    assert battle_order(0, 0, None) == [0, 1]  # 몬스터는 오른쪽 방어 측
+    assert battle_order(0, 1, 2) == [0, 1]   # 컴퓨터끼리도 왼쪽부터
 
 
 def battle_sequence(local, attacker, defender):
@@ -217,14 +216,14 @@ def battle_sequence(local, attacker, defender):
 
 def test_battle_sequence():
     seq = battle_sequence(0, 1, 0)  # 컴퓨터가 공격, 내가 방어
-    assert seq.index("방어 측 앞 빛") < \
-        seq.index("방어 측 공격 연출") < \
-        seq.index("방어 측 주사위 굴러감") < \
-        seq.index("방어 측 합계 카운트업") < \
-        seq.index("공격 측 앞 빛") < \
+    assert seq.index("공격 측 앞 빛") < \
         seq.index("공격 측 공격 연출") < \
         seq.index("공격 측 주사위 굴러감") < \
         seq.index("공격 측 합계 카운트업") < \
+        seq.index("방어 측 앞 빛") < \
+        seq.index("방어 측 공격 연출") < \
+        seq.index("방어 측 주사위 굴러감") < \
+        seq.index("방어 측 합계 카운트업") < \
         seq.index("합계 비교") < seq.index("진 쪽 죽는 연출") < \
         seq.index("차이만큼 후퇴") < seq.index("보드 복귀")
 
@@ -520,6 +519,11 @@ def test_battle_facing():
         # 효과 OBS 1112 흰 섬광이다.
         assert "for slot in [7, 6, 8]" in swift
         assert "battleDeathStep" in swift
+        # 구체 번쩍임(1112)은 몬스터만이 아니라 진 쪽
+        # 체스맨 파티 전원 자리에 겹쳐 그린다.
+        assert "battleDeathFlashView(battle, side: deathSide" in swift
+        assert "멤버별 원본 레코드 시작/길이 틱 그대로" in swift
+        assert "offset: battleMemberOffset(" in swift
         assert "78 * p * p" not in swift
         # 이동 주사위: 삼각(4면체 1223)/사각(6면체 1171)
         # 원본 OBS 구분과 큰 주사위가 보드 위를 튀는 궤적.
@@ -557,9 +561,9 @@ def test_battle_facing():
         assert "y: 247)" in swift
         assert ".position(x: boardSize.width / 2, y: 292)" in swift
         assert ".position(x: boardSize.width / 2, y: 384)" in swift
-        # ROLL 주사위는 첫 프레임 뒤 자리표시 높이에서
-        # 떨어져 y 341에 착지한다(28회차).
-        assert "y: 341 - 42 * (1 - drop) * (1 - drop)" in swift
+        # ROLL 주사위는 첫 등장부터 최종 높이 y 341에
+        # 나타난다(48회차 영상 정정, 낙하 없음).
+        assert "341 - 42" not in swift
         assert "entryElapsed < 0.08 ? 0 : 0.25" in swift
         assert "y: 187)" not in swift
         assert "count: battle.attackDice.count" in swift
@@ -628,6 +632,10 @@ def test_map_and_battle_dice_sounds_split():
     assert 'case .dice: return "SND/3000.snd"' in sound
     assert 'playEntry("SND/2125.snd"' in sound
     assert "store.audio.playBattleDice()" in app
+    # 전투 주사위 소리는 주사위마다 낸다. 두 개마다 내면
+    # 하나 나오고 하나 빠지는 것처럼 들린다.
+    assert "dieIndex % 2" not in app
+    assert "if dieIndex > 0 {" in app
     # 맵 playDice는 .dice 큐를 쓴다.
     assert "store.audio.play(.dice)" in app
 
@@ -924,7 +932,7 @@ def test_ability_slot_upper_body_and_glow_sound_support():
         "private func battleGlowRawDuration")[1].split(
         "private func playBattleGlowSound")[0]
     assert "animations[13].totalTicks" in glow_dur
-    assert "max(24, slotTicks, effectTicks)" in glow_dur
+    assert "ticks > 0 ? ticks : 24" in glow_dur
 
 
 def test_glow_pose_and_effect_together_saladin():
@@ -1197,17 +1205,18 @@ def test_defeated_monster_hidden_during_followup_move():
 def test_chroma_argument_compiles():
     # 빌드 #75: DiceResourceImage(chroma: .purple/.green)
     # 호출은 있는데 chroma 인자가 없어 컴파일이 깨졌다.
-    # chroma 열거형과 갈색 키잉까지 정식으로 지원한다.
+    # chroma 열거형을 정식으로 지원한다. 갈색 경로는
+    # 쓰는 자원이 없어 45회차에 지웠다.
     app = open(os.path.join(
         os.path.dirname(os.path.abspath(__file__)),
         "FourLeafApp.swift"), encoding="utf-8").read()
     assert "enum DiceChromaKey" in app
     for case in ("case green", "case red",
-                 "case purple", "case brown"):
+                 "case purple"):
         assert case in app
     assert "var chroma: DiceChromaKey? = nil" in app
-    assert "brownChromaKey: Bool = false" in app
-    assert "keyingOutBrown" in app
+    assert "brownChromaKey" not in app
+    assert "keyingOutBrown" not in app
     # 없는 타입/멤버 참조가 남아 있으면 안 된다.
     assert "BattleEnemy" not in app
     assert ".stage6" not in app

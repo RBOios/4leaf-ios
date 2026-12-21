@@ -450,6 +450,14 @@ struct SpriteFrame {
     let anchorX: Int
     let anchorY: Int
     let image: UIImage
+    // 표시 크기(width/height) 대비 실제 디코딩 픽셀 배율.
+    // 2x PNG는 표시 크기의 2배 픽셀이라 캐시 바이트가
+    // 4배다(46회차).
+    var decodedPixelScale: Int = 1
+    var cacheBytes: Int {
+        width * height * 4
+            * decodedPixelScale * decodedPixelScale
+    }
 }
 
 // OBS 꼬리 애니메이션 테이블의 한 슬롯. 프레임 레코드(type 0)와
@@ -951,6 +959,42 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
         return try DiceParser.parseRoutes(mve: archive.entryData(name), map: map)
     }
 
+    // 맵 ID의 원본 DMO 배치 몬스터 목록(48회차).
+    // 세이브/방 스냅샷 배치 몬스터 대조에 쓴다.
+    // BoardView.mapMonsterKeepers와 같은 규칙이다.
+    func placedMonsterKeepers(mapID: Int) -> [KeeperState]? {
+        guard let info = maps.first(where: { $0.id == mapID }),
+              let data = try? mapData(for: info),
+              let graph = try? routeGraph(for: info, map: data)
+        else { return nil }
+        var nodeByCell: [String: NodeRef] = [:]
+        for (routeIndex, route) in graph.routes.enumerated() {
+            for (index, node) in route.enumerated() {
+                let key = "\(node.x),\(node.y)"
+                if nodeByCell[key] == nil {
+                    nodeByCell[key] = NodeRef(
+                        route: routeIndex, index: index)
+                }
+            }
+        }
+        var keepers: [KeeperState] = []
+        for object in data.objects {
+            guard let monster = chessman(id: object.value),
+                  monster.category == 3,
+                  let position = nodeByCell[
+                    "\(object.x),\(object.y)"]
+            else { continue }
+            keepers.append(KeeperState(
+                id: keepers.count, owner: -1,
+                name: monster.name,
+                defenseDice: monster.defenseDice,
+                position: position,
+                objectID: object.objectID,
+                attributeRaw: monster.attribute.rawValue))
+        }
+        return keepers
+    }
+
     // 노드 방향값(표시 전용). 실패하면 빈 배열이고 화면
     // 벡터로 방향을 추정한다.
     func routeDirections(for info: MapInfo) -> [[Int]] {
@@ -1161,18 +1205,19 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
     // 다시 디코딩된다.
     private func storeImageCache(key: String,
                                  frame: SpriteFrame) {
-        if imageCache[key] == nil {
+        if let existing = imageCache[key] {
+            imageCacheBytes -= existing.cacheBytes
+        } else {
             imageCacheOrder.append(key)
-            imageCacheBytes += frame.width * frame.height * 4
         }
+        imageCacheBytes += frame.cacheBytes
         imageCache[key] = frame
         while imageCacheBytes > 64_000_000,
               imageCacheOrder.count > 1 {
             let oldest = imageCacheOrder.removeFirst()
             if let removed = imageCache.removeValue(
                 forKey: oldest) {
-                imageCacheBytes -= removed.width
-                    * removed.height * 4
+                imageCacheBytes -= removed.cacheBytes
             }
         }
     }
@@ -1227,10 +1272,79 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
                        greenChromaKey: true)
     }
 
+    // 게임 패널 치비 머리: 사용자가 2x 업스케일링한
+    // PNG(AVA2X)를 먼저 읽고, 없으면 nil이라 호출 쪽이
+    // 원본 OBS 1187로 폴백한다. PNG는 원본의 정확히
+    // 2배 픽셀(높이 140, 너비 106~150)이라 scale=2로
+    // 열면 표시 크기가 원본(높이 70, 너비 53~75)
+    // 그대로다. 앵커는 원본 OBS 1187 프레임 값을 쓴다.
+    func avatarPanelFrame(index: Int) -> SpriteFrame? {
+        guard (0..<14).contains(index) else { return nil }
+        let entry = String(format: "AVA2X/%02d.png", index)
+        if let cached = imageCache[entry] {
+            touchImageCache(key: entry)
+            return cached
+        }
+        // 실패를 기억해 손상된 2x를 매 프레임 다시
+        // inflate/CRC 하지 않는다(47회차).
+        if failedSpriteKeys.contains(entry) { return nil }
+        let original = objectFrame(objectID: 1187,
+                                   frameIndex: index)
+        guard let archive, archive.contains(entry),
+              let data = try? archive.entryData(entry),
+              let image = UIImage(data: data, scale: 2),
+              let cgImage = image.cgImage,
+              let original,
+              // 원본 정확히 2배인지 검사한다(47회차).
+              cgImage.width == original.width * 2,
+              cgImage.height == original.height * 2
+        else {
+            failedSpriteKeys.insert(entry)
+            return nil
+        }
+        let decoded = SpriteFrame(
+            width: original.width,
+            height: original.height,
+            anchorX: original.anchorX,
+            anchorY: original.anchorY,
+            image: image, decodedPixelScale: 2)
+        storeImageCache(key: entry, frame: decoded)
+        return decoded
+    }
+
+    // 체스맨 초상: 사용자가 2x 업스케일링한 PNG(CHM2X)를
+    // 먼저 읽고, 없으면 원본 CardData/chm_*.gif로
+    // 폴백한다. PNG는 원본의 정확히 2배 픽셀(112x138)이라
+    // scale=2로 열면 표시 크기가 원본 56x69 그대로다.
+    // 비율도 그대로다.
     func chessmanPortrait(_ chessman: Chessman) -> UIImage? {
         guard let number = Self.portraitNumbers[chessman.id] else {
             return nil
         }
+        let entry = "CHM2X/chm_\(number).png"
+        if let cached = uiImageCache[entry] {
+            uiImageCacheOrder.removeAll { $0 == entry }
+            uiImageCacheOrder.append(entry)
+            return cached
+        }
+        if !failedUIImageEntries.contains(entry),
+           let archive, archive.contains(entry),
+           let data = try? archive.entryData(entry),
+           let image = UIImage(data: data, scale: 2),
+           let cgImage = image.cgImage,
+           // 원본 56x69의 정확히 2배만 쓴다(47회차).
+           cgImage.width == 112, cgImage.height == 138 {
+            uiImageCache[entry] = image
+            uiImageCacheOrder.append(entry)
+            while uiImageCache.count > 256,
+                  uiImageCacheOrder.count > 1 {
+                uiImageCache.removeValue(
+                    forKey: uiImageCacheOrder.removeFirst())
+            }
+            return image
+        }
+        // 2x 실패를 기억하고 원본 gif로 폴백한다(47회차).
+        failedUIImageEntries.insert(entry)
         return uiImage(entry: "CardData/chm_\(number).gif")
     }
 
@@ -1245,9 +1359,110 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
         }
     }
 
+    // 아이템 카드: 사용자가 2x 업스케일링한 PNG(CRD2X)를
+    // 먼저 읽고, 없으면 원본 CRD 프레임으로 폴백한다.
+    // PNG는 원본의 정확히 2배 픽셀(손패 114x140, 정면
+    // 144x206)이라 scale=2로 열면 표시 크기가 원본
+    // 57x70/72x103 그대로다. 비율·투명 여백도 그대로다.
     func cardFrame(id: Int, frame: Int = 0) -> SpriteFrame? {
-        uiFrame(entry: String(format: "CRD/%04d.crd", id),
-                frame: frame)
+        let entry = String(format: "CRD2X/%04d_frame%d.png",
+                           id, frame)
+        if let cached = imageCache[entry] {
+            touchImageCache(key: entry)
+            return cached
+        }
+        if !failedSpriteKeys.contains(entry),
+           let archive, archive.contains(entry),
+           let data = try? archive.entryData(entry),
+           let image = UIImage(data: data, scale: 2),
+           let cgImage = image.cgImage,
+           // 원본(정면 72x103/손패 57x70) 정확히 2배만
+           // 쓴다(47회차).
+           cgImage.width == (frame == 0 ? 144 : 114),
+           cgImage.height == (frame == 0 ? 206 : 140) {
+            let decoded = SpriteFrame(
+                width: cgImage.width / 2,
+                height: cgImage.height / 2,
+                anchorX: 0, anchorY: 0, image: image,
+                decodedPixelScale: 2)
+            storeImageCache(key: entry, frame: decoded)
+            return decoded
+        }
+        // 2x 실패를 기억해 30fps 손패 그리기가 매번
+        // 재시도하지 않게 한다(47회차).
+        failedSpriteKeys.insert(entry)
+        return uiFrame(entry: String(format: "CRD/%04d.crd", id),
+                       frame: frame)
+    }
+
+    // 속성 이미지: 사용자가 2x 업스케일링한 PNG(ATTR2X)를
+    // 먼저 읽고, 없으면 nil이라 호출 쪽이 원본으로 폴백한다.
+    // PNG는 원본의 정확히 2배 픽셀이라 scale=2로 열면 표시
+    // 크기가 원본 그대로다. 비율·투명 여백도 그대로다.
+    private func attribute2xFrame(entry: String,
+                                  expectedWidth: Int,
+                                  expectedHeight: Int,
+                                  anchorX: Int = 0,
+                                  anchorY: Int = 0)
+        -> SpriteFrame? {
+        if let cached = imageCache[entry] {
+            touchImageCache(key: entry)
+            return cached
+        }
+        if failedSpriteKeys.contains(entry) { return nil }
+        guard let archive, archive.contains(entry),
+              let data = try? archive.entryData(entry),
+              let image = UIImage(data: data, scale: 2),
+              let cgImage = image.cgImage,
+              // 원본 정확히 2배인지 검사한다(47회차).
+              cgImage.width == expectedWidth * 2,
+              cgImage.height == expectedHeight * 2
+        else {
+            failedSpriteKeys.insert(entry)
+            return nil
+        }
+        let decoded = SpriteFrame(
+            width: expectedWidth,
+            height: expectedHeight,
+            anchorX: anchorX, anchorY: anchorY, image: image,
+            decodedPixelScale: 2)
+        storeImageCache(key: entry, frame: decoded)
+        return decoded
+    }
+
+    // 게임 속성 아이콘: 원본 Gif/Attribute.gif(20x110)의
+    // 20x22 행 5개(디스크/소드/완드/컵/무). 맵 상단 맵
+    // 속성과 체스맨 선택 목록에서 쓴다.
+    func attributeIconFrame(row: Int) -> SpriteFrame? {
+        guard (0..<5).contains(row) else { return nil }
+        return attribute2xFrame(
+            entry: "ATTR2X/Attribute_row\(row).png",
+            expectedWidth: 20, expectedHeight: 22)
+    }
+
+    // 방 속성 아이콘: 원본 Room/attribute1.gif(23x110)의
+    // 23x22 행 5개. 현재 iOS 화면에서는 쓰지 않지만
+    // 사용자가 준 2x 이미지를 pak에 함께 보관한다.
+    func attributeRoomFrame(row: Int) -> SpriteFrame? {
+        guard (0..<5).contains(row) else { return nil }
+        return attribute2xFrame(
+            entry: "ATTR2X/attribute1_row\(row).png",
+            expectedWidth: 23, expectedHeight: 22)
+    }
+
+    // 전투 속성 보정 그림: 원본 OBS 1194 프레임 4장.
+    // 앵커는 원본 OBS 1194 프레임 값을 쓴다.
+    func attributeBonusFrame(frame: Int) -> SpriteFrame? {
+        guard (0..<4).contains(frame) else { return nil }
+        let original = objectFrame(objectID: 1194,
+                                   frameIndex: frame)
+        guard let original else { return nil }
+        return attribute2xFrame(
+            entry: "ATTR2X/OBS1194_frame\(frame).png",
+            expectedWidth: original.width,
+            expectedHeight: original.height,
+            anchorX: original.anchorX,
+            anchorY: original.anchorY)
     }
 
     func tileFrame(file: String) -> SpriteFrame? {
@@ -1311,14 +1526,12 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
     func uiImage(entry: String, crop: CGRect? = nil,
                  greenChromaKey: Bool = false,
                  redChromaKey: Bool = false,
-                 purpleChromaKey: Bool = false,
-                 brownChromaKey: Bool = false) -> UIImage? {
+                 purpleChromaKey: Bool = false) -> UIImage? {
         var key = crop.map { "\(entry)@\(Int($0.origin.x)),\(Int($0.origin.y)),\(Int($0.width))x\(Int($0.height))" }
             ?? entry
         if greenChromaKey { key += "#green" }
         if redChromaKey { key += "#red" }
         if purpleChromaKey { key += "#purple" }
-        if brownChromaKey { key += "#brown" }
         if let cached = uiImageCache[key] {
             uiImageCacheOrder.removeAll { $0 == key }
             uiImageCacheOrder.append(key)
@@ -1358,13 +1571,6 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
         }
         if purpleChromaKey {
             guard let keyed = Self.keyingOutPurple(image) else {
-                failedUIImageEntries.insert(key)
-                return nil
-            }
-            image = keyed
-        }
-        if brownChromaKey {
-            guard let keyed = Self.keyingOutBrown(image) else {
                 failedUIImageEntries.insert(key)
                 return nil
             }
@@ -1473,42 +1679,6 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
             let b = Int(pixels[i + 2])
             if b > 110 && b > r + 35 && b > g + 35
                 && r > 35 && r < 115 && g > 35 && g < 115 {
-                pixels[i] = 0
-                pixels[i + 1] = 0
-                pixels[i + 2] = 0
-                pixels[i + 3] = 0
-            }
-        }
-        guard let result = context.makeImage() else { return nil }
-        return UIImage(cgImage: result)
-    }
-
-    // 갈색 배경 크로마 자원용. 붉은 기가 가장 강하고
-    // 파란 기가 가장 약한 중간 밝기 갈색만 지운다.
-    private static func keyingOutBrown(
-        _ image: UIImage
-    ) -> UIImage? {
-        guard let cg = image.cgImage else { return nil }
-        let width = cg.width
-        let height = cg.height
-        guard width > 0, height > 0 else { return nil }
-        var pixels = [UInt8](repeating: 0,
-                             count: width * height * 4)
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        guard let context = CGContext(
-            data: &pixels, width: width, height: height,
-            bitsPerComponent: 8, bytesPerRow: width * 4,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-        else { return nil }
-        context.draw(cg, in: CGRect(x: 0, y: 0, width: width,
-                                    height: height))
-        for i in stride(from: 0, to: pixels.count, by: 4) {
-            let r = Int(pixels[i])
-            let g = Int(pixels[i + 1])
-            let b = Int(pixels[i + 2])
-            if r > 80 && r < 200 && r > g + 25
-                && g > b + 10 && b < 120 {
                 pixels[i] = 0
                 pixels[i + 1] = 0
                 pixels[i + 2] = 0
@@ -1706,12 +1876,12 @@ struct DieView: View {
 
 // dice.pak UI 자원 한 장. 없으면 아무것도 그리지 않는다(폴백은 호출 쪽).
 // 원본 UI 자원의 크로마 배경 색. 호출 쪽은
-// chroma: .green/.red/.purple/.brown으로 지정한다.
+// chroma: .green/.red/.purple로 지정한다. 갈색 크로마
+// 자원은 없어 경로를 지웠다(45회차).
 enum DiceChromaKey {
     case green
     case red
     case purple
-    case brown
 }
 
 // 2배 업스케일링 보정(2026-12-21 사용자 지시).
@@ -1729,11 +1899,21 @@ enum Upscale2xSetting {
 }
 
 extension UIImage {
-    private static let upscaled2xCache =
-        NSCache<UIImage, UIImage>()
+    // 상한 없는 캐시는 title/bgtile 업스케일본만으로
+    // 13MB 넘게 쌓인다(46회차). 비용(픽셀 바이트) 상한
+    // 32MB, 개수 상한 128로 제한한다.
+    private static let upscaled2xCache: NSCache<UIImage, UIImage> = {
+        let cache = NSCache<UIImage, UIImage>()
+        cache.totalCostLimit = 32_000_000
+        cache.countLimit = 128
+        return cache
+    }()
 
-    func upscaled2x() -> UIImage {
-        guard Upscale2xSetting.isEnabled else { return self }
+    // enabled를 넘기면 그리기 경로에서 매 아이템마다
+    // UserDefaults를 다시 읽지 않는다(46회차).
+    func upscaled2x(enabled: Bool? = nil) -> UIImage {
+        guard enabled ?? Upscale2xSetting.isEnabled
+        else { return self }
         if let cached = Self.upscaled2xCache.object(forKey: self) {
             return cached
         }
@@ -1754,7 +1934,9 @@ extension UIImage {
         // scale=2로 되돌려 포인트 크기를 원본과 같게 유지한다.
         let result = UIImage(cgImage: renderedCG, scale: 2,
                              orientation: imageOrientation)
-        Self.upscaled2xCache.setObject(result, forKey: self)
+        Self.upscaled2xCache.setObject(
+            result, forKey: self,
+            cost: renderedCG.width * renderedCG.height * 4)
         return result
     }
 }
@@ -1770,7 +1952,6 @@ struct DiceResourceImage: View {
     var greenChromaKey: Bool = false
     var redChromaKey: Bool = false
     var purpleChromaKey: Bool = false
-    var brownChromaKey: Bool = false
     // true면 원본 그림만 2배 업스케일링 보정한다.
     // 설정 토글이 꺼져 있으면 원본 도트 그대로다.
     var upscale2x: Bool = false
@@ -1788,7 +1969,9 @@ struct DiceResourceImage: View {
             if !isBitmapEntry,
                let sprite = store.uiFrame(entry: entry, frame: frame) {
                 Image(uiImage: shouldUpscale
-                      ? sprite.image.upscaled2x() : sprite.image)
+                      ? sprite.image.upscaled2x(
+                            enabled: shouldUpscale)
+                      : sprite.image)
                     .resizable()
                     .interpolation(shouldUpscale ? .high : .none)
             } else if let image = store.uiImage(
@@ -1798,11 +1981,10 @@ struct DiceResourceImage: View {
                 redChromaKey: redChromaKey
                     || chroma == .red,
                 purpleChromaKey: purpleChromaKey
-                    || chroma == .purple,
-                brownChromaKey: brownChromaKey
-                    || chroma == .brown) {
+                    || chroma == .purple) {
                 Image(uiImage: shouldUpscale
-                      ? image.upscaled2x() : image)
+                      ? image.upscaled2x(enabled: shouldUpscale)
+                      : image)
                     .resizable()
                     .interpolation(shouldUpscale ? .high : .none)
             } else {
@@ -1845,6 +2027,61 @@ struct OriginalOBSImage: View {
                 .frame(width: width, height: height)
         } else {
             Color.clear.frame(width: 1, height: 1)
+        }
+    }
+}
+
+// 게임 속성 아이콘 한 행. 사용자가 2x 업스케일링한
+// ATTR2X PNG를 먼저 쓰고, 없으면 원본 Gif/Attribute.gif
+// 행을 잘라 폴백한다. 표시 틀은 원본 20x22 그대로다.
+struct AttributeIconImage: View {
+    @EnvironmentObject private var store: ArchiveStore
+    let row: Int
+    // 폴백 원본 그림에 기존 2배 업스케일링 보정을
+    // 적용할지. 체스맨 선택 목록만 켜져 있었다.
+    var fallbackUpscale2x: Bool = false
+    var body: some View {
+        Group {
+            if let f = store.attributeIconFrame(row: row) {
+                Image(uiImage: f.image)
+                    .resizable()
+                    .interpolation(.high)
+            } else {
+                DiceResourceImage(
+                    entry: "Gif/Attribute.gif",
+                    chroma: .purple,
+                    crop: CGRect(
+                        x: 0, y: CGFloat(row * 22),
+                        width: 20, height: 22),
+                    purpleChromaKey: true,
+                    upscale2x: fallbackUpscale2x)
+            }
+        }
+        .frame(width: 20, height: 22)
+    }
+}
+
+// 전투 속성 보정 그림 한 프레임. 사용자가 2x
+// 업스케일링한 ATTR2X PNG를 먼저 쓰고, 없으면 원본
+// OBS 1194로 폴백한다. 앵커는 원본 값을 그대로 쓴다.
+struct AttributeBonusImage: View {
+    @EnvironmentObject private var store: ArchiveStore
+    let frame: Int
+    var body: some View {
+        if let f = store.attributeBonusFrame(frame: frame) {
+            let width = CGFloat(f.width)
+            let height = CGFloat(f.height)
+            Image(uiImage: f.image)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: width, height: height)
+                .offset(
+                    x: CGFloat(f.anchorX) + width / 2,
+                    y: CGFloat(f.anchorY) + height / 2)
+                .frame(width: width, height: height)
+        } else {
+            OriginalOBSImage(objectID: 1194, frame: frame,
+                             useAnchor: true)
         }
     }
 }
@@ -1966,13 +2203,18 @@ struct OriginalTurnBanner: View {
                     // 앵커 기준 중심: START는 원점 대비
                     // y+12.5, Your Turn은 y-22라 약 34px
                     // 간격을 둔다(중심 정렬 보정).
-                    OriginalOBSImage(objectID: 1181, frame: effectFrame)
+                    // 앵커 원점 기준으로 둬 PLAYER 2~8의
+                    // 원점 편차까지 원본대로 맞춘다(43회차).
+                    OriginalOBSImage(objectID: 1181,
+                                     frame: effectFrame,
+                                     useAnchor: true)
                         .offset(y: 13)
                         .brightness(-startFade)
                         .opacity(1 - startFade)
                 }
-                OriginalOBSImage(objectID: 1178, frame: frame)
-                    .offset(y: -22)
+                OriginalOBSImage(objectID: 1178, frame: frame,
+                                 useAnchor: true)
+                    .offset(y: -24)
                     .brightness(-turnFade)
                     .opacity(1 - turnFade)
             }
@@ -1989,8 +2231,10 @@ struct OriginalTurnBanner: View {
 // - 전투: 분홍 원판 + 하늘색 구 + 파란 ROLL. 원본
 //   Dice/IMG.pak의 eventRoll1.spr(16프레임, 69~91x51)이다.
 // 보라색 원형 roll.spr(158x100x4)는 어느 쪽도 아니라 쓰지 않는다.
-// 굴릴 수 있을 때 프레임 애니메이션을 재생하고, 아니면 가장
-// 큰 프레임(#7)으로 멈춘다. 두 자원 모두 기존 dice.pak에 있다.
+// 원본 영상(video4) 픽셀 측정에서 굴릴 수 있는 대기
+// 구간에도 맵·전투 ROLL 크기가 변하지 않아(48회차
+// 정정), 맥동 없이 가장 작은 프레임(#0)으로 고정한다.
+// 두 자원 모두 기존 dice.pak에 있다.
 //
 // 원본 eventRoll1.spr 16프레임은 전부 같은 채도라 눌린/비활성
 // 전용 흐린 프레임이 없다. SwiftUI 기본 버튼 스타일(.plain
@@ -2011,35 +2255,11 @@ struct RollButtonImage: View {
     var animated: Bool = true
 
     var body: some View {
-        Group {
-            if animated {
-                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) {
-                    context in
-                    let tick = Int(context.date
-                        .timeIntervalSinceReferenceDate * 30)
-                    frameImage(index: frameIndex(tick: tick))
-                }
-            } else {
-                // 굴릴 수 없는 구간은 가장 작은 크기로
-                // 고정된다(video4). 반투명하게 만들지 않는다.
-                frameImage(index: 0)
-            }
-        }
-        .frame(width: 96, height: kind == .map ? 70 : 56)
-    }
-
-    private func frameIndex(tick: Int) -> Int {
-        switch kind {
-        case .battle:
-            return ((tick % 16) + 16) % 16
-        case .map:
-            // 1177 슬롯 0은 16틱 왕복이다. 파란 큐브는
-            // 고정이고 노란 ROLL 글자만 커졌다 작아진다.
-            let sequence = [0, 1, 2, 3, 4, 5, 6, 7,
-                            7, 6, 5, 4, 3, 2, 1, 0]
-            return sequence[((tick % sequence.count)
-                             + sequence.count) % sequence.count]
-        }
+        // 굴릴 수 있을 때도 크기가 고정이다(video4
+        // 3.44~4.32초·전투 29.04~30.16초 측정, 48회차
+        // 정정). animated는 호출 쪽 호환용으로만 남긴다.
+        frameImage(index: 0)
+            .frame(width: 96, height: kind == .map ? 70 : 56)
     }
 
     @ViewBuilder
@@ -2172,6 +2392,26 @@ enum SaveStore {
         var errorMessage: String?
     }
 
+    // 이어하기 목록이 렌더링마다 세이브 전체를 다시
+    // 디코딩하지 않게 파일 지문(수정시각·크기) 기준
+    // 캐시를 둔다(49회차).
+    private static var cache: [Int: (stamp: String,
+                                      summary: SlotSummary)] = [:]
+    private static let cacheLock = NSLock()
+
+    private static func stamp(slot: Int) -> String {
+        [false, true].map { backup in
+            guard let url = fileURL(slot: slot, backup: backup),
+                  let values = try? url.resourceValues(
+                    forKeys: [.fileSizeKey,
+                              .contentModificationDateKey]),
+                  let size = values.fileSize,
+                  let date = values.contentModificationDate
+            else { return "none" }
+            return "\(size)-\(date.timeIntervalSince1970)"
+        }.joined(separator: "|")
+    }
+
     private static func fileURL(slot: Int,
                                 backup: Bool = false) -> URL? {
         guard (1...slotCount).contains(slot),
@@ -2214,6 +2454,9 @@ enum SaveStore {
                 }
             }
             try data.write(to: url, options: [.atomic])
+            cacheLock.lock()
+            cache[slot] = nil
+            cacheLock.unlock()
             return true
         } catch {
             // 저장 실패로 게임을 멈추지 않는다.
@@ -2242,6 +2485,22 @@ enum SaveStore {
     }
 
     static func load(slot: Int) -> SlotSummary {
+        let currentStamp = stamp(slot: slot)
+        cacheLock.lock()
+        if let cached = cache[slot],
+           cached.stamp == currentStamp {
+            cacheLock.unlock()
+            return cached.summary
+        }
+        cacheLock.unlock()
+        let summary = loadUncached(slot: slot)
+        cacheLock.lock()
+        cache[slot] = (currentStamp, summary)
+        cacheLock.unlock()
+        return summary
+    }
+
+    private static func loadUncached(slot: Int) -> SlotSummary {
         guard let url = fileURL(slot: slot) else {
             return SlotSummary(snapshot: nil, errorMessage: nil)
         }
@@ -2279,8 +2538,12 @@ enum SaveStore {
             try? FileManager.default.removeItem(
                 at: url.appendingPathExtension("tmp"))
         }
-        return load(slot: slot).snapshot == nil
-            && load(slot: slot).errorMessage == nil
+        cacheLock.lock()
+        cache[slot] = nil
+        cacheLock.unlock()
+        let summary = load(slot: slot)
+        return summary.snapshot == nil
+            && summary.errorMessage == nil
     }
 }
 
@@ -3122,10 +3385,12 @@ struct DiceOverlayState {
 }
 
 // BATTLE 화면 상태. 엔진 판정과 무관한 표시 전용이다.
-// 순서: 화면 전환 -> ROLL -> 내 캐릭터 앞에 빛 -> 공격 연출
-// -> 내 주사위 -> 상대(컴퓨터/몬스터) 앞에 빛 -> 공격 연출
-// -> 상대 주사위 -> 합계 확정 -> 결과 표시 -> 보드 복귀.
-// 내 캐릭터가 없으면(컴퓨터끼리) 공격 측부터 같은 순서다.
+// 순서: 화면 전환 -> ROLL -> 왼쪽(덮친 쪽·공격 측) 앞에 빛 ->
+// 공격 연출 -> 왼쪽 주사위 -> 오른쪽(방어 측) 앞에 빛 -> 공격
+// 연출 -> 오른쪽 주사위 -> 합계 확정 -> 결과 표시 -> 복귀.
+// 덮친 쪽은 항상 왼쪽 side 0에 배치되고 왼쪽이 선공,
+// 오른쪽 side 1이 후공이다. 누가 내 캐릭터인지와 무관하다
+// (2026-12-21 실기기 로그·사용자 확인, video4 전투 구간).
 // 빛 단계는 슬롯 13 선행 연출이다. 슬롯 13 포즈
 // 프레임과 효과 레코드를 같은 틱으로 함께 재생한다.
 // 효과만 대기 자세(슬롯 1) 위에 얹으면 살라딘처럼
@@ -3144,7 +3409,7 @@ struct BattleScreenState {
     var defenseDice: [Int] = []
     var attackTotal: Int? = nil // nil이면 00으로 표시
     var defenseTotal: Int? = nil
-    var attackingSide: Int? = nil // 0 공격 측, 1 방어 측
+    var attackingSide: Int? = nil // 0 왼쪽 공격 측, 1 오른쪽 방어 측
     var attackStartedAt: Date? = nil
     var attackDuration: Double = 0.9
     // 공격 직전 빛 단계. 양쪽 진영 모두 같은 순서로 재생한다.
@@ -3265,6 +3530,7 @@ struct BattleScreenState {
 struct BoardView: View {
     @EnvironmentObject private var store: ArchiveStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     let info: MapInfo
     var resumeSlot: Int? = nil
     // 방 대전이면 세션과 시작 설정이 들어온다. 오프라인이면 nil이다.
@@ -3384,6 +3650,9 @@ struct BoardView: View {
     @State private var showingAbilities = false
     @State private var selectedUnit = 0
     @AppStorage("avatarIndex") private var localAvatarIndex = 0
+    // 한 기기 다인전에서 사람마다 고른 아바타(쉼표 구분).
+    @AppStorage("humanAvatarIndices")
+    private var humanAvatarIndicesRaw = 
     @AppStorage(Upscale2xSetting.key)
     private var upscale2xEnabled = true
     @State private var lastRoster: [Chessman] = []
@@ -3556,13 +3825,34 @@ struct BoardView: View {
                 store.audio.playBattleBGM()
             }
         }
+        .onChange(of: scenePhase) { phase in
+            // 비활성화 때 꺼진 자동 잠금 방지를 보드 복귀
+            // 시 복원한다(49회차). onAppear는 재호출되지
+            // 않는다.
+            if phase == .active {
+                UIApplication.shared.isIdleTimerDisabled = true
+            }
+        }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
             GameLogStore.record(
                 "보드 이탈: 맵 id=\(info.id) name=\(info.name)")
             playbackTask?.cancel()
+            // 예약/재생 중 효과음이 메뉴에서 울리지 않게
+            // 세대와 큐를 모두 정리한다(43회차).
+            playbackGeneration += 1
+            store.audio.stopAllEffects()
+            store.audio.cancelQueuedCues()
             if isRoomGame { room.leave() }
             if store.archive != nil { store.audio.playMenuBGM() }
+        }
+        .onChange(of: store.audio.soundEnabled) { enabled in
+            // 효과음을 끄면 예약된 소리도 취소한다. 다시
+            // 켜도 옛 예약이 발화하지 않는다(43회차).
+            if !enabled {
+                playbackGeneration += 1
+                store.audio.cancelQueuedCues()
+            }
         }
         .onChange(of: room.inboundVersion) { _ in
             drainRoomMessages()
@@ -3688,15 +3978,8 @@ struct BoardView: View {
                 .clipped()
                 .allowsHitTesting(false)
             if let engine {
-                DiceResourceImage(
-                    entry: "Gif/Attribute.gif",
-                    chroma: .purple,
-                    crop: CGRect(
-                        x: 0,
-                        y: CGFloat(engine.mapAttribute.rawValue * 22),
-                        width: 20, height: 22),
-                    purpleChromaKey: true)
-                    .frame(width: 20, height: 22)
+                AttributeIconImage(
+                    row: engine.mapAttribute.rawValue)
                     .allowsHitTesting(false)
                     .accessibilityLabel("맵 속성")
             }
@@ -4356,6 +4639,9 @@ struct BoardView: View {
                             .buttonStyle(.bordered)
                             .tint(index == selectedUnit ? .blue : .gray)
                             .lineLimit(1)
+                            .accessibilityAddTraits(
+                                index == selectedUnit
+                                    ? .isSelected : [])
                         }
                     }
                     if let saveError {
@@ -4500,9 +4786,22 @@ struct BoardView: View {
         }
         let mine = min(max(0, localAvatarIndex), count - 1)
         if !isRoomGame {
-            // 한 기기 다인전에서 차례가 바뀔 때마다
-            // 아바타가 서로 바뀌지 않게 자리 순서대로
-            // 고정한다(14종이라 8명까지 겹치지 않는다).
+            // 사람마다 파티 선택에서 고른 아바타를 쓴다
+            // (41회차). 저장값이 없는 사람/컴퓨터는 기존
+            // 자리 순서 배정으로 폴백한다.
+            let saved = humanAvatarIndicesRaw
+                .split(separator: ",")
+                .compactMap { Int($0) }
+            if let engine,
+               engine.players.indices.contains(playerID),
+               engine.players[playerID].kind == .human {
+                let order = engine.players[..<playerID]
+                    .filter { $0.kind == .human }.count
+                if saved.indices.contains(order) {
+                    return min(max(0, saved[order]),
+                               count - 1)
+                }
+            }
             return (mine + playerID) % count
         }
         if playerID == localPlayerID { return mine }
@@ -4527,7 +4826,23 @@ struct BoardView: View {
             // 14종)를 틀 안에 원본 크기로 둔다. 없으면
             // SAva/초상/OBS로 폴백한다.
             Group {
-                if store.objectFrame(
+                if let f = store.avatarPanelFrame(
+                    index: avatarIndex(for: player.id)) {
+                    // 사용자가 2x 업스케일링한 PNG를 원본
+                    // 표시 크기와 앵커 그대로 둔다.
+                    Image(uiImage: f.image)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: CGFloat(f.width),
+                               height: CGFloat(f.height))
+                        .offset(
+                            x: CGFloat(f.anchorX)
+                                + CGFloat(f.width) / 2,
+                            y: CGFloat(f.anchorY)
+                                + CGFloat(f.height) / 2)
+                        .frame(width: CGFloat(f.width),
+                               height: CGFloat(f.height))
+                } else if store.objectFrame(
                     objectID: 1187,
                     frameIndex: avatarIndex(for: player.id)) != nil {
                     OriginalOBSImage(
@@ -4544,7 +4859,8 @@ struct BoardView: View {
                 } else if let portrait = store.chessmanPortrait(player.leader) {
                     Image(uiImage: portrait)
                         .resizable()
-                        .interpolation(.none)
+                        .interpolation(
+                            portrait.scale > 1 ? .high : .none)
                         .scaledToFit()
                         .frame(width: 75, height: 80)
                 } else if let frame = store.chessmanFrame(player.leader) {
@@ -4677,7 +4993,9 @@ struct BoardView: View {
                             if let frame = store.cardFrame(id: card.id, frame: 1) {
                                 Image(uiImage: frame.image)
                                     .resizable()
-                                    .interpolation(.none)
+                                    .interpolation(
+                                        frame.decodedPixelScale > 1
+                                            ? .high : .none)
                                     .frame(width: 57, height: 70)
                                     .offset(y: CGFloat(index) * -20)
                             } else {
@@ -4883,6 +5201,8 @@ struct BoardView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("미니맵")
+                .accessibilityAddTraits(
+                    showingChessmanInfo ? [] : .isSelected)
                 Button { showingChessmanInfo.toggle() } label: {
                     DiceResourceImage(entry: "IMG/minipanel.spr", frame: showingChessmanInfo ? 3 : 2)
                         .frame(width: 75, height: 20)
@@ -4891,6 +5211,8 @@ struct BoardView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("체스맨정보")
+                .accessibilityAddTraits(
+                    showingChessmanInfo ? .isSelected : [])
             }
             .padding(.top, 2)
         }
@@ -5092,7 +5414,9 @@ struct BoardView: View {
                                         store.chessmanPortrait(member) {
                                 Image(uiImage: portrait)
                                     .resizable()
-                                    .interpolation(.none)
+                                    .interpolation(
+                                        portrait.scale > 1
+                                            ? .high : .none)
                                     .scaledToFit()
                                     .frame(width: 76, height: 44)
                                     .padding(.top, 12)
@@ -5209,21 +5533,24 @@ struct BoardView: View {
                                tick < step.start + step.duration {
                                 let effectAnimations = store
                                     .effectAnimations(effectID: step.effectID)
-                                let slot = effectAnimations.indices
-                                    .contains(step.variant)
-                                    ? step.variant : 0
-                                let effectFrame = effectAnimations
-                                    .indices.contains(slot)
-                                    ? (effectAnimations[slot]
+                                // 없는 변이를 변이 0으로
+                                // 대신 재생하지 않는다(42회차).
+                                if effectAnimations.indices
+                                    .contains(step.variant),
+                                   effectAnimations[step.variant]
+                                    .isUsable {
+                                    let effectFrame =
+                                        effectAnimations[step.variant]
                                         .frameIndex(
                                             atTick: tick - step.start,
-                                            loop: false) ?? 0)
-                                    : 0
-                                OriginalOBSImage(
-                                    objectID: step.effectID,
-                                    frame: effectFrame)
-                                    .offset(x: CGFloat(step.dx),
+                                            loop: false) ?? 0
+                                    OriginalOBSImage(
+                                        objectID: step.effectID,
+                                        frame: effectFrame)
+                                        .offset(
+                                            x: CGFloat(step.dx),
                                             y: CGFloat(step.dy))
+                                }
                             }
                         }
                         OriginalOBSImage(objectID: 1169, frame: frame)
@@ -5562,7 +5889,7 @@ struct BoardView: View {
         let size = battleDiceSize(count: count)
         let rows = max(1, (count + 2) / 3)
         let height = CGFloat(rows) * size
-            + CGFloat(rows - 1) * 6
+            + CGFloat(rows - 1) * 5
         return 305 + height / 2
     }
 
@@ -5757,6 +6084,8 @@ struct BoardView: View {
         saveSlot = min(SaveStore.slotCount, max(1, slot))
         selectedUnit = 0
         playbackTask?.cancel()
+        playbackGeneration += 1
+        store.audio.stopAllEffects()
         isAnimating = false
         skipRequested = false
         activeSegment = nil
@@ -5929,14 +6258,11 @@ struct BoardView: View {
             $0.presentation?.kind == .move
                 || $0.presentation?.kind == .retreat
         }
-        let trailingCues = newEvents
-            .filter { $0.presentation == nil }
-            .compactMap(\.sound)
-            .filter { !(hasMoveStep && $0 == .move) }
+        _ = hasMoveStep
         playbackGeneration += 1
         let generation = playbackGeneration
         playbackTask = Task { @MainActor in
-            await playSteps(newEvents, trailingCues: trailingCues)
+            await playSteps(newEvents)
             // 취소된 옛 연출이 새 연출 상태를 덮지 않는다.
             if generation != playbackGeneration { return }
         }
@@ -6118,8 +6444,7 @@ struct BoardView: View {
     }
 
     @MainActor
-    private func playSteps(_ events: [GameEvent],
-                           trailingCues: [SoundCue]) async {
+    private func playSteps(_ events: [GameEvent]) async {
         // 한 행동 안에서 전투가 연달아 이어질 수 있다.
         // 예: 리치와 14대14 동점 재대결로 이긴 뒤 랜덤
         // 타일 4칸 전진 중 아지다하카와 다시 전투가
@@ -6141,9 +6466,32 @@ struct BoardView: View {
             pendingBattleTotals = nil
             pendingBattleResult = nil
         }
+        // presentation 없는 이벤트 소리는 연출 종료 뒤로
+        // 몰지 않고 이벤트 순서대로, 다음 연출 단계
+        // 직전에 재생한다(43회차).
+        var pendingCues: [SoundCue] = []
+        func flushPendingCues() {
+            var deduped: [SoundCue] = []
+            for cue in pendingCues where deduped.last != cue {
+                // 결과 연출이 이미 낸 패배/자폭 소리는
+                // 다시 울리지 않는다.
+                if playedBattleDice,
+                   cue == .lose || cue == .battle {
+                    continue
+                }
+                deduped.append(cue)
+            }
+            pendingCues = []
+            if !deduped.isEmpty {
+                store.audio.play(cues: deduped)
+            }
+        }
         for (index, event) in events.enumerated() {
             if skipRequested || Task.isCancelled { break }
             guard let presentation = event.presentation else {
+                if let sound = event.sound {
+                    pendingCues.append(sound)
+                }
                 continue
             }
             let isBattleDice = presentation.kind == .dice
@@ -6194,6 +6542,7 @@ struct BoardView: View {
                 if skipRequested || Task.isCancelled { break }
             }
             visibleEventLimit = event.id
+            flushPendingCues()
             // 주사위 소리는 굴리기 시작에 맞춰 따로 낸다.
             // 전투는 양쪽 순서대로, 이동은 주사위마다 한 번씩이다.
             let isDice = presentation.kind == .dice
@@ -6226,8 +6575,8 @@ struct BoardView: View {
         syncDisplayPositions()
         visibleEventLimit = nil
         isAnimating = false
-        if !skipRequested, !trailingCues.isEmpty {
-            store.audio.play(cues: trailingCues)
+        if !skipRequested {
+            flushPendingCues()
         }
         finishPlaybackSideEffects()
         processPendingRoomMessages()
@@ -6371,13 +6720,14 @@ struct BoardView: View {
         // 이동 구간이 끝나면 playMove가 지운다.
     }
 
-    // 전투 주사위 순서(사용자 설명 그대로):
-    // ROLL -> 내 캐릭터 앞에 빛 -> 공격 연출 -> 내 주사위
-    // 굴러감 -> 00 자리에 내 합계 카운트업 -> 상대(적/몬스터)
-    // 앞에 빛 -> 공격 연출 -> 상대 주사위 -> 상대 합계
-    // 카운트업 -> 두 번째 파티원 앞에 빛 -> 그 파티원
-    // 지력(CHR 능력치[9])이 +@로 올라와 합계에 더해진다.
-    // 내 캐릭터가 없으면 공격 측부터다.
+    // 전투 주사위 순서: ROLL -> 왼쪽(덮친 쪽·공격 측) 앞에 빛 ->
+    // 공격 연출 -> 왼쪽 주사위 굴러감 -> 00 자리에 왼쪽
+    // 합계 카운트업 -> 오른쪽(방어 측) 앞에 빛 -> 공격 연출 ->
+    // 오른쪽 주사위 -> 오른쪽 합계 카운트업 -> 두 번째
+    // 파티원 앞에 빛 -> 그 파티원 지력(CHR 능력치[9])이
+    // +@로 올라와 합계에 더해진다. CPU가 덮치면 CPU가
+    // 왼쪽에 배치돼 선공이고, 오른쪽인 나는 후공이다
+    // (2026-12-21 실기기 로그·사용자 확인, video4 전투 구간).
     @MainActor
     private func playBattleDice(
         _ presentation: PresentationEvent
@@ -6439,9 +6789,14 @@ struct BoardView: View {
             // 훨씬 빨라진다(빌드 #42 피드백).
             battleScreen?.attackingSide = side
             battleScreen?.attackStartedAt = Date()
-            let attackRaw = max(
-                27.0, Double(battleAttackTotalTicks(
-                    battle, side: side))) / 30.0
+            // 원본 총 틱 그대로 재생한다. 효과 스폰이
+            // 부모보다 늦게 끝나면 그 끝까지 연장한다
+            // (42·43회차). 27틱 하한은 두지 않는다.
+            let attackRaw = Double(max(
+                battleAttackTotalTicks(battle, side: side),
+                battleEffectSteps(battle, side: side)
+                    .map { $0.start + $0.duration }.max() ?? 0))
+                / 30.0
             battleScreen?.attackDuration
                 = attackRaw * playbackSpeed
             playBattleAttackSound(side: side)
@@ -7093,8 +7448,14 @@ struct BoardView: View {
         bannerText = [.joinPrompt, .join, .decline, .branch]
             .contains(presentation.kind)
             ? nil : presentation.label
-        // 저주 슬롯 효과 1114의 소리 2135.
-        if (presentation.label ?? "").contains("저주") {
+        // 2135는 홀짝저주 자세 슬롯 9~11 자식 효과
+        // 1114의 소리다. 신의저주 타일(1149 소리 2146)/
+        // 저주 카드와 겹치지 않게 홀수/짝수저주
+        // 어빌리티 강조 때만 낸다(43회차).
+        if presentation.kind == .ability,
+           let label = presentation.label,
+           label.contains("홀수저주")
+               || label.contains("짝수저주") {
             store.audio.playSoundID(2135)
         }
         highlight = HighlightState(
@@ -7237,22 +7598,13 @@ struct BoardView: View {
                    ? unit.attackDiceCount : unit.defenseDiceCount)
     }
 
-    // 내 캐릭터가 먼저 공격/주사위, 그다음 상대다. 내 캐릭터가
-    // 전투에 없으면 공격 측부터다.
+    // 왼쪽이 선공, 오른쪽이 후공이다. 덮친 쪽(공격 측)은
+    // 항상 왼쪽 side 0, 방어 측은 오른쪽 side 1에 배치되므로
+    // 위치 기준과 공격/방어 기준이 같다. 내 캐릭터가 오른쪽
+    // 방어 측이어도 왼쪽 빛·공격·주사위·합계가 먼저 나오고,
+    // 지력 지원 순서도 같은 기준을 쓴다.
     private func battleFirstSide(_ battle: BattleScreenState) -> Int {
-        // 사람끼리 전투면 공격 측부터다. 한쪽만 사람이면
-        // 그 사람 캐릭터가 먼저다.
-        if !isRoomGame, let engine,
-           engine.players.indices.contains(battle.attacker),
-           engine.players[battle.attacker].kind == .human,
-           let defender = battle.defenderPlayer,
-           engine.players.indices.contains(defender),
-           engine.players[defender].kind == .human {
-            return 0
-        }
-        if battle.attacker == localPlayerID { return 0 }
-        if battle.defenderPlayer == localPlayerID { return 1 }
-        return 0
+        0
     }
 
     // 공격 소리 목록(틱, 소리 ID). 공격 슬롯 12 직접
@@ -7280,12 +7632,12 @@ struct BoardView: View {
         for step in animations[12].effects {
             let effectAnimations = store.effectAnimations(
                 effectID: step.effectID)
-            let slot = effectAnimations.indices
+            // 없는 변이(바루스 1098 변이2)는 변이 0
+            // 소리로 대신 재생하지 않는다(42회차).
+            guard effectAnimations.indices
                 .contains(step.variant)
-                && effectAnimations[step.variant].isUsable
-                ? step.variant : 0
-            guard effectAnimations.indices.contains(slot)
             else { continue }
+            let slot = step.variant
             for sound in effectAnimations[slot].sounds {
                 out.append((step.start + sound.start,
                             sound.soundID))
@@ -7310,12 +7662,9 @@ struct BoardView: View {
             }
             return
         }
-        let totalTicks = max(
-            1, battleAttackTotalTicks(battle, side: side))
-        let duration = battle.attackDuration
         for sound in sounds {
-            let delay = duration * Double(sound.tick)
-                / Double(totalTicks)
+            let delay = Double(sound.tick) / 30.0
+                * playbackSpeed
             if delay <= 0.01 {
                 store.audio.playSoundID(sound.soundID)
             } else {
@@ -7487,10 +7836,11 @@ struct BoardView: View {
                     : "차이 \(diff)만큼 후퇴")
             battleScreen = battle
             store.audio.play(.lose)
-            await wait(0.75)
-            // 흰 섬광 뒤 진 파티 대좌가 비어 있다.
+            // video4: 구체 시작 후 약 0.24~0.32초에 진
+            // 파티가 사라지고 구체 잔광만 남는다(41회차).
+            await wait(0.28)
             battleScreen?.vanishedSide = loserSide
-            await wait(1.1)
+            await wait(1.57)
         } else {
             // 흑태자/철가면/데미안 동점은 특수 대사를
             // 길게 보여주고 재대결한다(원본 Dice.dll).
@@ -7843,15 +8193,15 @@ struct BoardView: View {
                     let rollProgress = Double(Int(now
                         .timeIntervalSinceReferenceDate
                         * 30) % 32) / 32
-                    // 자리표시 높이에서 떨어져 튄다.
-                    let drop = min(
-                        1, max(0, (entryElapsed - 0.08) / 0.35))
+                    // 원본 영상에서는 첫 등장부터 최종
+                    // 높이에 나타난다(48회차 정정). 낙하
+                    // 구간 없이 제자리에서 돌아간다.
                     DieView(value: 1, size: size,
                             rollProgress: rollProgress,
                             battleRoll: true)
                         .position(
                             x: boardSize.width / 2,
-                            y: 341 - 42 * (1 - drop) * (1 - drop))
+                            y: 341)
                         .allowsHitTesting(false)
                 }
             }
@@ -7928,8 +8278,7 @@ struct BoardView: View {
                                      frame: sealFrame,
                                      useAnchor: true)
                 }
-                OriginalOBSImage(objectID: 1194, frame: frame,
-                                 useAnchor: true)
+                AttributeBonusImage(frame: frame)
                 OriginalOBSImage(
                     objectID: 1196,
                     frame: battle.attributeBonusValue > 0
@@ -8122,7 +8471,10 @@ struct BoardView: View {
         let step = battleGlowStep(
             battle, side: side, memberID: memberID)
         let effectTicks = step.map { $0.start + $0.duration } ?? 0
-        return Double(max(24, slotTicks, effectTicks)) / 30.0
+        // 레코드가 있으면 원본 틱 그대로다. 24틱 하한은
+        // 레코드가 없을 때 전형값으로만 쓴다(43회차).
+        let ticks = max(slotTicks, effectTicks)
+        return Double(ticks > 0 ? ticks : 24) / 30.0
     }
 
     // 빛 소리도 원본 효과 OBS 안 종류 1 소리
@@ -8159,11 +8511,8 @@ struct BoardView: View {
         }
         let effectAnimations = store.effectAnimations(
             effectID: step.effectID)
-        let slot = effectAnimations.indices
-            .contains(step.variant)
-            && effectAnimations[step.variant].isUsable
-            ? step.variant : 0
-        if effectAnimations.indices.contains(slot) {
+        if effectAnimations.indices.contains(step.variant) {
+            let slot = step.variant
             sounds += effectAnimations[slot].sounds.map {
                 (step.start + $0.start, $0.soundID)
             }
@@ -8261,10 +8610,13 @@ struct BoardView: View {
     // 패배 섬광도 슬롯 7(없으면 6/8)에 붙은 원본 효과
     // 레코드(1112 변이 1)의 dx/dy를 그대로 쓴다.
     private func battleDeathStep(
-        _ battle: BattleScreenState, side: Int
+        _ battle: BattleScreenState, side: Int,
+        member: Chessman? = nil
     ) -> SpriteAnimation.EffectStep? {
         let animations: [SpriteAnimation]
-        if let participant = battleParticipant(
+        if let member {
+            animations = store.chessmanAnimations(member)
+        } else if let participant = battleParticipant(
             battle, side: side) {
             animations = store.chessmanAnimations(participant)
         } else if side == 1, let objectID = battle.keeperObjectID {
@@ -8293,9 +8645,11 @@ struct BoardView: View {
     ) -> AnyView {
         let effectAnimations = store.effectAnimations(
             effectID: step.effectID)
-        let slot = effectAnimations.indices.contains(step.variant)
-            && effectAnimations[step.variant].isUsable
-            ? step.variant : 0
+        // 없는 변이는 변이 0 그림으로 대신하지 않는다.
+        guard effectAnimations.indices.contains(step.variant),
+              effectAnimations[step.variant].isUsable
+        else { return AnyView(EmptyView()) }
+        let slot = step.variant
         let frame: SpriteFrame? = {
             if effectAnimations.indices.contains(slot),
                effectAnimations[slot].isUsable,
@@ -8363,29 +8717,41 @@ struct BoardView: View {
     private func battleDeathFlashView(
         _ battle: BattleScreenState, side: Int, now: Date
     ) -> some View {
-        let progress = battleDeathProgress(battle, side: side,
-                                           now: now)
-        if progress < 0.45,
-           let step = battleDeathStep(battle, side: side) {
-            // 진 파티 전원이 흰 섬광을 맞는다(video4).
-            // 각 멤버 자리에 원본 1112를 겹친다.
+        // 구체는 멤버별 원본 레코드 시작/길이 틱 그대로
+        // 재생한다(41회차). 15틱은 0.5초, 30/31틱은
+        // 약 1.0초이며 서포트 고유 dx/dy도 반영된다.
+        if let started = battle.deathStartedAt {
+            let elapsedTicks = Int(
+                now.timeIntervalSince(started)
+                    / max(0.01, playbackSpeed) * 30.0)
             ZStack {
-                let members = battleUnit(battle, side: side)?.members ?? []
+                let members = battleUnit(
+                    battle, side: side)?.members ?? []
                 if members.isEmpty {
-                    battleEffectImage(
-                        step: step,
-                        localTick: Int(progress / 0.45
-                            * Double(max(1, step.duration - 1))),
-                        side: side, offset: .zero)
+                    if let step = battleDeathStep(
+                        battle, side: side) {
+                        let local = elapsedTicks - step.start
+                        if local >= 0, local < step.duration {
+                            battleEffectImage(
+                                step: step, localTick: local,
+                                side: side, offset: .zero)
+                        }
+                    }
                 } else {
                     ForEach(members, id: \.id) { member in
-                        battleEffectImage(
-                            step: step,
-                            localTick: Int(progress / 0.45
-                                * Double(max(1, step.duration - 1))),
-                            side: side,
-                            offset: battleMemberOffset(
-                                battle, side: side, member: member))
+                        if let step = battleDeathStep(
+                            battle, side: side, member: member) {
+                            let local = elapsedTicks - step.start
+                            if local >= 0,
+                               local < step.duration {
+                                battleEffectImage(
+                                    step: step, localTick: local,
+                                    side: side,
+                                    offset: battleMemberOffset(
+                                        battle, side: side,
+                                        member: member))
+                            }
+                        }
                     }
                 }
             }
@@ -8535,12 +8901,9 @@ struct BoardView: View {
         _ battle: BattleScreenState, side: Int, now: Date
     ) -> some View {
         if let started = battle.attackStartedAt {
-            let progress = min(1, max(0,
-                now.timeIntervalSince(started)
-                / max(0.1, battle.attackDuration)))
-            let totalTicks = battleAttackTotalTicks(
-                battle, side: side)
-            let tick = Int(progress * Double(totalTicks))
+            // 본체와 같은 경과 틱 기준이다(43회차).
+            let tick = Int(now.timeIntervalSince(started)
+                / max(0.01, playbackSpeed) * 30.0)
             ZStack {
                 ForEach(
                     Array(battleEffectSteps(battle, side: side)
@@ -8641,10 +9004,10 @@ struct BoardView: View {
            animations.indices.contains(12),
            animations[12].isUsable,
            let started = battle.attackStartedAt {
-            let raw = min(1, max(0, now.timeIntervalSince(started)
-                                 / max(0.1, battle.attackDuration)))
-            let at = Int(raw
-                         * Double(animations[12].totalTicks - 1))
+            let at = min(
+                animations[12].totalTicks - 1,
+                Int(now.timeIntervalSince(started)
+                    / max(0.01, playbackSpeed) * 30.0))
             if let frame = animations[12].frameIndex(
                 atTick: at, loop: false) {
                 return frame
@@ -8790,10 +9153,10 @@ struct BoardView: View {
            animations.indices.contains(12),
            animations[12].isUsable,
            let started = battle.attackStartedAt {
-            let raw = min(1, max(0, now.timeIntervalSince(started)
-                                 / max(0.1, battle.attackDuration)))
-            let at = Int(raw
-                         * Double(animations[12].totalTicks - 1))
+            let at = min(
+                animations[12].totalTicks - 1,
+                Int(now.timeIntervalSince(started)
+                    / max(0.01, playbackSpeed) * 30.0))
             if let frame = animations[12].frameIndex(
                 atTick: at, loop: false) {
                 return frame
@@ -8839,7 +9202,9 @@ struct BoardView: View {
                             if let frame = store.cardFrame(id: card.id, frame: 1) {
                                 Image(uiImage: frame.image)
                                     .resizable()
-                                    .interpolation(.none)
+                                    .interpolation(
+                                        frame.decodedPixelScale > 1
+                                            ? .high : .none)
                                     .scaledToFit()
                             } else {
                                 RoundedRectangle(cornerRadius: 4)
@@ -8858,6 +9223,9 @@ struct BoardView: View {
                     .buttonStyle(.plain)
                     .disabled(!usable)
                     .accessibilityLabel(card.name)
+                    .accessibilityAddTraits(
+                        selectedBattleCardID == card.id
+                            ? .isSelected : [])
                 }
             }
         }
@@ -9135,8 +9503,10 @@ struct BoardView: View {
         }
         if let error = snapshot.validationError(
             currentGraph: graph,
-            chessmanIDs: Set(store.chessmen().map(\.id)),
-            cardIDs: Set(store.cardPool().map(\.id))) {
+            chessmanCatalog: store.chessmen(),
+            cardCatalog: store.cardPool(),
+            placedKeepers: store.placedMonsterKeepers(
+                mapID: snapshot.mapID)) {
             // 깨진/맞지 않는 저장은 지우지 않고 이유만 보여준다.
             loadError = error
             return
@@ -9392,9 +9762,13 @@ struct BoardView: View {
             }
             if let step = animations[slot].step(
                 atTick: atTick, loop: true) {
-                // 슬롯 자체 효과(저주 1114, 대기 자체
-                // 효과 등)도 같은 틱으로 함께 그린다.
-                let total = max(1, animations[slot].totalTicks)
+                // 효과 스폰이 부모 슬롯보다 길면(저주
+                // 1114 61틱 > 슬롯 36틱) 효과 끝까지
+                // 주기로 재생한다(42회차).
+                let effectEnd = animations[slot].effects
+                    .map { $0.start + $0.duration }.max() ?? 0
+                let total = max(
+                    1, animations[slot].totalTicks, effectEnd)
                 let local = ((atTick % total) + total) % total
                 return (step.frame, step.sprite, flip,
                         animations[slot].effects, local)
@@ -9456,7 +9830,7 @@ struct BoardView: View {
         // 지형 배경: 원작 bgtile.bmp를 보드 영역에 반복해 깐다.
         // 맵만 2배 업스케일링 보정하고 반복 좌표는 그대로다.
         if let terrain = store.uiImage(entry: "IMG/bgtile.bmp")?
-            .upscaled2x() {
+            .upscaled2x(enabled: upscale2xEnabled) {
             let tileW: CGFloat = 725
             let tileH: CGFloat = 485
             let area = bounds.insetBy(dx: -tileW, dy: -tileH)
@@ -9671,7 +10045,8 @@ struct BoardView: View {
             }
             context.draw(
                 Image(uiImage: item.isMap
-                      ? item.frame.image.upscaled2x()
+                      ? item.frame.image.upscaled2x(
+                            enabled: upscale2xEnabled)
                       : item.frame.image),
                 in: rect)
             if item.isMap && upscale2xEnabled {
@@ -10094,11 +10469,12 @@ struct BoardView: View {
                         let effectAnimations = store
                             .effectAnimations(
                                 effectID: effect.effectID)
-                        let slot = effectAnimations.indices
-                            .contains(effect.variant)
-                            && effectAnimations[effect.variant]
+                        guard effectAnimations.indices
+                            .contains(effect.variant),
+                            effectAnimations[effect.variant]
                                 .isUsable
-                            ? effect.variant : 0
+                        else { continue }
+                        let slot = effect.variant
                         guard effectAnimations.indices
                             .contains(slot),
                             let step = effectAnimations[slot]
@@ -10321,6 +10697,15 @@ struct CardHandView: View {
     @State private var fourSteps = 2
     @State private var fourForward = true
 
+    // 후방 가능 칸수(50회차). 초과 선택을 막는다.
+    private var backwardAvailable: Int {
+        guard engine.players.indices.contains(player),
+              engine.players[player].units.indices.contains(unit)
+        else { return 0 }
+        return engine.backwardStepsAvailable(
+            unit: engine.players[player].units[unit])
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -10336,7 +10721,11 @@ struct CardHandView: View {
                             Text("후방").tag(false)
                         }
                         .pickerStyle(.segmented)
-                        Stepper("\(fourSteps)칸", value: $fourSteps, in: 1...4)
+                        Stepper("\(fourSteps)칸", value: $fourSteps,
+                                in: 1...(fourForward
+                                    ? 4
+                                    : max(1, min(
+                                        4, backwardAvailable))))
                     }
                 }
                 Section("소지 카드 \(engine.players[player].cards.count)장") {
@@ -10349,7 +10738,9 @@ struct CardHandView: View {
                             if let frame = store.cardFrame(id: card.id, frame: 1) {
                                 Image(uiImage: frame.image)
                                     .resizable()
-                                    .interpolation(.none)
+                                    .interpolation(
+                                        frame.decodedPixelScale > 1
+                                            ? .high : .none)
                                     .frame(width: 57, height: 70)
                             } else {
                                 RoundedRectangle(cornerRadius: 6)
@@ -10394,7 +10785,10 @@ struct CardHandView: View {
     private func parameter(for card: CardKind) -> Int {
         switch card.effect {
         case .wing: return wingSteps
-        case .fourStep: return fourForward ? fourSteps : -fourSteps
+        case .fourStep:
+            return fourForward
+                ? fourSteps
+                : -min(fourSteps, max(1, backwardAvailable))
         default: return 0
         }
     }
@@ -10408,6 +10802,14 @@ struct AbilityView: View {
     let onAction: (GameAction) -> Void
 
     @State private var warpSteps = 3
+
+    private var backwardAvailable: Int {
+        guard engine.players.indices.contains(player),
+              engine.players[player].units.indices.contains(unit)
+        else { return 0 }
+        return engine.backwardStepsAvailable(
+            unit: engine.players[player].units[unit])
+    }
 
     private var members: [Chessman] {
         engine.players[player].units.indices.contains(unit)
@@ -10460,6 +10862,12 @@ struct AbilityView: View {
                                    !(-6...6).contains(value) {
                                     return
                                 }
+                                // 후방 가능 칸수가 없으면
+                                // 시트를 닫지 않는다(50회차).
+                                if value < 0,
+                                   backwardAvailable <= 0 {
+                                    return
+                                }
                                 onAction(.useAbility(
                                     memberID: member.id, unit: unit,
                                     parameter: value))
@@ -10483,9 +10891,13 @@ struct AbilityView: View {
     }
 
     private func parameter(for member: Chessman) -> Int {
+        // 후방은 가능 칸수까지만 고른다(50회차).
+        let clamped = warpSteps < 0
+            ? -min(-warpSteps, max(1, backwardAvailable))
+            : warpSteps
         switch member.ability {
-        case .freeWarp: return max(-4, min(4, warpSteps))
-        case .exWarp: return warpSteps
+        case .freeWarp: return max(-4, min(4, clamped))
+        case .exWarp: return clamped
         default: return 0
         }
     }
@@ -10593,6 +11005,24 @@ struct ChessmanTableRow: View {
         HStack(spacing: 2) {
             cell(width: 133, alignment: .leading) {
                 HStack(spacing: 4) {
+                    // 체스맨 초상(CHM2X 2x 우선)을 목록에서
+                    // 바로 보여준다(47회차). 초상이 없는
+                    // 체스맨은 빈 자리로 둔다.
+                    Group {
+                        if let portrait = store.chessmanPortrait(
+                            chessman) {
+                            Image(uiImage: portrait)
+                                .resizable()
+                                .interpolation(
+                                    portrait.scale > 1
+                                        ? .high : .none)
+                                .scaledToFill()
+                        } else {
+                            Color.clear
+                        }
+                    }
+                    .frame(width: 20, height: 25)
+                    .clipped()
                     Text(selected ? "●" : "○")
                         .font(.system(size: 11, weight: .bold))
                         .foregroundStyle(selected
@@ -10612,15 +11042,9 @@ struct ChessmanTableRow: View {
             cell(width: 24) { Text("\(chessman.intellect)") }
             cell(width: 28) {
                 // 마지막 열은 원본 속성 아이콘이다.
-                DiceResourceImage(
-                    entry: "Gif/Attribute.gif",
-                    chroma: .purple,
-                    crop: CGRect(
-                        x: 0,
-                        y: CGFloat(chessman.attribute.rawValue * 22),
-                        width: 20, height: 22),
-                    upscale2x: true)
-                    .frame(width: 20, height: 22)
+                AttributeIconImage(
+                    row: chessman.attribute.rawValue,
+                    fallbackUpscale2x: true)
             }
         }
         .font(.system(size: 13, weight: .semibold))
@@ -10776,6 +11200,7 @@ struct PartySelectionView: View {
     @State private var slot: Int
     // 한 기기 다인전: 사람마다 차례로 파티를 고른다.
     @State private var humanRosters: [[Chessman]] = []
+    @State private var humanAvatars: [Int] = []
     @State private var selectingHuman = 0
     @State private var selected: [Chessman] = []
     @State private var searchText = ""
@@ -10787,6 +11212,8 @@ struct PartySelectionView: View {
         max(StageMetrics.designWidth, stageWidthValue)
     }
     @AppStorage("avatarIndex") private var avatarIndex = 0
+    @AppStorage("humanAvatarIndices")
+    private var humanAvatarIndicesRaw = 
     @AppStorage(Upscale2xSetting.key)
     private var upscale2xEnabled = true
 
@@ -10822,6 +11249,29 @@ struct PartySelectionView: View {
         _slot = State(initialValue: min(SaveStore.slotCount,
                                         max(1, initialSlot)))
         _selected = State(initialValue: initialRoster)
+        let savedAvatars = (UserDefaults.standard.string(
+            forKey: "humanAvatarIndices") ?? "")
+            .split(separator: ",").compactMap { Int($0) }
+        _humanAvatars = State(initialValue: savedAvatars)
+    }
+
+    private var currentAvatarIndex: Int {
+        if humanAvatars.indices.contains(selectingHuman) {
+            return humanAvatars[selectingHuman]
+        }
+        return avatarIndex
+    }
+
+    private func setCurrentAvatar(_ index: Int) {
+        while humanAvatars.count <= selectingHuman {
+            humanAvatars.append(avatarIndex)
+        }
+        humanAvatars[selectingHuman] = index
+        if selectingHuman == 0 {
+            avatarIndex = index
+        }
+        humanAvatarIndicesRaw = humanAvatars
+            .map(String.init).joined(separator: ",")
     }
 
     private var totalPoint: Int { PartyRules.totalSummonPoint(selected) }
@@ -11043,6 +11493,9 @@ struct PartySelectionView: View {
                         .pickerStyle(.segmented)
                         .frame(width: 150)
                         .controlSize(.small)
+                        // 소환 제한은 방 설정이라 선택 도중
+                        // 바꾸지 못한다(41회차).
+                        .disabled(selectingHuman > 0)
                     } else {
                         pill("소환 \(budget)", width: 118)
                     }
@@ -11160,6 +11613,17 @@ struct PartySelectionView: View {
     private var startRow: some View {
         HStack(spacing: 14) {
             Spacer()
+            if selectingHuman > 0 {
+                // 앞사람 파티로 돌아가 고칠 수 있다(41회차).
+                Button("이전 사람") {
+                    selectingHuman -= 1
+                    selected = humanRosters.removeLast()
+                    searchText = ""
+                }
+                .font(.system(size: 20, weight: .heavy))
+                .foregroundStyle(DiceTheme.accent)
+                .buttonStyle(.plain)
+            }
             Button {
                 guard isValid else { return }
                 if selectingHuman + 1 < humanCount {
@@ -11171,7 +11635,21 @@ struct PartySelectionView: View {
                     selected = []
                     searchText = ""
                 } else {
-                    onStart(humanRosters + [selected],
+                    // 전원 파티가 현재 예산을 만족할 때만
+                    // 시작하고 화면을 닫는다(41회차).
+                    let rosters = humanRosters + [selected]
+                    guard rosters.allSatisfy({
+                        PartyRules.isValid(
+                            roster: $0, budget: effectiveBudget)
+                    }) else { return }
+                    while humanAvatars.count < humanCount {
+                        humanAvatars.append(avatarIndex)
+                    }
+                    humanAvatarIndicesRaw = Array(
+                        humanAvatars.prefix(humanCount))
+                        .map(String.init)
+                        .joined(separator: ",")
+                    onStart(rosters,
                             effectiveBudget, playerCount,
                             humanCount, slot)
                     dismiss()
@@ -11202,7 +11680,32 @@ struct PartySelectionView: View {
                      : "플레이어 \(selectingHuman + 1) 선택 \(selected.count)/\(PartyRules.maxRoster)명 · \(selected.map(\.name).joined(separator: ", "))")
                     .font(.system(size: 14))
                     .foregroundStyle(.black)
-                    .lineLimit(2)
+                    .lineLimit(selected.isEmpty ? 2 : 1)
+                if !selected.isEmpty {
+                    // 고른 체스맨 초상(CHM2X 2x 우선)을
+                    // 원본 비율로 보여준다(47회차).
+                    HStack(spacing: 6) {
+                        ForEach(selected) { chessman in
+                            Group {
+                                if let portrait = store
+                                    .chessmanPortrait(chessman) {
+                                    Image(uiImage: portrait)
+                                        .resizable()
+                                        .interpolation(
+                                            portrait.scale > 1
+                                                ? .high : .none)
+                                        .scaledToFit()
+                                } else {
+                                    Color.clear
+                                }
+                            }
+                            .frame(width: 28, height: 34)
+                            .clipped()
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .frame(height: 34)
+                }
                 HStack(spacing: 8) {
                     TextField("이름 검색", text: $searchText)
                         .textFieldStyle(.roundedBorder)
@@ -11235,12 +11738,13 @@ struct PartySelectionView: View {
                             Array(ArchiveStore.avatarEntries.indices),
                             id: \.self) { index in
                             Button {
-                                avatarIndex = index
+                                setCurrentAvatar(index)
                             } label: {
                                 Group {
                                     if let avatar = store.avatarImage(
                                         index: index) {
-                                        Image(uiImage: avatar.upscaled2x())
+                                        Image(uiImage: avatar.upscaled2x(
+                                                enabled: upscale2xEnabled))
                                             .resizable()
                                             .interpolation(
                                                 upscale2xEnabled
@@ -11256,16 +11760,19 @@ struct PartySelectionView: View {
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 4)
                                         .stroke(
-                                            avatarIndex == index
+                                            currentAvatarIndex == index
                                                 ? DiceTheme.pink
                                                 : Color.black
                                                     .opacity(0.25),
                                             lineWidth:
-                                                avatarIndex == index
+                                                currentAvatarIndex == index
                                                 ? 3 : 1))
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("아바타 \(index + 1)")
+                            .accessibilityAddTraits(
+                                currentAvatarIndex == index
+                                    ? .isSelected : [])
                         }
                     }
                 }

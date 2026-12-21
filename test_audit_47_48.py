@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""47~48회차 검수 적용 정적 확인 (+48회차 영상 정정 후보 2건)."""
+import hashlib
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from pack_dice import pack, read_4lpk, validate_png  # noqa: E402
+
+
+def read(name):
+    return (HERE / name).read_text(encoding="utf-8")
+
+
+def main():
+    app = read("FourLeafApp.swift")
+    engine = read("GameEngine.swift")
+    multi = read("Multiplayer.swift")
+    sound = read("SoundManager.swift")
+
+    # 47회차
+    # 1. 설치 아군 검사 비대칭 해소
+    assert "effect == .kingBomb" in engine
+    assert "allyFirst = ability == .curseTile" in engine
+    # 2. 날개 착지 칸 평가
+    assert "날개 착지 칸 평가(47회차)" in engine
+    assert "landingPenalty" in engine
+    # 3. 분기 상대 강도 벌점
+    assert "opponentBattlePenalty" in engine
+    assert "score += 4 }" not in engine.split(
+        "awaitingBranch")[1].split("awaitingJoin")[0]
+    # 4. 오프라인 연출 기록 숫자 검증
+    assert "presentation.sides == 4" in engine
+    assert "presentation.battleKeeperObjectID" in engine
+    # 5. CHM2X 초상 정상 경로 표시
+    assert app.count("chessmanPortrait(") >= 4
+    assert "고른 체스맨 초상(CHM2X 2x 우선)" in app
+    # 6. 2x 부정 캐시
+    assert app.count("failedSpriteKeys.insert(entry)") >= 3
+    assert "failedUIImageEntries.insert(entry)" in app
+    # 7. 폴백 원본에 .high 미적용
+    assert "frame.decodedPixelScale > 1" in app
+    assert "portrait.scale > 1 ? .high : .none" in app
+    # 8. 2x 치수 검증
+    assert "cgImage.width == original.width * 2" in app
+    assert "cgImage.width == 112, cgImage.height == 138" in app
+    assert "expectedWidth: 20, expectedHeight: 22" in app
+
+    # 48회차 영상 정정 후보 2건
+    assert "맥동 없이 가장 작은 프레임(#0)으로 고정" in app
+    assert "frameIndex(tick" not in app
+    assert "낙하" in app and "341 - 42" not in app
+
+    # 48회차
+    # 1. 상대 무장 자폭
+    assert "opponentArmedSelfDestruct" in engine
+    assert "selfDestructBenefitsMe" in engine
+    # 2. 자기 무장 체인지 + 반지
+    assert "!opponentEndsBattle, !armedChange," in engine
+    # 3. 어빌리티 타일 마스크 점수
+    assert "abilityTileBonus" in engine
+    assert "mask.nonzeroBitCount" in engine
+    # 4. 합류 만충 역할 차단
+    assert "합류 뒤 역할 위치가 바뀌어 만충 어빌리티를" in engine
+    # 5. 충전 카드 순서
+    assert "fillableStrong" in engine
+    # 6. 배치 몬스터 대조
+    assert "placedKeepersAreValid" in engine
+    assert "placedKeepersProvider" in multi
+    assert "placedMonsterKeepers(mapID:" in app
+    # 7. 지속효과 사양 대조
+    assert "timedEffectIsValid" in engine
+    assert "timedEffectIsValid" in multi
+    assert "timedEffectCountsAreValid" in multi
+    # 8. 맵 속성 도달 가능성
+    assert "mapAttributeIsValid" in engine
+    assert "mapAttributeIsValid" in multi
+    # 9. 원자적 패키징 (기능 확인)
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "dice.pak"
+        pack({"a.txt": b"hello"}, out)
+        assert read_4lpk(out) == {"a.txt": b"hello"}
+        pack({"a.txt": b"world!"}, out)
+        assert read_4lpk(out) == {"a.txt": b"world!"}
+        assert not list(Path(tmp).glob("*.tmp"))
+    assert "os.replace(tmp_name, out)" in read("pack_dice.py")
+    # 10. 2x 검증이 원본 치수 + PNG 전수 검증
+    assert "original_sizes[frame]" in read("add_avatar2x.py")
+    assert "original_sizes[index][frame]" in read(
+        "add_attribute2x.py")
+    for name in ("add_avatar2x.py", "add_attribute2x.py",
+                 "add_card2x.py", "add_portrait2x.py"):
+        assert "validate_png" in read(name), name
+    # 11. 효과음 꺼짐 조기 반환
+    assert "guard soundEnabled else { return }" in sound
+    # 12. SPRITE_DATA 문서 정정
+    sprite = read("SPRITE_DATA.md")
+    assert "아직 재생하지 않는다" not in sprite
+    assert "순서대로 순환한다" not in sprite
+
+    # dice.pak은 이번 적용에서 재포장하지 않았다.
+    pak_path = HERE.parent / "dice.pak"
+    if pak_path.exists():
+        items = read_4lpk(pak_path)
+        assert len(items) == 1030
+        # 2x PNG 171장 전수 검증 통과
+        count = 0
+        for key, data in items.items():
+            if "2X/" in key:
+                validate_png(data)
+                count += 1
+        assert count == 171, count
+        digest = hashlib.md5(pak_path.read_bytes()).hexdigest()
+        assert digest == "0650c1de819caa6882ffe4c936d928e4", digest
+        assert len(pak_path.read_bytes()) == 30_116_487
+    print("test_audit_47_48: 전부 통과")
+
+
+if __name__ == "__main__":
+    main()

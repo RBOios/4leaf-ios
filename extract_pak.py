@@ -29,6 +29,8 @@ def read_pak(path: Path):
         data = raw[header_end + start:header_end + end + 1]
         if len(data) != end - start + 1:
             raise ValueError(f"{path}:{name}: truncated entry")
+        if any(existing == name for existing, _ in entries):
+            raise ValueError(f"{path}:{name}: duplicate entry")
         entries.append((name, data))
     return entries
 
@@ -43,19 +45,44 @@ def main():
     paks = []
     for item in args.pak:
         p = Path(item)
-        paks.extend(sorted(p.rglob("*.pak")) if p.is_dir() else [p])
+        if p.is_dir():
+            # 대문자 .PAK도 찾는다(50회차).
+            paks.extend(sorted(
+                q for q in p.rglob("*")
+                if q.is_file() and q.suffix.lower() == ".pak"))
+        else:
+            paks.append(p)
 
     catalog = {}
+    used_dest_dirs = set()
     total = 0
     for pak in paks:
         entries = read_pak(pak)
         catalog[str(pak)] = [{"name": n, "size": len(d)} for n, d in entries]
         total += len(entries)
         if args.out:
+            # 같은 stem PAK이 다른 폴더에 있어도 섞이지
+            # 않게 부모 폴더명을 붙인다(50회차). 첫 번째는
+            # 기존 stem 폴더를 유지한다.
             dest_dir = Path(args.out) / pak.stem
+            if dest_dir in used_dest_dirs:
+                dest_dir = Path(args.out) / (
+                    f"{pak.parent.name}-{pak.stem}")
+            suffix = 2
+            base_dest = dest_dir
+            while dest_dir in used_dest_dirs:
+                dest_dir = Path(
+                    f"{base_dest}-{suffix}")
+                suffix += 1
+            used_dest_dirs.add(dest_dir)
             dest_dir.mkdir(parents=True, exist_ok=True)
+            seen_names = set()
             for name, data in entries:
-                (dest_dir / Path(name).name).write_bytes(data)
+                base_name = Path(name).name
+                assert base_name not in seen_names, (
+                    f"중복 항목: {name}")
+                seen_names.add(base_name)
+                (dest_dir / base_name).write_bytes(data)
         print(f"{pak}: {len(entries)} entries")
     print(f"total: {len(paks)} pak, {total} entries")
     if args.catalog:

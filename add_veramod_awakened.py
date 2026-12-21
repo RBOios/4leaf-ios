@@ -645,7 +645,6 @@ def load_pc_fire_frames(path):
         assert header_id == frame_id
         payload = data[offset + 14:offset + 14 + size]
         segments, cursor = struct.unpack_from("<HH", payload, 0)
-        origin_y = cursor // 640
         image = Image.new("RGBA", (width, height), (0, 0, 0, 0))
         pixels = image.load()
         pos = 4
@@ -656,7 +655,6 @@ def load_pc_fire_frames(path):
                 break
             for j in range(count):
                 y, x = divmod(cursor + j, 640)
-                y -= origin_y
                 color = payload[pos + j]
                 if 0 <= x < width and 0 <= y < height:
                     pixels[x, y] = (

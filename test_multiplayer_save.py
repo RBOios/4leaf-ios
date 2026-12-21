@@ -184,9 +184,19 @@ def test_swift_sources():
         # 2배 업스케일링은 설정에서 끄고 켤 수 있고
         # 기본값은 켜짐이다.
         "static let key = \"upscale2xEnabled\"",
-        "guard Upscale2xSetting.isEnabled else { return self }",
+        "guard enabled ?? Upscale2xSetting.isEnabled",
         'Toggle("2배 업스케일링",',
         "                            .aspectRatio(800.0 / 600.0,",
+        # 속성 이미지는 사용자가 준 2x PNG(ATTR2X)를
+        # 먼저 읽고 표시 크기는 원본 그대로 유지한다.
+        'entry: "ATTR2X/Attribute_row\\(row).png"',
+        'entry: "ATTR2X/attribute1_row\\(row).png"',
+        'entry: "ATTR2X/OBS1194_frame\\(frame).png"',
+        "AttributeIconImage(\n                    row: engine.mapAttribute.rawValue)",
+        "AttributeBonusImage(frame: frame)",
+        # 체스맨 초상은 사용자가 준 2x PNG(CHM2X)를
+        # 먼저 읽고 표시 크기는 원본 56x69 그대로 유지한다.
+        'let entry = "CHM2X/chm_\\(number).png"',
     ]:
         assert needle in app, f"앱에 없음: {needle}"
     # 플레이어끼리는 같은 체스맨을 중복 선택할 수 있고,
@@ -230,7 +240,7 @@ def test_swift_sources():
         'root["skipEncounterKeys"]',
         "trimHistory",
         "(0...cap).contains(gauge)",
-        "unitMemberIDs.contains(effect.sourceMemberID)",
+        "timedEffectIsValid",
         "keeper.resolvedObjectID",
         "context.keeperAttributeRaw",
         "graph.sameCell(attackerUnit.position,",

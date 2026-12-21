@@ -24,24 +24,24 @@ SPR 프레임 확인은 `tools/sprite_decode.py`로 디코딩해 눈으로 대�
 | `avatar2.spr` | 90x76 | 보라색 둥근 패널 | (미사용, 예비) |
 | `avatar3.spr` | 32프레임 | avatar와 같은 구성의 다른 스타일 | (미사용, 예비) |
 | `avatarBack.bmp` | 96x96 | 플레이어 칸 파란 그라데이션 배경 | 사이드 패널 카드 배경 |
-| `columnTop.bmp` | 96x64 | 플레이어 열 상단 장식 | (미사용) |
+| `columnTop.bmp` | 96x64 | 플레이어 열 상단 장식 | 상단 메뉴 바 양쪽 기둥(위 30px) |
 | `chatwnd.bmp` | 406x152 | 하단 채팅/로그 창 틀 | 하단 게임 패널 배경 |
 | `minimap.bmp` | 172x152 | 미니맵 틀(미니맵/체스맨정보 탭 포함) | 하단 왼쪽 미니맵 |
-| `minipanel.spr` | 4프레임 | 미니맵/체스맨정보 탭 버튼 | (미사용, minimap.bmp에 탭 포함) |
+| `minipanel.spr` | 4프레임 | 미니맵/체스맨정보 탭 버튼 | 하단 왼쪽 탭 버튼 |
 | `roll.spr` | 158x100 x4 | 보라색 원형 ROLL(주사위 버튼 아님) | (미사용) |
 | `eventRoll1.spr` | 16프레임 69~91x51 | 분홍색 ROLL 버튼 애니메이션 | 보드/전투 ROLL 버튼 |
 | `winBattle.spr` | #0 222x42, #1 355x113 | #0 BATTLE 글자, #1 양쪽 받침+VS | 전투 시작/전투 주사위 오버레이 |
-| `winAbility.spr` | 330x284 외 | ABILITY 글자+제단 | (미사용, 예비) |
-| `winDoa.spr` | 363x133 | DEAD or ALIVE | (미사용, 예비) |
-| `winJail.spr` | 136x219 | JAIL+감옥 | (미사용, 예비) |
+| `winAbility.spr` | 330x284 외 | ABILITY 글자+제단 | 어빌리티 창 제단/글자 |
+| `winDoa.spr` | 363x133 | DEAD or ALIVE | DOA 이벤트 창 |
+| `winJail.spr` | 136x219 | JAIL+감옥 | 감옥 이벤트 창 |
 | `winResult.spr` | 452x88 | 결과 헤더(PLAYER/CL/COMPLETE/GP/WIN RATE) | 승리 오버레이 상단 |
 | `selector.spr` | 92x72 x7 | 어빌리티 칸(S/P/달 아이콘, ABILITY 글자) | 하단 오른쪽 어빌리티 칸 |
-| `abilityBar.bmp` | 92x64 | ABILITY 바 상태 4종 | (미사용) |
-| `stats.bmp` | 164x125 | 능력치 표 틀 | (미사용) |
-| `menu.bmp`/`menu.spr` | - | 상단 메뉴 바/아이콘 | (미사용) |
+| `abilityBar.bmp` | 92x64 | ABILITY 바 상태 4종 | 하단 오른쪽 ABILITY 게이지 바 |
+| `stats.bmp` | 164x125 | 능력치 표 틀 | 체스맨 정보 능력치 표 |
+| `menu.bmp`/`menu.spr` | - | 상단 메뉴 바/아이콘 | 보드 상단 메뉴 바 |
 | `groupButton.bmp` | 224x28 | 확대/이동 아이콘 버튼 | (미사용) |
-| `title.BMP` | 800x600 | 주사위의잔영 타이틀(Now Loading) | (미사용, 로딩 문구 포함이라 제외) |
-| `dialog.bmp`, `eventmsgbox.bmp`, `okcancelbut.bmp`, `scrollButton.bmp`, `teamIcon.spr` | - | 대화상자/버튼/팀 아이콘 | (미사용) |
+| `title.BMP` | 800x600 | 주사위의잔영 타이틀(Now Loading) | 로딩 화면 |
+| `dialog.bmp`, `eventmsgbox.bmp`, `okcancelbut.bmp`, `scrollButton.bmp`, `teamIcon.spr` | - | 대화상자/버튼/팀 아이콘 | dialog/okcancel 사용, 나머지 미사용 |
 
 ### Dice/Gif.pak, Room.pak, Map.pak, Region.pak, D1Region.pak, Dialog.pak (기존 포함)
 
@@ -50,21 +50,22 @@ SPR 프레임 확인은 `tools/sprite_decode.py`로 디코딩해 눈으로 대�
 | `Gif/D1Lobby.gif` | 800x540 | 로비 배경(ROOM SELECT/ROOM INFO/CREATE/JOIN/CHAT) | 맵 목록 헤더 |
 | `Gif/D1WaitRoom.gif` | 800x540 | 대기실 완성 화면(PLAYER/CHESSMAN INFO/ROOM INFO/START/CHAT 표가 찍혀 있음) | 배경으로 쓰지 않음(잔상, 빌드 #81) |
 | `Gif/D1BtnStart.gif` | 760x36 | START 버튼 상태 4개(190씩) | 로비 START 버튼(잘라 씀) |
-| `Gif/D1BtnReady.gif` | 760x36 | READY 버튼 상태 4개 | 로비 준비 표시(잘라 씀) |
+| `Gif/D1BtnReady.gif` | 760x36 | READY 버튼 상태 4개 | (미사용, Swift 참조 없음) |
+| `Gif/D1CmbBtn.gif` | 64x17 | 콤보박스 화살표 상태 셀 4개(16px씩) | 방 로비 MAP Picker 화살표 첫 셀 |
 | `Gif/D1CreateBtn.gif`, `D1JoinBtn.gif`, `D1ExitBtn.gif` 등 | - | CREATE/JOIN/EXIT 버튼 시트 | (미사용) |
-| `Room/roomback.gif` | 794x404 | 방 화면 배경(PLAYER/CHESSMAN INFO/ROOM INFO 표) | 파티 선택 헤더 배경 |
+| `Room/roomback.gif` | 794x404 | 방 화면 배경(PLAYER/CHESSMAN INFO/ROOM INFO 표) | (미사용, Swift 참조 없음) |
 | `Room/roombutton.gif` | 493x302 | 방 버튼 시트(START/READY/선택 등, 녹색 크로마) | (미사용, D1Btn*로 대체) |
 | `Map/mapback.gif`, `mapbutton.gif`, `maplist.gif` | - | 맵 선택 화면 | (미사용) |
 | `Region/regionback.gif`, `character.gif` 등 | - | 지역 선택 화면 | (미사용) |
 | `D1Region/D1RegionBack.gif`, `D1RegionBtn.gif` | - | 수련장 선택 | (미사용) |
 | `Dialog/C*.gif` | - | 대화상자 부품 | (미사용) |
-| `BNR/6001~6003.bnr` | JPEG | 배너 이미지 3장 | (미사용) |
+| `BNR/*.bnr` | JPEG | 배너 이미지 | (미사용) |
 
 ### 메인 클라이언트 (이번에 dice.pak에 추가)
 
 | 엔트리 | 내용 | 앱 사용처 |
 |---|---|---|
-| `CardData/chm_*.gif` 97개 | 체스맨 초상 56x69 | 플레이어 패널/파티 선택/로비 초상 |
+| `CardData/chm_*.gif` | 체스맨 초상 56x69(원본 97종+커스텀 507·509) | 플레이어 패널/파티 선택/로비 초상, CHM2X 2x 우선 |
 | `MainFrame/SnapLogo.gif` | 4LEAF 로고 | 맵 목록 헤더/불러오기 화면 |
 | `MainFrame/Title.gif`, `wallpaper.gif`, `Pannel.gif` | 타이틀 바/벽지/패널 | (미사용, 예비) |
 
@@ -709,3 +710,26 @@ dice.pak 안 원본 OBS에 있고 앱이 직접 쓴다.
 ## 전투 합계·지력 지원 숫자 (2026-12-21, 로컬)
 - 지력 지원 +@는 금색 OBS 1133이 아니라 합계와 같은 빨간 테두리 흰 숫자 OBS 1167 작은 숫자다. 사용자 영상 셰라자드 +3(06 -> 09), 버몬트 +2(09 -> 11), battle-death +3(15 -> 18) 모두 합계 아래에서 올라와 큰 숫자 뒤로 가려진 뒤 합계가 바뀐다. 약 17틱이며 다음 지원자까지 멈춤이 없고 속성 아이콘은 뜨지 않는다.
 - 지원자는 슬롯 13 자세·효과 전체(전형 24틱, 셰라자드/버몬트 36틱)를 재생한 뒤 +@가 올라온다.
+
+
+## 41~43회차 검수 적용 (2026-12-22, 로컬)
+
+- 위 표의 미사용 표기를 현재 Swift 참조 기준으로 고쳤다
+  (43회차). `D1BtnReady`·`roomback`은 참조가 없어 미사용으로,
+  `D1CmbBtn.gif` 첫 셀은 방 로비 MAP Picker 화살표로 연결했다.
+- 현재 dice.pak은 1030항목, 30,116,487바이트,
+  MD5 `0650c1de819caa6882ffe4c936d928e4`다. 나야트레이
+  OBS/509.obs 옆 대기 018~020 거울상과 슬롯 15·16 별빛
+  1118 제거만 반영했고 항목 수는 그대로다.
+
+## 44~46회차 검수 적용 (2026-12-22, 로컬)
+
+- 갈색 크로마키 경로(`keyingOutBrown`,
+  `DiceChromaKey.brown`)는 쓰는 자원이 없어 지웠다.
+  실제 크로마키는 녹색(SAva)·빨강(topbar)·보라
+  (Attribute)만 남는다.
+- 2x 이미지(AVA2X·CRD2X·ATTR2X) 캐시 바이트 회계는
+  표시 크기가 아닌 실제 디코딩 픽셀 기준이다.
+  업스케일 캐시는 비용 32MB·개수 128 상한이 생겼다.
+- dice.pak 재포장은 없다. 1030항목, 30,116,487바이트,
+  MD5 `0650c1de819caa6882ffe4c936d928e4` 그대로다.

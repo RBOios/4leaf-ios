@@ -10,7 +10,9 @@
 """
 import argparse
 import binascii
+import os
 import struct
+import tempfile
 import zlib
 import sys
 from pathlib import Path
@@ -39,6 +41,12 @@ CLIENT_ENTRIES = {
 }
 
 
+def _add_item(items, name, data):
+    # 중복 이름 무음 덮어씀 방지(49회차).
+    assert name not in items, f"중복 항목: {name}"
+    items[name] = data
+
+
 def collect_client(client_dir: Path):
     items = {}
     for pak_name, wanted in CLIENT_ENTRIES.items():
@@ -48,7 +56,7 @@ def collect_client(client_dir: Path):
             continue
         for name, data in read_pak(pak):
             if wanted is None or name in wanted:
-                items[f"{pak.stem}/{name}"] = data
+                _add_item(items, f"{pak.stem}/{name}", data)
     return items
 
 
@@ -56,14 +64,15 @@ def collect(dice_dir: Path):
     items = {}  # path -> bytes
     for pak in sorted(dice_dir.glob("*.pak")):
         for name, data in read_pak(pak):
-            items[f"{pak.stem}/{name}"] = data
+            _add_item(items, f"{pak.stem}/{name}", data)
     for extra in sorted(dice_dir.iterdir()):
         if extra.is_file() and extra.suffix != ".pak":
-            items[extra.name] = extra.read_bytes()
+            _add_item(items, extra.name, extra.read_bytes())
         elif extra.is_dir():
             for f in sorted(extra.iterdir()):
                 if f.is_file():
-                    items[f"{extra.name}/{f.name}"] = f.read_bytes()
+                    _add_item(items, f"{extra.name}/{f.name}",
+                              f.read_bytes())
     return dict(sorted(items.items()))
 
 
@@ -80,8 +89,116 @@ def pack(items, out: Path):
                              binascii.crc32(data) & 0xFFFFFFFF)
         body += comp
         offset += len(comp)
-    out.write_bytes(MAGIC + struct.pack("<II", VERSION, len(items)) + index + body)
+    payload = MAGIC + struct.pack("<II", VERSION, len(items)) \
+        + index + body
+    # 제자리 덮어쓰기 중단으로 기존 정상 pak이 잘리지
+    # 않게 같은 폴더 임시 파일에 쓰고 원자적으로
+    # 교체한다(48회차).
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=out.parent, prefix=out.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_name, out)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
     return offset
+
+
+def validate_png(data: bytes, expected_size=None):
+    """2x PNG 전수 검증(48회차).
+
+    청크 CRC, IHDR 치수, IDAT 실제 디코딩(언필터),
+    알파 채널 존재까지 본다. 기대 치수를 주면 정확히
+    그 크기여야 한다. 반환값은 (너비, 높이)다.
+    """
+    assert data[:8] == b"\x89PNG\r\n\x1a\n", "PNG 아님"
+    pos = 8
+    width = height = None
+    bit_depth = color_type = None
+    idat = bytearray()
+    seen_iend = False
+    has_trns = False
+    while pos + 8 <= len(data):
+        length = struct.unpack_from(">I", data, pos)[0]
+        kind = data[pos + 4:pos + 8]
+        chunk = data[pos + 8:pos + 8 + length]
+        assert len(chunk) == length, "PNG 청크 잘림"
+        crc = struct.unpack_from(
+            ">I", data, pos + 8 + length)[0]
+        assert binascii.crc32(kind + chunk) & 0xFFFFFFFF == crc, \
+            f"PNG 청크 CRC 불일치 {kind!r}"
+        if kind == b"IHDR":
+            (width, height, bit_depth, color_type,
+             comp, filt, interlace) = struct.unpack(
+                ">IIBBBBB", chunk)
+            assert comp == 0 and filt == 0 and interlace == 0, \
+                "PNG 압축/필터/인터레이스 미지원"
+        elif kind == b"IDAT":
+            idat += chunk
+        elif kind == b"tRNS":
+            has_trns = True
+        elif kind == b"IEND":
+            seen_iend = True
+            pos += 12 + length
+            break
+        pos += 12 + length
+    assert seen_iend and width and height, "PNG 구조 깨짐"
+    assert pos == len(data), "PNG 뒤에 쓰레기 바이트"
+    if expected_size is not None:
+        assert (width, height) == expected_size, \
+            ((width, height), expected_size)
+    # 알파 채널(컬러타입 4/6)이나 tRNS가 있어야 한다.
+    assert color_type in (4, 6) or has_trns, "PNG 알파 없음"
+    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[color_type]
+    assert bit_depth == 8, f"PNG 비트깊이 {bit_depth}"
+    raw = zlib.decompress(bytes(idat))
+    stride = width * channels
+    assert len(raw) == height * (stride + 1), "PNG 픽셀 크기 불일치"
+    # 언필터까지 수행해 실제 디코딩 가능함을 확인하고
+    # 알파가 전부 0인 투명 이미지를 거른다.
+    prev = bytearray(stride)
+    alpha_max = 0
+    offset = 0
+    bpp = channels
+    for _y in range(height):
+        ftype = raw[offset]
+        line = bytearray(raw[offset + 1:offset + 1 + stride])
+        offset += stride + 1
+        assert ftype <= 4, f"PNG 필터 {ftype}"
+        for i in range(stride):
+            left = line[i - bpp] if i >= bpp else 0
+            up = prev[i]
+            up_left = prev[i - bpp] if i >= bpp else 0
+            if ftype == 1:
+                line[i] = (line[i] + left) & 0xFF
+            elif ftype == 2:
+                line[i] = (line[i] + up) & 0xFF
+            elif ftype == 3:
+                line[i] = (line[i] + (left + up) // 2) & 0xFF
+            elif ftype == 4:
+                pa = abs(up - up_left)
+                pb = abs(left - up_left)
+                pc = abs(left + up - 2 * up_left)
+                pred = left if pa <= pb and pa <= pc else \
+                    up if pb <= pc else up_left
+                line[i] = (line[i] + pred) & 0xFF
+        if color_type == 6:
+            alpha_max = max(alpha_max, max(line[3::4]))
+        elif color_type == 4:
+            alpha_max = max(alpha_max, max(line[1::2]))
+        else:
+            alpha_max = 255
+        prev = line
+    assert alpha_max > 0, "PNG 전부 투명"
+    return width, height
 
 
 def read_4lpk(path: Path):
@@ -101,6 +218,7 @@ def read_4lpk(path: Path):
         data = zlib.decompress(raw[offset:offset + csize], -15)
         assert len(data) == size, name
         assert binascii.crc32(data) & 0xFFFFFFFF == crc, name
+        assert name not in items, f"중복 항목: {name}"
         items[name] = data
     return items
 
@@ -115,7 +233,9 @@ def main():
 
     items = collect(Path(args.dice_dir))
     if args.client_dir:
-        items.update(collect_client(Path(args.client_dir)))
+        for name, data in collect_client(
+                Path(args.client_dir)).items():
+            _add_item(items, name, data)
         items = dict(sorted(items.items()))
     total = pack(items, Path(args.out))
     back = read_4lpk(Path(args.out))

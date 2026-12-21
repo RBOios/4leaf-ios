@@ -22,6 +22,7 @@ def read_pak(path: Path):
         off = 4 + i * 28
         name = header[off:off + 20].split(b"\0")[0].decode("cp949", "replace")
         start, end = struct.unpack_from("<II", header, off + 20)
+        assert name not in entries, f"중복 항목: {name}"
         entries[name] = raw[header_end + start:header_end + end + 1]
     return entries
 

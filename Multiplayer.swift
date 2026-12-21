@@ -1246,7 +1246,9 @@ enum RoomSnapshotValidator {
         expectedHumanCount: Int? = nil,
         chessmenByID: [Int: Chessman] = [:],
         setup: RoomGameSetup? = nil,
-        expectedGraph: RouteGraph? = nil) -> String? {
+        expectedGraph: RouteGraph? = nil,
+        expectedCardPoolIDs: [Int] = [],
+        placedKeepers: [KeeperState]? = nil) -> String? {
         guard (0...RoomLimits.maxSeq).contains(seq) else {
             return "순서 번호가 깨졌어"
         }
@@ -1305,6 +1307,22 @@ enum RoomSnapshotValidator {
                       } ?? true),
                       (show.battleKeeperDefenseDice.map {
                           (0...12).contains($0)
+                      } ?? true),
+                      (show.primaryFixedDiceCount.map {
+                          (0...6).contains($0)
+                      } ?? true),
+                      (show.secondaryFixedDiceCount.map {
+                          (0...6).contains($0)
+                      } ?? true),
+                      (show.battleDefenderUnitID.map {
+                          (0...1000).contains($0)
+                      } ?? true),
+                      (show.battleKeeperID.map {
+                          (0...1_000_000).contains($0)
+                      } ?? true),
+                      (show.battleKeeperName?.count ?? 0) <= 100,
+                      (show.battleKeeperObjectID.map {
+                          (0...10000).contains($0)
                       } ?? true)
                 else { return "이벤트 연출 정보가 깨졌어" }
             }
@@ -1382,6 +1400,12 @@ enum RoomSnapshotValidator {
             }
         }
         if !validCardIDs.isEmpty, seenPoolIDs != validCardIDs {
+            return "카드 정보가 깨졌어"
+        }
+        // 순서까지 원본 CardList와 같아야 한다. 첫 카드만
+        // 뽑기 확률이 1/65 더 붙는다(44회차).
+        if !expectedCardPoolIDs.isEmpty,
+           engine.cardPool.map(\.id) != expectedCardPoolIDs {
             return "카드 정보가 깨졌어"
         }
         // 체크섬 계산 전에 private 필드(tileOverrides 등)를
@@ -1517,22 +1541,12 @@ enum RoomSnapshotValidator {
                     return "지속 효과 정보가 깨졌어"
                 }
                 let unitMemberIDs = Set(unit.members.map(\.id))
+                // 종류별 출처·크기·지속 사양 대조(48회차).
+                guard GameEngine.timedEffectCountsAreValid(unit)
+                else { return "지속 효과 정보가 깨졌어" }
                 for effect in unit.effects {
-                    let turnsOK = effect.kind == .wisdomRing
-                        ? (1...1000).contains(effect.remainingTurns)
-                        : effect.kind == .reroll
-                            ? (1...2).contains(effect.remainingTurns)
-                            : (1...10).contains(effect.remainingTurns)
-                    let rerollSourceOK = effect.kind != .reroll
-                        || unit.members.contains {
-                            $0.id == effect.sourceMemberID
-                                && $0.ability == .reroll
-                        }
-                    guard turnsOK, rerollSourceOK,
-                          (0...4).contains(effect.magnitude),
-                          unitMemberIDs.contains(effect.sourceMemberID),
-                          (effect.position.map { graph.contains($0) }
-                              ?? true)
+                    guard GameEngine.timedEffectIsValid(
+                        effect, unit: unit, graph: graph)
                     else { return "지속 효과 정보가 깨졌어" }
                 }
                 for (memberID, penalty)
@@ -1599,6 +1613,15 @@ enum RoomSnapshotValidator {
             if let to = show.to, !graph.contains(to) {
                 return "이벤트 연출 정보가 깨졌어"
             }
+        }
+        guard GameEngine.mapAttributeIsValid(
+            engine.mapAttribute, graph: graph) else {
+            return "맵 속성 정보가 깨졌어"
+        }
+        if let placedKeepers {
+            guard GameEngine.placedKeepersAreValid(
+                engine.keepers, expected: placedKeepers)
+            else { return "배치 몬스터 정보가 깨졌어" }
         }
         guard engine.keepers.count <= 10_000,
               engine.bombs.count <= 10_000 else {
@@ -1672,6 +1695,30 @@ enum RoomSnapshotValidator {
                 return "왕폭탄 정보가 깨졌어"
             }
         }
+        // 키퍼·왕폭탄 같은 칸 겹침 금지(50회차).
+        var occupiedCells: Set<String> = []
+        for keeper in engine.keepers {
+            let node = graph.node(keeper.position)
+            guard occupiedCells.insert(
+                "\(node.x),\(node.y)").inserted
+            else { return "키퍼/왕폭탄 정보가 깨졌어" }
+        }
+        for bomb in engine.bombs {
+            let node = graph.node(bomb.position)
+            guard occupiedCells.insert(
+                "\(node.x),\(node.y)").inserted
+            else { return "키퍼/왕폭탄 정보가 깨졌어" }
+        }
+        // 종료되지 않은 게임의 종료 칸 주차 금지(50회차).
+        if case .finished = engine.phase {
+        } else {
+            for player in players {
+                for unit in player.units
+                where graph.node(unit.position).tile == .goal {
+                    return "말 위치가 맵 범위를 벗어났어"
+                }
+            }
+        }
         switch engine.phase {
         case .awaitingRoll(let player):
             guard players.indices.contains(player) else {
@@ -1722,8 +1769,10 @@ enum RoomSnapshotValidator {
                   player == context.decisionPlayer,
                   sides.contains(context.decisionPlayer),
                   context.attacker != context.defenderPlayer,
-                  context.attackRolls.count <= 12,
-                  context.defenseRolls.count <= 12,
+                  // 정상 전투 주사위는 발키리 포함 최대
+                  // 6개다(46회차).
+                  context.attackRolls.count <= 6,
+                  context.defenseRolls.count <= 6,
                   context.attackRolls.allSatisfy({ (1...6).contains($0) }),
                   context.defenseRolls.allSatisfy({ (1...6).contains($0) }),
                   (0...100).contains(context.attackTotal),
@@ -1881,6 +1930,35 @@ enum RoomSnapshotValidator {
                       effect != .selfDestruct
                         || context.selfDestructBy == owner
                 else { return "전투 카드 정보가 깨졌어" }
+            }
+            // 발키리·자폭 플래그 출처 검사(50회차).
+            func appliedEffect(_ owner: Int)
+                -> CardKind.Effect? {
+                appliedCardIDs[owner].flatMap { cardID in
+                    engine.cardPool.first {
+                        $0.id == cardID
+                    }?.effect
+                }
+            }
+            if context.attackerValkyrie {
+                guard appliedEffect(context.attacker)
+                        == .valkyrie
+                    || context.triggeredEffects.contains(
+                        "valkyrie-\(context.attacker)")
+                else { return "전투 정보가 깨졌어" }
+            }
+            if context.defenderValkyrie {
+                guard let defender = context.defenderPlayer,
+                      appliedEffect(defender) == .valkyrie
+                        || context.triggeredEffects.contains(
+                            "valkyrie-\(defender)")
+                else { return "전투 정보가 깨졌어" }
+            }
+            if let by = context.selfDestructBy, by >= 0 {
+                guard appliedEffect(by) == .selfDestruct
+                    || context.triggeredEffects.contains(
+                        "selfDestruct-\(by)")
+                else { return "전투 정보가 깨졌어" }
             }
             // 단계별 총합 관계. 굴리기 전에는 시작(0=0)이나
             // 동점 재대결이라 양쪽 총합이 같고, 굴린 뒤(response)
@@ -2248,6 +2326,25 @@ enum RoomSnapshotValidator {
             guard isBattlePhase
             else { return "후속 처리 정보가 깨졌어" }
         }
+        // 전투 재개 칸수는 후속 처리 첫 이동 칸수와 같거나
+        // 없어야 한다(50회차).
+        let resume = intValue("battleResumeMovement")
+        if isBattlePhase {
+            let first = continuationItems(
+                "battleContinuation").first
+            let expected: Int? = {
+                guard let first,
+                      first["kind"] as? String == "movement"
+                else { return nil }
+                return (first["remainingSteps"] as? NSNumber)?
+                    .intValue
+            }()
+            guard resume == expected
+            else { return "전투 재개 정보가 깨졌어" }
+        } else {
+            guard resume == nil
+            else { return "전투 재개 정보가 깨졌어" }
+        }
         return nil
     }
 }
@@ -2325,7 +2422,14 @@ final class RoomSession: NSObject, ObservableObject {
     }
 
     struct FoundHost: Identifiable {
-        let id = UUID()
+        // 광고 갱신으로 항목이 교체돼도 행 식별자가
+        // 바뀌지 않게 roomID 기준 안정 식별자를 쓴다
+        // (51회차).
+        var id: String {
+            roomID.isEmpty
+                ? "peer:\(peer.displayName):\(roomNumber)"
+                : "room:\(roomID)"
+        }
         let peer: MCPeerID
         // 광고 discoveryInfo에서 읽은 방 정보(D1Lobby ROOM INFO).
         var roomID: String = ""
@@ -2464,6 +2568,13 @@ final class RoomSession: NSObject, ObservableObject {
     private var validChessmanIDs: Set<Int> = []
     private var chessmenByID: [Int: Chessman] = [:]
     private var validCardIDs: Set<Int> = []
+    private var expectedCardPoolIDs: [Int] = []
+    // 맵 ID -> 내 dice.pak 그래프. 스냅샷 그래프 대조용
+    // (46회차). 맵이 로비에서 바뀌어도 그때그때 조회한다.
+    private var graphProvider: (@MainActor (Int) -> RouteGraph?)?
+    // 맵 ID -> 내 dice.pak 원본 DMO 배치 몬스터(48회차).
+    private var placedKeepersProvider:
+        (@MainActor (Int) -> [KeeperState]?)?
 
     // 전송 신뢰성: ack 대기, 중복 방지, 하트비트.
     private struct PendingSend {
@@ -2546,7 +2657,11 @@ final class RoomSession: NSObject, ObservableObject {
                  validCardIDs: Set<Int> = [],
                  avatarIndex: Int? = nil,
                  mapCategories: [Int: Int] = [:],
-                 expectedGraph: RouteGraph? = nil) {
+                 expectedGraph: RouteGraph? = nil,
+                 expectedCardPoolIDs: [Int] = [],
+                 graphProvider: (@MainActor (Int) -> RouteGraph?)? = nil,
+                 placedKeepersProvider:
+                    (@MainActor (Int) -> [KeeperState]?)? = nil) {
         let name = RoomLimits.cleanedName(deviceName)
         // 기기 모델명(iPhone/iPad)은 양쪽이 겹치므로, 이름을
         // 안 정했으면 토큰 앞자리로 구분되는 기본 이름을 쓴다.
@@ -2564,6 +2679,13 @@ final class RoomSession: NSObject, ObservableObject {
         self.validChessmanIDs = validChessmanIDs
         self.chessmenByID = chessmenByID
         self.validCardIDs = validCardIDs
+        if !expectedCardPoolIDs.isEmpty {
+            self.expectedCardPoolIDs = expectedCardPoolIDs
+        }
+        if let graphProvider { self.graphProvider = graphProvider }
+        if let placedKeepersProvider {
+            self.placedKeepersProvider = placedKeepersProvider
+        }
         // 아바타 선택은 파티 화면이 @AppStorage("avatarIndex")에
         // 저장하므로, 연동 전에도 그 값을 읽어 동기화한다.
         myAvatarIndex = RoomLimits.sanitizedAvatar(
@@ -4320,7 +4442,12 @@ final class RoomSession: NSObject, ObservableObject {
                 expectedHumanCount: expectedHumans,
                 chessmenByID: chessmenByID,
                 setup: setup,
-                expectedGraph: expectedGraph) {
+                expectedGraph: expectedGraph
+                    ?? graphProvider?(setup?.mapID
+                                       ?? settings.mapID),
+                expectedCardPoolIDs: expectedCardPoolIDs,
+                placedKeepers: placedKeepersProvider?(
+                    setup?.mapID ?? settings.mapID)) {
                 statusMessage = "스냅샷을 받지 못했어. \(error)."
                 // 상한으로 영구히 잠그지 않는다. 간격을 두고
                 // 계속 다시 요청하고, 재연결 때 카운터를 푼다.
@@ -5215,6 +5342,19 @@ struct RoomLobbyView: View {
                         .frame(width: 118, height: 24)
                         .background(RoundedRectangle(cornerRadius: 6)
                             .fill(DiceTheme.panelDark.opacity(0.85)))
+                        // 원본 콤보박스 화살표(D1CmbBtn.gif
+                        // 64x17 상태 셀) 첫 셀을 겹친다
+                        // (43회차). 입력은 Picker가 받는다.
+                        .overlay(alignment: .trailing) {
+                            DiceResourceImage(
+                                entry: "Gif/D1CmbBtn.gif",
+                                crop: CGRect(
+                                    x: 0, y: 0,
+                                    width: 16, height: 17))
+                                .frame(width: 16, height: 17)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
                     } else {
                         pill(session.role == .none
                              ? "방을 만들면 설정" : mapName, width: 118)
@@ -5320,10 +5460,11 @@ struct RoomLobbyView: View {
                         .accessibilityHidden(true)
                     Button("다시만들기") {
                         myRoster = []
-                        if session.role != .none {
-                            session.updateParty(rosterIDs: [])
-                            session.setReady(false)
-                        }
+                        // 방 만들기/찾기 전에도 세션 파티를
+                        // 비운다(49회차). 안 그러면 연결
+                        // 직후 이전 파티가 상대에게 전송된다.
+                        session.updateParty(rosterIDs: [])
+                        session.setReady(false)
                     }
                     .font(.system(size: 16, weight: .heavy))
                     .foregroundStyle(DiceTheme.accent)
@@ -5984,6 +6125,7 @@ struct RoomLobbyView: View {
     }
 
     private func prepare() {
+        let archiveStore = store
         session.prepare(
             deviceName: deviceName,
             fingerprint: store.archive?.fingerprint ?? "",
@@ -5997,7 +6139,24 @@ struct RoomLobbyView: View {
             mapCategories: Dictionary(
                 uniqueKeysWithValues: store.maps.map {
                     ($0.id, $0.category)
-                }))
+                }),
+            expectedCardPoolIDs: store.cardPool().map(\.id),
+            graphProvider: { mapID in
+                // 셋업 맵 그래프를 내 dice.pak에서 다시
+                // 만들어 스냅샷 그래프와 대조한다(46회차).
+                guard let info = archiveStore.maps.first(
+                    where: { $0.id == mapID }),
+                      let data = try? archiveStore.mapData(
+                        for: info)
+                else { return nil }
+                return try? archiveStore.routeGraph(
+                    for: info, map: data)
+            },
+            placedKeepersProvider: { mapID in
+                // 스냅샷 배치 몬스터를 내 dice.pak 원본
+                // DMO 배치와 대조한다(48회차).
+                archiveStore.placedMonsterKeepers(mapID: mapID)
+            })
     }
 
     private func startGame() {
