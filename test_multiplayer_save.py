@@ -180,7 +180,12 @@ def test_swift_sources():
         # 로딩 IMG/title.BMP(800x600)는 scaledToFill이면
         # 넓은 화면에서 아래 Now Loading이 잘린다.
         # 원본 4:3 비율로 전부 보이게 맞춘다.
-        "DiceResourceImage(entry: \"IMG/title.BMP\")\n"
+        "DiceResourceImage(entry: \"IMG/title.BMP\", upscale2x: true)\n",
+        # 2배 업스케일링은 설정에서 끄고 켤 수 있고
+        # 기본값은 켜짐이다.
+        "static let key = \"upscale2xEnabled\"",
+        "guard Upscale2xSetting.isEnabled else { return self }",
+        'Toggle("2배 업스케일링",',
         "                            .aspectRatio(800.0 / 600.0,",
     ]:
         assert needle in app, f"앱에 없음: {needle}"

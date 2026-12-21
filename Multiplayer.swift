@@ -5578,7 +5578,7 @@ struct RoomLobbyView: View {
                 } label: {
                     ZStack {
                         DiceResourceImage(
-                            entry: "Gif/D1BtnStart.gif",
+                            entry: "Gif/D1BtnStart.gif", upscale2x: true,
                             crop: CGRect(x: canStart ? 380 : 0,
                                          y: 0, width: 190,
                                          height: 36))
@@ -5799,7 +5799,7 @@ struct RoomLobbyView: View {
             HStack(spacing: 4) {
                 ZStack {
                     DiceResourceImage(entry: "IMG/avatar.spr",
-                                      frame: slot)
+                                      frame: slot, upscale2x: true)
                         .scaledToFit()
                     if store.uiFrame(entry: "IMG/avatar.spr",
                                      frame: slot) == nil {

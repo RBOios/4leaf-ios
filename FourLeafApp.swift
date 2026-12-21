@@ -1714,8 +1714,55 @@ enum DiceChromaKey {
     case brown
 }
 
+// 2배 업스케일링 보정(2026-12-21 사용자 지시).
+// 원본 그림을 고품질 보간으로 픽셀만 2배로 키우고
+// 표시 크기(포인트)는 그대로 둬서 좌표·앵커·탭 영역이
+// 어긋나지 않는다. 맵 선택/체스맨 선택 화면과 게임
+// 시작 후 맵(지형·타일·맵 오브젝트)에만 쓴다.
+// 체스맨·전투·카드 등 나머지 그림은 원본 도트 그대로다.
+// 설정에서 끄고 켤 수 있고 기본값은 켜짐이다.
+enum Upscale2xSetting {
+    static let key = "upscale2xEnabled"
+    static var isEnabled: Bool {
+        UserDefaults.standard.object(forKey: key) as? Bool ?? true
+    }
+}
+
+extension UIImage {
+    private static let upscaled2xCache =
+        NSCache<UIImage, UIImage>()
+
+    func upscaled2x() -> UIImage {
+        guard Upscale2xSetting.isEnabled else { return self }
+        if let cached = Self.upscaled2xCache.object(forKey: self) {
+            return cached
+        }
+        guard let cgImage, cgImage.width > 0,
+              cgImage.height > 0 else { return self }
+        let pixelSize = CGSize(
+            width: CGFloat(cgImage.width) * 2,
+            height: CGFloat(cgImage.height) * 2)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = false
+        let rendered = UIGraphicsImageRenderer(
+            size: pixelSize, format: format).image { renderer in
+            renderer.cgContext.interpolationQuality = .high
+            draw(in: CGRect(origin: .zero, size: pixelSize))
+        }
+        guard let renderedCG = rendered.cgImage else { return self }
+        // scale=2로 되돌려 포인트 크기를 원본과 같게 유지한다.
+        let result = UIImage(cgImage: renderedCG, scale: 2,
+                             orientation: imageOrientation)
+        Self.upscaled2xCache.setObject(result, forKey: self)
+        return result
+    }
+}
+
 struct DiceResourceImage: View {
     @EnvironmentObject private var store: ArchiveStore
+    @AppStorage(Upscale2xSetting.key)
+    private var upscale2xEnabled = true
     let entry: String
     var frame: Int = 0
     var chroma: DiceChromaKey? = nil
@@ -1724,6 +1771,12 @@ struct DiceResourceImage: View {
     var redChromaKey: Bool = false
     var purpleChromaKey: Bool = false
     var brownChromaKey: Bool = false
+    // true면 원본 그림만 2배 업스케일링 보정한다.
+    // 설정 토글이 꺼져 있으면 원본 도트 그대로다.
+    var upscale2x: Bool = false
+    private var shouldUpscale: Bool {
+        upscale2x && upscale2xEnabled
+    }
 
     private var isBitmapEntry: Bool {
         let lower = entry.lowercased()
@@ -1734,9 +1787,10 @@ struct DiceResourceImage: View {
         Group {
             if !isBitmapEntry,
                let sprite = store.uiFrame(entry: entry, frame: frame) {
-                Image(uiImage: sprite.image)
+                Image(uiImage: shouldUpscale
+                      ? sprite.image.upscaled2x() : sprite.image)
                     .resizable()
-                    .interpolation(.none)
+                    .interpolation(shouldUpscale ? .high : .none)
             } else if let image = store.uiImage(
                 entry: entry, crop: crop,
                 greenChromaKey: greenChromaKey
@@ -1747,9 +1801,10 @@ struct DiceResourceImage: View {
                     || chroma == .purple,
                 brownChromaKey: brownChromaKey
                     || chroma == .brown) {
-                Image(uiImage: image)
+                Image(uiImage: shouldUpscale
+                      ? image.upscaled2x() : image)
                     .resizable()
-                    .interpolation(.none)
+                    .interpolation(shouldUpscale ? .high : .none)
             } else {
                 Color.clear
             }
@@ -2664,7 +2719,7 @@ struct ContentView: View {
                     Section {
                         ZStack {
                             DiceTheme.panelDark
-                            DiceResourceImage(entry: "MainFrame/SnapLogo.gif", greenChromaKey: true)
+                            DiceResourceImage(entry: "MainFrame/SnapLogo.gif", greenChromaKey: true, upscale2x: true)
                                 .scaledToFit()
                                 .frame(height: 54)
                         }
@@ -2801,7 +2856,7 @@ struct ContentView: View {
                 if showingLoading, store.archive != nil {
                     ZStack {
                         Color.black
-                        DiceResourceImage(entry: "IMG/title.BMP")
+                        DiceResourceImage(entry: "IMG/title.BMP", upscale2x: true)
                             .aspectRatio(800.0 / 600.0,
                                          contentMode: .fit)
                             .frame(maxWidth: .infinity,
@@ -3329,6 +3384,8 @@ struct BoardView: View {
     @State private var showingAbilities = false
     @State private var selectedUnit = 0
     @AppStorage("avatarIndex") private var localAvatarIndex = 0
+    @AppStorage(Upscale2xSetting.key)
+    private var upscale2xEnabled = true
     @State private var lastRoster: [Chessman] = []
     @State private var lastHumanRosters: [[Chessman]] = []
     @State private var lastBudget = PartyRules.defaultBudget
@@ -9397,7 +9454,9 @@ struct BoardView: View {
         context.translateBy(x: -boardCenter.x, y: -boardCenter.y)
 
         // 지형 배경: 원작 bgtile.bmp를 보드 영역에 반복해 깐다.
-        if let terrain = store.uiImage(entry: "IMG/bgtile.bmp") {
+        // 맵만 2배 업스케일링 보정하고 반복 좌표는 그대로다.
+        if let terrain = store.uiImage(entry: "IMG/bgtile.bmp")?
+            .upscaled2x() {
             let tileW: CGFloat = 725
             let tileH: CGFloat = 485
             let area = bounds.insetBy(dx: -tileW, dy: -tileH)
@@ -9410,9 +9469,16 @@ struct BoardView: View {
             while ty < area.maxY {
                 var tx = floor(area.minX / tileW) * tileW
                 while tx < area.maxX {
+                    context.withCGContext {
+                        $0.interpolationQuality =
+                            upscale2xEnabled ? .high : .none
+                    }
                     context.draw(Image(uiImage: terrain),
                                  in: CGRect(x: tx, y: ty,
                                             width: tileW, height: tileH))
+                    context.withCGContext {
+                        $0.interpolationQuality = .none
+                    }
                     tx += tileW
                 }
                 ty += tileH
@@ -9432,6 +9498,9 @@ struct BoardView: View {
             let frame: SpriteFrame
             var scale: CGFloat = 1
             var isTile: Bool = false
+            // 맵 그림(타일·장식 오브젝트)만 2배 보정한다.
+            // 배치 몬스터·소환 키퍼·왕폭탄은 보정하지 않는다.
+            var isMap: Bool = false
         }
         // 격파된 배치 몬스터는 보드에서 사라진다. 엔진에
         // owner -1 키퍼로 남아 있는 칸만 그린다. 연출 중
@@ -9464,7 +9533,7 @@ struct BoardView: View {
                       let file = tileFiles[name],
                       let frame = store.tileFrame(file: file)
                 else { continue }
-                tileItems.append(Item(depth: x + y, x: x, y: y, frame: frame, isTile: true))
+                tileItems.append(Item(depth: x + y, x: x, y: y, frame: frame, isTile: true, isMap: true))
             }
         }
         for object in data.objects {
@@ -9509,9 +9578,10 @@ struct BoardView: View {
                 frame = store.objectFrame(objectID: object.objectID)
             }
             guard let frame else { continue }
-            objectItems.append(Item(depth: object.x + object.y,
-                                    x: object.x, y: object.y,
-                                    frame: frame))
+            objectItems.append(Item(
+                depth: object.x + object.y,
+                x: object.x, y: object.y, frame: frame,
+                isMap: store.chessman(id: object.value)?.category != 3))
         }
         // 소환 키퍼와 왕폭탄도 오브젝트와 같은 깊이
         // 정렬에 넣는다. 말 뒤에 무조건 최상위로 그리면
@@ -9594,7 +9664,21 @@ struct BoardView: View {
                 y: center.y + CGFloat(anchorY) * item.scale,
                 width: CGFloat(item.frame.width) * item.scale,
                 height: CGFloat(item.frame.height) * item.scale)
-            context.draw(Image(uiImage: item.frame.image), in: rect)
+            if item.isMap && upscale2xEnabled {
+                context.withCGContext {
+                    $0.interpolationQuality = .high
+                }
+            }
+            context.draw(
+                Image(uiImage: item.isMap
+                      ? item.frame.image.upscaled2x()
+                      : item.frame.image),
+                in: rect)
+            if item.isMap && upscale2xEnabled {
+                context.withCGContext {
+                    $0.interpolationQuality = .none
+                }
+            }
         }
         // 바닥 타일은 깊이순으로 전부 먼저 그린다. 타일끼리의
         // 육각 가장자리 겹침은 깊이순을 유지한다.
@@ -10121,6 +10205,8 @@ struct BoardView: View {
 // 그 위에 조절을 얹는다.
 struct SettingsView: View {
     @ObservedObject var audio: SoundManager
+    @AppStorage(Upscale2xSetting.key)
+    private var upscale2xEnabled = true
     // 자동 로그 파일을 공유한다. nil이면 로그 버튼을 숨긴다.
     var makeLogFile: (() throws -> URL)? = nil
     @Environment(\.dismiss) private var dismiss
@@ -10136,6 +10222,8 @@ struct SettingsView: View {
                     .scaledToFit()
                     .frame(maxWidth: 518, maxHeight: 450)
                 VStack(spacing: 18) {
+                    Toggle("2배 업스케일링",
+                           isOn: $upscale2xEnabled)
                     Toggle("BGM", isOn: $audio.bgmEnabled)
                     HStack {
                         Text("음악 볼륨 \(Int(min(10, max(0, audio.musicVolume.isFinite ? audio.musicVolume : 0))))")
@@ -10423,7 +10511,7 @@ struct RoomTopBar: View {
                 ZStack(alignment: .leading) {
                     DiceResourceImage(
                         entry: "MainFrame/SnapLogo.gif",
-                        chroma: .green)
+                        chroma: .green, upscale2x: true)
                         .scaledToFit()
                     if store.uiImage(entry: "MainFrame/SnapLogo.gif")
                         == nil {
@@ -10526,7 +10614,7 @@ struct ChessmanTableRow: View {
                 // 마지막 열은 원본 속성 아이콘이다.
                 DiceResourceImage(
                     entry: "Gif/Attribute.gif",
-                    chroma: .purple,
+                    chroma: .purple, upscale2x: true,
                     crop: CGRect(
                         x: 0,
                         y: CGFloat(chessman.attribute.rawValue * 22),
@@ -10698,6 +10786,8 @@ struct PartySelectionView: View {
         max(StageMetrics.designWidth, stageWidthValue)
     }
     @AppStorage("avatarIndex") private var avatarIndex = 0
+    @AppStorage(Upscale2xSetting.key)
+    private var upscale2xEnabled = true
 
     enum SortOrder: String, CaseIterable {
         case summonPoint = "소환"
@@ -10858,7 +10948,7 @@ struct PartySelectionView: View {
             HStack(spacing: 4) {
                 ZStack {
                     DiceResourceImage(entry: "IMG/avatar.spr",
-                                      frame: slot)
+                                      frame: slot, upscale2x: true)
                         .scaledToFit()
                     if store.uiFrame(entry: "IMG/avatar.spr",
                                      frame: slot) == nil {
@@ -11149,9 +11239,11 @@ struct PartySelectionView: View {
                                 Group {
                                     if let avatar = store.avatarImage(
                                         index: index) {
-                                        Image(uiImage: avatar)
+                                        Image(uiImage: avatar.upscaled2x())
                                             .resizable()
-                                            .interpolation(.none)
+                                            .interpolation(
+                                                upscale2xEnabled
+                                                    ? .high : .none)
                                             .scaledToFit()
                                     } else {
                                         Rectangle()
