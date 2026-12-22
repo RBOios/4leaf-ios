@@ -2497,3 +2497,10 @@ MD5 `cb63aa54874674d8d7dfae5aa21a9348` 그대로다.
 - CPU 선공: 방어 측 카드 결정이 왼쪽 선공 공개보다 앞에 있어 "카드 없이 확인"에서 멈추던 확인 단계를 없앴다. 공격 측 카드+선공 ROLL이 끝나면 왼쪽(덮친 쪽) 빛·공격·주사위·합계가 자동 재생되고, 방어 측 카드 선택은 후공 ROLL 단계에서 한다. 버튼은 항상 원본 ROLL 그림이다. 구버전 preRoll 저장도 이어하기 때 자동으로 선공을 재생한다.
 - 세이브: 본 파일 검증 실패 시 백업 시도, 구세이브 successMask 카탈로그 복원(체크섬·검증 통과 시에만 채택).
 - dice.pak 재포장 없음(1,030항목·30,116,487바이트·MD5 0650c1de819caa6882ffe4c936d928e4). 테스트 13개(test_audit_52_64 신규) repo·ios-port/tools 양쪽 배치 전부 통과. 로컬 Swift 컴파일러가 없어 컴파일은 다음 빌드에서 확인한다. 업로드·빌드는 하지 않았다.
+
+## 빌드 #102 오류 수정 (2026-12-22, 로컬)
+
+- 빌드 #102가 `GameEngine.swift:10279` attackUnit 범위 오류와 `10384` fixedAttack 추론 오류로 실패했다. 이 단계는 원본 주사위의 잔영 전투 세이브 검증(주사위 개수·고정 플래그 대조) 부분이다. 새로 그린 그림은 없다.
+- 원인: 검증 블록에서 공격 말 변수는 `attackerUnit`인데 `if let attackUnit`으로 범위 밖 이름을 참조했다. `attackUnit.effects` 타입을 정하지 못해 `$0.kind == .fixedAttack` 추론 오류가 이어졌다.
+- 수정: 아래 지원 합계 재계산과 같은 패턴인 `if let attackUnit = attackerUnit`으로 바인딩하고, 고정 효과 비교 두 곳(공격·방어)을 `TimedEffect.Kind.fixedAttack`/`fixedDefense` 명시 타입으로 바꿨다. 동작 변경은 없다.
+- `test_audit_52_64.py`에 회귀 검증을 추가했다. dice.pak 재포장은 없다. 업로드·빌드는 하지 않았다.

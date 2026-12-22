@@ -166,6 +166,14 @@ def main():
             {"CRD2X/a": b"1", "CRD2X/b": b"3",
              "CRD2X/c": b"4"}, "CRD2X/") == "신규 1 교체 1 동일 1"
 
+    # 빌드 #102 오류 회귀: 세이브 검증 주사위 대조 블록은
+    # attackerUnit을 attackUnit으로 바인딩해야 하고(범위 밖
+    # 참조 금지), 고정 효과 종류는 명시 타입으로 비교한다.
+    assert "if let attackUnit = attackerUnit {\n                func baseDice" in engine
+    assert "if let attackUnit {\n                func baseDice" not in engine
+    assert "$0.kind == TimedEffect.Kind.fixedAttack" in engine
+    assert "$0.kind == TimedEffect.Kind.fixedDefense" in engine
+
     # dice.pak 현재본: 1,030항목·MD5. 못 찾으면 실패한다.
     pak_candidates = [HERE.parent / "dice.pak",
                       HERE.parents[1] / "dice.pak"]

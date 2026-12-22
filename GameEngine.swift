@@ -10276,7 +10276,7 @@ struct GameSaveSnapshot: Codable {
             }
             // 주사위 개수·고정 플래그를 실제 구성과 대조
             // 한다(55·56·59회차).
-            if let attackUnit {
+            if let attackUnit = attackerUnit {
                 func baseDice(unit: UnitState,
                               attacking: Bool,
                               owner: Int) -> Int {
@@ -10381,7 +10381,7 @@ struct GameSaveSnapshot: Codable {
                 // 고정 플래그·개수 대조. 구버전 nil은 허용.
                 let attackHasFixedEffect: Bool =
                     attackUnit.effects.contains {
-                        $0.kind == .fixedAttack
+                        $0.kind == TimedEffect.Kind.fixedAttack
                     }
                 if let flag = context.attackerFixedDice {
                     guard flag == attackHasFixedEffect
@@ -10396,7 +10396,7 @@ struct GameSaveSnapshot: Codable {
                 if let defenderUnit {
                     let defenseHasFixedEffect: Bool =
                         defenderUnit.effects.contains {
-                            $0.kind == .fixedDefense
+                            $0.kind == TimedEffect.Kind.fixedDefense
                         }
                     if let flag = context.defenderFixedDice {
                         guard flag == defenseHasFixedEffect
