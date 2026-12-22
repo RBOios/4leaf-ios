@@ -2708,3 +2708,4 @@ MD5 `cb63aa54874674d8d7dfae5aa21a9348` 그대로다.
 - 규칙 49건 전부 적용, 자원 54건 전부+2건 부분(pHYs는 현재 pak 72장이 (0,1,0)이라 둘 다 0만 거부, ADPCM fact 마지막 블록 패딩 절단 유지).
 - #109 이후 로컬 수정(배치 몬스터·소환 키퍼 격파 후 그 칸 타일 효과 미발동, afterLandMerge) 함께 포함.
 - 테스트 17개 repo·ios-port/tools 양쪽 통과. dice.pak 재포장 없음(1,030항목, 30,116,308바이트, MD5 3201d7cf0af5fdc2a047f91615850784).
+- 빌드 #110 실패 수정(로컬): `compression_stream`의 `dst_ptr`/`src_ptr`는 non-optional 포인터라 nil 초기화가 컴파일되지 않았다. 실제 입출력 버퍼의 `withUnsafeBufferPointer` 안에서 그 포인터로 스트림을 만들어 초기화·처리·파괴하도록 바꿨다. 업로드·빌드는 하지 않았다.

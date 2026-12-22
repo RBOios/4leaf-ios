@@ -280,24 +280,26 @@ final class DiceArchive {
         // 입력 길이를 알려주지 않아 스트림 뒤 쓰레기를
         // 통과시키므로 stream API로 끝까지 소비했는지
         // 본다(78회차, Python read_4lpk와 같은 규칙).
-        var stream = compression_stream(
-            dst_ptr: nil, dst_size: 0,
-            src_ptr: nil, src_size: 0, state: nil)
-        guard compression_stream_init(
-            &stream, COMPRESSION_STREAM_DECODE,
-            COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK else {
-            throw ArchiveError.inflateFailed(name)
-        }
-        defer { compression_stream_destroy(&stream) }
+        // dst_ptr/src_ptr는 non-optional 포인터라 nil로
+        // 초기화할 수 없다(빌드 #110). 실제 입출력 버퍼
+        // 안에서 그 포인터로 스트림을 만들어 쓴다.
         var status = COMPRESSION_STATUS_ERROR
         var produced = 0
         var remaining = compressed.count
         compressed.withUnsafeBufferPointer { src in
             output.withUnsafeMutableBufferPointer { dst in
-                stream.src_ptr = src.baseAddress
-                stream.src_size = src.count
-                stream.dst_ptr = dst.baseAddress
-                stream.dst_size = entry.size
+                guard let srcBase = src.baseAddress,
+                      let dstBase = dst.baseAddress else { return }
+                var stream = compression_stream(
+                    dst_ptr: dstBase, dst_size: entry.size,
+                    src_ptr: srcBase, src_size: src.count,
+                    state: nil)
+                guard compression_stream_init(
+                    &stream, COMPRESSION_STREAM_DECODE,
+                    COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK else {
+                    return
+                }
+                defer { compression_stream_destroy(&stream) }
                 status = compression_stream_process(
                     &stream,
                     Int32(COMPRESSION_STREAM_FINALIZE.rawValue))

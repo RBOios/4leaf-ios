@@ -519,6 +519,12 @@ def main():
     ]:
         assert marker in app, marker
     assert "positions.count >= 16" not in app  # 79-14
+    # 빌드 #110: dst_ptr/src_ptr는 non-optional이라
+    # nil 초기화가 컴파일되지 않는다.
+    assert "dst_ptr: nil" not in app
+    assert "src_ptr: nil" not in app
+    assert "dst_ptr: dstBase" in app
+    assert "src_ptr: srcBase" in app
 
     # Swift SoundManager 적용 확인.
     for marker in [
