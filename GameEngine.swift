@@ -10058,6 +10058,10 @@ struct GameEngine {
     // passing(이동 중 통과/출발)이면 일반 상대 체스맨은
     // 판정 대상이 아니다. 배치 몬스터/키퍼/폭탄/강제
     // 전투 상대(Raider/Keeper)와 싸움 타일 상대만 막는다.
+    // 단 워프 타일 위에 선 상대는 통과 중에도 막는다.
+    // PK 맵 0-7 워프1에 워프해 선 워락을 살라딘2(C)가
+    // 같은 칸을 밟고도 그냥 지나간 실기기 보고
+    // (2026-12-23) 때문이다. 비둘기/Peace는 그대로 피한다.
     private func hasCellEncounter(player: Int,
                                   passing: Bool = false) -> Bool {
         if isStartCell(player: player) { return false }
@@ -10072,11 +10076,12 @@ struct GameEngine {
                 && !skipEncounterKeys.contains(skipKey(keeperID: $0.id, attacker: player))
         }) { return true }
         let onArena = tile(at: position) == .arena
+        let onWarp = tile(at: position).isWarp
         return encounterCandidates(player: player).contains {
             $0.forced || onArena
                 || (!players[player].activeUnit.hasPeace
                     && !$0.unit.hasPeace
-                    && !passing)
+                    && (!passing || onWarp))
         }
     }
 
@@ -10087,6 +10092,8 @@ struct GameEngine {
     // 착지할 경우에만 전투다(사용자 확인 원작 규칙).
     // 싸움 타일/Raider/Keeper 강제 전투는 통과 중에도
     // 걸리고, 비둘기 효과 중 일반 상대는 착지해도 피한다.
+    // 워프 타일 위에 선 일반 상대도 통과 중에 전투한다
+    // (2026-12-23 실기기 보고, 비둘기/Peace는 피한다).
     private mutating func encounterCheck(player: Int,
                                          rest: [Continuation],
                                          retreating: Bool = false,
@@ -10180,8 +10187,9 @@ struct GameEngine {
         let candidates = encounterCandidates(player: player)
         let ordered = candidates.filter { $0.forced }
             + candidates.filter { !$0.forced }
+        let onWarp = tile(at: players[player].position).isWarp
         for opponent in ordered {
-            if passing, !opponent.forced {
+            if passing, !opponent.forced, !onWarp {
                 continue // 일반 상대 체스맨은 통과한다.
             }
             if !opponent.forced,
@@ -10194,7 +10202,9 @@ struct GameEngine {
                     ? "Raider 어빌리티로 강제 전투"
                     : opponent.forced
                         ? "Keeper 어빌리티로 강제 전투"
-                        : "상대 체스맨과 같은 칸에 착지, 전투")
+                        : passing && onWarp
+                            ? "워프 타일 위 상대 체스맨과 전투"
+                            : "상대 체스맨과 같은 칸에 착지, 전투")
             startBattle(
                 attacker: player,
                 defenderPlayer: opponent.player,

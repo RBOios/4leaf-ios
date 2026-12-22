@@ -109,7 +109,7 @@ def test_card_classes(dice):
 
 
 def encounter(remaining, forced=False, peace=False, arena=False,
-              keeper=False):
+              keeper=False, warp=False):
     """encounterCheck/hasCellEncounter 통일 미러."""
     if keeper:
         return True
@@ -118,7 +118,7 @@ def encounter(remaining, forced=False, peace=False, arena=False,
         return True
     if forced:
         return True
-    if remaining > 0:
+    if remaining > 0 and not warp:
         return False
     return not peace
 
@@ -134,6 +134,9 @@ def test_encounter():
     check("일반 상대 통과/착지",
           not encounter(3) and encounter(0)
           and not encounter(0, peace=True))
+    check("워프 타일 위 일반 상대 통과 전투",
+          encounter(3, warp=True)
+          and not encounter(3, warp=True, peace=True))
     # 착지: 비둘기 상대 뒤 일반 상대와는 전투한다.
     candidates = [{"forced": False, "peace": True},
                   {"forced": False, "peace": False}]

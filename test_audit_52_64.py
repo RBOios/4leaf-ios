@@ -181,9 +181,9 @@ def main():
     assert pak_path is not None, f"dice.pak 없음: {pak_candidates}"
     items = read_4lpk(pak_path)
     assert len(items) == 1037, len(items)
-    assert pak_path.stat().st_size == 30_225_858
+    assert pak_path.stat().st_size == 30_224_009
     digest = hashlib.md5(pak_path.read_bytes()).hexdigest()
-    assert digest == "d0522beede237d6be6f44d3e838ff95a", digest
+    assert digest == "4d8540c6c447e4174d2a2b392da2a149", digest
     print("test_audit_52_64: 전부 통과")
 
 

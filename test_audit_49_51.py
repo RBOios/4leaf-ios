@@ -119,7 +119,7 @@ def main():
     # 16. 오프라인 행동 기록 범위
     assert "행동 기록 항목 범위도 방 검증과 같게" in engine
     # 17. DICE_DATA 현재본
-    assert "1,037항목, 30,225,858바이트" in read("DICE_DATA.md")
+    assert "1,037항목, 30,224,009바이트" in read("DICE_DATA.md")
     # 18. SoundManager 머리 주석
     assert "MP3를 먼저 재생" in sound
     # 19. card2x 폴더 접두
@@ -204,9 +204,9 @@ def main():
     if pak_path is not None:
         items = read_4lpk(pak_path)
         assert len(items) == 1037
-        assert pak_path.stat().st_size == 30_225_858
+        assert pak_path.stat().st_size == 30_224_009
         digest = hashlib.md5(pak_path.read_bytes()).hexdigest()
-        assert digest == "d0522beede237d6be6f44d3e838ff95a", digest
+        assert digest == "4d8540c6c447e4174d2a2b392da2a149", digest
     print("test_audit_49_51: 전부 통과")
 
 

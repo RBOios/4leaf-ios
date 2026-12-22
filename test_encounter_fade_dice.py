@@ -19,6 +19,8 @@
 - 일반 상대 체스맨은 주사위 숫자가 상대 위치보다 크면
   그냥 지나가고 딱 맞게 착지할 때만 전투다. 배치
   몬스터/키퍼/싸움 타일/Raider/Keeper는 통과 중에도 막는다.
+  워프 타일 위에 선 일반 상대도 통과 중에 전투한다
+  (2026-12-23 PK 맵 0-7 워프1 워락 실기기 보고).
 - 칸 이동 소리는 없다. 주사위 착지 소리 3000은 맵
   주사위 착지 순간에만 낸다.
 - 말판에 배치된 적: DMO 보조값은 CHR 번호이고 분류 3
@@ -629,11 +631,11 @@ def test_placed_monster_victory_stops_movement():
     assert "그 칸 타일 효과도 발동하지 않은 채" in engine
 
 def opponent_battle(remaining, forced=False, peace=False,
-                    arena=False, keeper=False):
+                    arena=False, keeper=False, warp=False):
     """Swift encounterCheck 상대 판정 미러."""
     if keeper or arena:
         return True
-    if remaining > 0 and not forced:
+    if remaining > 0 and not forced and not warp:
         return False
     if peace and not forced:
         return False
@@ -658,6 +660,21 @@ def test_opponent_passing_vs_landing():
     # PK 맵, 사용자 아레나, CPU 비둘기 후 통과).
     assert opponent_battle(remaining=1, peace=True, arena=True)
     assert opponent_battle(remaining=0, peace=True, arena=True)
+    # 워프 타일 위 일반 상대는 통과 중에도 전투한다.
+    # PK 맵 0-7 워프1에 워프해 선 워락을 살라딘2(C)가
+    # 밟고 지나간 실기기 보고(2026-12-23) 재현이다.
+    # 비둘기/Peace는 워프 타일에서도 피한다.
+    assert opponent_battle(remaining=3, warp=True)
+    assert not opponent_battle(remaining=3, warp=True, peace=True)
+    # Swift 본체도 워프 타일 예외를 가진다.
+    here = Path(__file__).parent
+    engine_path = here / "GameEngine.swift"
+    if not engine_path.exists():
+        engine_path = here.parents[1] / "repo/GameEngine.swift"
+    engine = engine_path.read_text(encoding="utf-8")
+    assert "워프 타일 위에 선 상대는 통과 중에도 막는다" in engine
+    assert "if passing, !opponent.forced, !onWarp" in engine
+    assert "(!passing || onWarp)" in engine
 
 
 def test_mve_link_node_full_numbering():
