@@ -93,7 +93,7 @@ def main():
     # 6. AI 말 선택 경로 키퍼·폭탄
     assert "pathPenalty" in engine
     # 7. AI 아마게돈 여유
-    assert "let margin = !teamExempt" in engine
+    assert "var margin = players[player].team == nil" in engine  # 73회차 선두 기준 마진
     # 8. 게이지 충전 대상 점수·액면
     assert "usableFillScore" in engine
     # 9. 날개·4칸 실제 착지 칸
@@ -110,7 +110,7 @@ def main():
     assert engine.count("occupiedCells") >= 2
     assert multi.count("occupiedCells") >= 2
     # 14. 종료 칸 주차 금지
-    assert "종료되지 않은 게임에서 말이 종료 칸에 주차" in engine
+    assert "주차할 수 없다(65회차)" in engine
     assert "종료 칸 주차 금지" in multi
     # 15. 발키리·자폭 출처
     assert 'triggeredEffects.insert("valkyrie-' in engine
@@ -119,7 +119,7 @@ def main():
     # 16. 오프라인 행동 기록 범위
     assert "행동 기록 항목 범위도 방 검증과 같게" in engine
     # 17. DICE_DATA 현재본
-    assert "1,030항목, 30,116,487바이트" in read("DICE_DATA.md")
+    assert "1,030항목, 30,116,308바이트" in read("DICE_DATA.md")
     # 18. SoundManager 머리 주석
     assert "MP3를 먼저 재생" in sound
     # 19. card2x 폴더 접두

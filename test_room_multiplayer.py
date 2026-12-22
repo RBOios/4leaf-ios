@@ -392,12 +392,27 @@ def test_no_chessman_panel_before_entering_room():
     assert "foundRoomsContent" not in chessman
     assert "ChessmanTableHeader()" in chessman
     # 방 안 체스맨 패널에도 사용량 표시와 오른쪽 선택 버튼은
-    # 두지 않는다. 파티 선택은 체스맨 행을 눌러 열고, 준비는
+    # 두지 않는다. 파티는 체스맨 행을 눌러 로비에서 바로
+    # 고르고(별도 화면을 밑에서 올리지 않는다), 준비는
     # 원본 READY 버튼으로 남는다.
     assert 'Text("사용량")' not in chessman
     assert 'Text("선택")' not in chessman
-    assert "totalSummonPoint(myRoster)" not in chessman
-    assert "showingPartySelection = true" in chessman
+    assert "showingPartySelection" not in swift
+    assert "toggleLobbyChessman(chessman)" in chessman
+    assert "canAddToLobby(chessman)" in chessman
+    assert "onRemove: { toggleLobbyChessman($0) }" in chessman
+    assert "onLeader: { makeLobbyLeader($0) }" in chessman
+    # 로비 토글도 최대 인원·소환수치 제한을 지키고 고를
+    # 때마다 상대에게 파티를 보낸다.
+    toggle = swift.split("private func toggleLobbyChessman", 1)[1]
+    toggle = toggle.split("private func makeLobbyLeader", 1)[0]
+    assert "myRoster.remove(at: index)" in toggle
+    assert "myRoster.append(chessman)" in toggle
+    assert "session.updateParty(rosterIDs: myRoster.map(\\.id))" in toggle
+    can_add = swift.split("private func canAddToLobby", 1)[1]
+    can_add = can_add.split("private func toggleLobbyChessman", 1)[0]
+    assert "PartyRules.maxRoster" in can_add
+    assert "settings.budget" in can_add
     assert "Gif/D1BtnReady.gif" in chessman
     assert "readyBlockReason" in chessman
 

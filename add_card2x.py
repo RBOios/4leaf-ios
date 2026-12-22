@@ -9,27 +9,42 @@ cardFrame에서 이 PNG를 먼저 읽고 scale=2로 열어 표시 크기를
 그대로 남는다.
 """
 import re
-import struct
 import sys
 import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from pack_dice import pack, read_4lpk, validate_png  # noqa: E402
+from pack_dice import (pack, prune_prefix, read_4lpk,
+                       read_zip_entry,
+                       replacement_summary, validate_png)  # noqa: E402
 from sprite_decode import parse_sprites  # noqa: E402
 
 EXPECTED = {0: (144, 206), 1: (114, 140)}
+# 원본 CRD 카드 22종 고정. pak에서 카드가 빠져도 기대
+# 집합이 함께 줄어 성공하지 않는다(60회차).
+EXPECTED_CARD_IDS = {
+    "0008", "0009", "0010", "0011", "0012", "0013", "0014",
+    "0015", "0016", "0017", "0026", "0028", "0029", "0030",
+    "0031", "0032", "0033", "0034", "0035", "0038", "0039",
+    "0040",
+}
 
 
-def png_size(data: bytes):
-    assert data[:8] == b"\x89PNG\r\n\x1a\n", "PNG 아님"
-    return struct.unpack(">II", data[16:24])
 
 
 def main():
+    # 인자 개수를 검사한다. 없으면 IndexError, 여분은
+    # 조용히 무시되던 것을 막는다(70회차).
+    if len(sys.argv) != 3:
+        print(f"사용법: {sys.argv[0]} <dice.pak> <zip>",
+              file=sys.stderr)
+        return 2
     pak_path = Path(sys.argv[1])
     zip_path = Path(sys.argv[2])
+    assert pak_path.resolve() != zip_path.resolve(), \
+        "pak과 zip 경로가 같음"
     items = read_4lpk(pak_path)
+    before_items = dict(items)
     before = len(items)
     # 기대 집합은 pak 안 원본 CRD 카드 전종 x frame0/1이다.
     # 중복 1건+누락 1건이 함께 있어도 개수만으로는
@@ -37,7 +52,10 @@ def main():
     card_ids = sorted(
         k[4:8] for k in items
         if k.startswith("CRD/") and k.endswith(".crd"))
-    assert card_ids, "pak에 CRD 카드가 없음"
+    assert set(card_ids) == EXPECTED_CARD_IDS, (
+        f"pak CRD 카드 집합 불일치: 누락 "
+        f"{sorted(EXPECTED_CARD_IDS - set(card_ids))} "
+        f"추가 {sorted(set(card_ids) - EXPECTED_CARD_IDS)}")
     expected = {(cid, frame) for cid in card_ids
                 for frame in (0, 1)}
     seen = set()
@@ -54,10 +72,12 @@ def main():
                 r"(?:.*/)?(\d{4})_.*_frame([01])_", name)
             assert m, name
             card_id, frame = m.group(1), int(m.group(2))
+            assert card_id in EXPECTED_CARD_IDS, \
+                f"카드풀 밖 ID: {name}"
             assert (card_id, frame) not in seen, (
                 f"중복 항목: {name}")
             seen.add((card_id, frame))
-            data = z.read(name)
+            data = read_zip_entry(z, name)
             # 기대 치수는 pak 안 원본 CRD 프레임의 2배다.
             sprites, _ = parse_sprites(
                 items[f"CRD/{card_id}.crd"])
@@ -71,11 +91,17 @@ def main():
         f"누락 {sorted(expected - seen)} "
         f"카드풀 밖 {sorted(seen - expected)}")
     assert added == len(expected), added
+    # 접두사 잔류 항목을 지우고 보고한다(72회차).
+    removed = prune_prefix(items, "CRD2X/", {f"CRD2X/{cid}_frame{frame}.png" for cid, frame in expected})
+    if removed:
+        print(f"잔류 {len(removed)}개 제거: {removed}")
     items = dict(sorted(items.items()))
     total = pack(items, pak_path)
     assert read_4lpk(pak_path) == items, "round-trip mismatch"
     print(f"{pak_path}: {before} -> {len(items)} entries "
-          f"(+{added} CRD2X), {total} bytes, round-trip OK")
+          f"(+{added} CRD2X, " + replacement_summary(
+              before_items, items, "CRD2X/") +
+          f"), {total} bytes, round-trip OK")
     return 0
 
 

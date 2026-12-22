@@ -122,13 +122,14 @@ import argparse
 import hashlib
 import io
 import json
+import re
 import struct
 import sys
 import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from pack_dice import pack, read_4lpk  # noqa: E402
+from pack_dice import pack, read_4lpk, read_zip_entry  # noqa: E402
 from sprite_decode import decode_frame, parse_animations, parse_sprites  # noqa: E402
 
 try:
@@ -327,22 +328,63 @@ SLOTS = [
 
 
 def load_frames(zip_path):
-    """프레임 zip에서 PNG와 frames.json 앵커를 읽는다."""
+    """프레임 zip에서 PNG와 frames.json 앵커를 읽는다.
+
+    중복 id·누락 PNG는 StopIteration이 아니라 assert로
+    알리고, zip 항목은 크기 상한을 확인한 뒤 해제한다
+    (63회차). frames.json 타입과 여분 PNG·접미사만 맞는
+    이름도 거부한다(74·75회차).
+    """
     with zipfile.ZipFile(zip_path) as archive:
         names = archive.namelist()
-        meta_name = next(n for n in names
-                         if n.endswith("frames.json"))
-        meta = {entry["id"]: entry for entry in
-                json.loads(archive.read(meta_name))}
+        assert len(names) == len(set(names)), \
+            f"zip 중복 항목: {zip_path}"
+        meta_names = [n for n in names
+                      if n.endswith("frames.json")]
+        assert len(meta_names) == 1, \
+            f"frames.json {len(meta_names)}개: {zip_path}"
+        raw_meta = json.loads(
+            read_zip_entry(archive, meta_names[0],
+                           max_bytes=16 * 1024 * 1024))
+        assert isinstance(raw_meta, list), \
+            f"frames.json이 목록 아님: {zip_path}"
+        meta = {}
+        for entry in raw_meta:
+            assert isinstance(entry, dict), entry
+            for key in ("id", "width", "height",
+                        "offset_x", "offset_y"):
+                assert key in entry, (key, entry)
+                value = entry[key]
+                assert isinstance(value, int) \
+                    and not isinstance(value, bool), \
+                    (key, value)
+            assert entry["width"] > 0 and entry["height"] > 0, entry
+            assert entry["id"] not in meta, \
+                f"frames.json 중복 id: {entry['id']}"
+            meta[entry["id"]] = entry
+        png_names_all = [n for n in names
+                         if n.lower().endswith(".png")]
+        for name in png_names_all:
+            base = name.rsplit("/", 1)[-1]
+            # 실제 프레임 zip에 든 미리보기 시트만 예외다.
+            if base == "_preview_sheet.png":
+                continue
+            match = re.fullmatch(r"frame_(\d+)\.png", base)
+            assert match and int(match.group(1)) in meta, \
+                f"메타에 없는 PNG: {name}"
         frames = {}
         for entry_id, entry in meta.items():
-            png_name = next(
+            png_names = [
                 n for n in names
-                if n.endswith(f"frame_{entry_id:03d}.png"))
-            image = Image.open(
-                io.BytesIO(archive.read(png_name))).convert("RGBA")
+                if n.rsplit("/", 1)[-1]
+                == f"frame_{entry_id:03d}.png"]
+            assert len(png_names) == 1, \
+                f"frame_{entry_id:03d}.png {len(png_names)}개"
+            image = Image.open(io.BytesIO(
+                read_zip_entry(archive, png_names[0]))
+            ).convert("RGBA")
             assert image.size == (entry["width"], entry["height"]), \
-                png_name
+                png_names[0]
             frames[entry_id] = (image, entry["offset_x"],
                                 entry["offset_y"])
     return frames
@@ -537,37 +579,70 @@ def build_frames(char_frames, aura_frames):
 
 
 def encode_frame(image, palette_index):
-    """RGBA 이미지를 OBS 프레임 픽셀 데이터로 인코딩한다."""
+    """RGBA 이미지를 OBS 프레임 픽셀 데이터로 인코딩한다.
+
+    원본 규약(63회차): 구간 수 = 리터럴 구간 수이고
+    종료 구간 00 00은 붙이지 않는다(원본 프레임 7,862개 중
+    7,718개가 이 형태). 예전 인코더는 구간 수+1에 00 00을
+    전진량 자리에 넣어 종료 헤더가 없었다. 현재 pak의
+    커스텀 OBS 507/508/509는 재포장하지 않으므로 그대로고,
+    다음 재실행부터 원본 규약으로 쓴다. 디코더는 구간 수를
+    버리므로 양쪽 다 읽힌다.
+    가로 런이 1023픽셀을 넘으면 구간을 나눠 쓰고, 부분
+    알파(0/255 아닌 값)는 불투명으로 바꾸지 않고 거부한다
+    (64회차).
+    """
     width, height = image.size
+    # 커서가 피치 640 선형 버퍼 기준이라 너비 640 초과
+    # 프레임은 이 형식으로 표현할 수 없다.
+    assert width <= 640, f"프레임 너비 {width} > 640"
     pixels = image.load()
     runs = []  # (선형 커서, 팔레트 인덱스 목록)
     for y in range(height):
         x = 0
         while x < width:
-            if pixels[x, y][3] == 0:
+            alpha = pixels[x, y][3]
+            assert alpha in (0, 255), \
+                f"부분 알파 픽셀 ({x},{y}) alpha={alpha}"
+            if alpha == 0:
                 x += 1
                 continue
             start = x
             indices = []
             while x < width and pixels[x, y][3] != 0:
+                assert pixels[x, y][3] == 255, \
+                    f"부분 알파 픽셀 ({x},{y})"
                 indices.append(palette_index[pixels[x, y][:3]])
                 x += 1
-            runs.append((y * 640 + start, indices))
+            # 구간 헤더 2바이트로는 1023픽셀까지만 적힌다.
+            for offset in range(0, len(indices), 1023):
+                runs.append((y * 640 + start + offset,
+                             indices[offset:offset + 1023]))
+    if not runs:
+        return b"\0\0"  # 원본 빈 프레임 형태
+    assert len(runs) <= 0xFFFF, len(runs)
     body = bytearray()
     cursor = 0
     for index, (start, indices) in enumerate(runs):
         if index:
-            body += struct.pack("<H", start - cursor)
+            advance = start - cursor
+            assert advance <= 0xFFFF, \
+                f"투명 간격 {advance} > 65535 (표현 불가)"
+            body += struct.pack("<H", advance)
         body += bytes((len(indices) // 4, len(indices) % 4))
         body += bytes(indices)
         cursor = start + len(indices)
-    body += b"\0\0"
     # 초기 커서는 첫 구간의 시작 위치여야 한다. 0으로 두면
     # 디코더가 첫 픽셀만큼 전체를 왼쪽으로 밀어, 오라 첫
     # 픽셀 x가 프레임마다 달라 캐릭터가 흔들려 보인다
     # (2026-12-20 실기기 보고). 첫 구간은 항상 y=0이다.
-    assert runs and runs[0][0] < 640, runs[:1]
-    return struct.pack("<HH", len(runs) + 1,
+    # 첫 행에 픽셀이 없어도 초기 커서 u16으로 기록할 수
+    # 있다(72회차, 원본 프레임 166개가 640 이상). 65,535를
+    # 넘으면 표현 불가라 struct.error 대신 명확히 거부한다
+    # (70회차).
+    assert runs[0][0] <= 0xFFFF, \
+        f"초기 커서 {runs[0][0]} > 65535 (표현 불가)"
+    return struct.pack("<HH", len(runs),
                        runs[0][0]) + bytes(body)
 
 
@@ -589,6 +664,11 @@ def encode_obs(frames, slot_steps, slots=SLOTS):
     out = bytearray(struct.pack("<I", 1))
     out += header
     for image, anchor_x, anchor_y in frames:
+        assert -32768 <= anchor_x <= 32767 \
+            and -32768 <= anchor_y <= 32767, \
+            (anchor_x, anchor_y)
+        assert image.width <= 32767 and image.height <= 32767, \
+            image.size
         data = encode_frame(image, palette_index)
         out += struct.pack("<Ihhhh", len(data), image.width,
                            image.height, anchor_x, anchor_y)
@@ -614,59 +694,147 @@ def encode_obs(frames, slot_steps, slots=SLOTS):
             out += struct.pack("<9h", *record)
     return bytes(out), len(colors)
 
-def load_pc_fire_frames(path):
-    """PC게임 OBS 0508 메인 스프라이트 프레임을 읽는다.
+def load_pc_frames(path, expected_count, expected_max):
+    """PC게임 OBS 메인 스프라이트 프레임을 읽는다.
 
     컨테이너는 주사위 OBS와 다르다. 파일 헤더의
     스프라이트 표 첫 항목이 메인 스프라이트 오프셋이고,
     그 뒤에 프레임 수·최대 ID·팔레트 768바이트·
     프레임 표(id u16 + 절대 오프셋 u32)가 이어진다.
     프레임 헤더는 id u16/데이터 크기 u32/너비·높이·
-    앵커X·앵커Y i16이다. 픽셀 RLE는 주사위 OBS와
+    앵커X·앵커Y i16이며 픽셀 RLE는 주사위 OBS와
     같은 구간 형식이지만 구간 수를 지켜야 말미
     4바이트를 오독하지 않는다.
     반환값은 프레임 ID -> (이미지, 앵커X, 앵커Y)다.
+
+    오프셋·팔레트·프레임 표·페이로드 길이를 전부 검사하고
+    중복 프레임 ID를 거부한다(64회차). 잘린 입력은
+    struct.error/IndexError가 아니라 assert로 멈춘다.
     """
     data = Path(path).read_bytes()
+    assert len(data) >= 12, f"{path}: 너무 작음"
     sprite_count = struct.unpack_from("<H", data, 2)[0]
     assert sprite_count >= 1, path
     _, sprite_offset = struct.unpack_from("<HI", data, 6)
+    assert sprite_offset + 7 + 768 <= len(data), \
+        f"{path}: 스프라이트 오프셋/팔레트 범위 밖"
     _, frame_count, max_id = struct.unpack_from(
         "<HHH", data, sprite_offset)
-    assert frame_count == 75 and max_id == 74,         (frame_count, max_id)
+    assert frame_count == expected_count \
+        and max_id == expected_max, (frame_count, max_id)
     palette = data[sprite_offset + 7:sprite_offset + 7 + 768]
     table = sprite_offset + 7 + 768
+    assert table + frame_count * 6 <= len(data), \
+        f"{path}: 프레임 표 범위 밖"
     frames = {}
     for index in range(frame_count):
         frame_id, offset = struct.unpack_from(
             "<HI", data, table + index * 6)
+        assert frame_id not in frames, \
+            f"{path}: 중복 프레임 ID {frame_id}"
+        assert offset + 14 <= len(data), \
+            f"{path}: 프레임 {frame_id} 헤더 범위 밖"
         header_id, size, width, height, anchor_x, anchor_y = \
             struct.unpack_from("<HIhhhh", data, offset)
         assert header_id == frame_id
+        assert width > 0 and height > 0, \
+            f"{path}: 프레임 {frame_id} 크기 {width}x{height}"
+        assert offset + 14 + size <= len(data), \
+            f"{path}: 프레임 {frame_id} 페이로드 범위 밖"
         payload = data[offset + 14:offset + 14 + size]
+        assert len(payload) >= 4, \
+            f"{path}: 프레임 {frame_id} 페이로드 너무 작음"
         segments, cursor = struct.unpack_from("<HH", payload, 0)
         image = Image.new("RGBA", (width, height), (0, 0, 0, 0))
         pixels = image.load()
         pos = 4
         for segment in range(segments):
+            assert pos + 2 <= len(payload), \
+                f"{path}: 프레임 {frame_id} 구간 헤더 잘림"
+            assert payload[pos + 1] <= 3, \
+                f"{path}: 프레임 {frame_id} 구간 헤더 오류"
             count = payload[pos] * 4 + payload[pos + 1]
             pos += 2
             if count == 0:
                 break
+            assert pos + count <= len(payload), \
+                f"{path}: 프레임 {frame_id} 픽셀 잘림"
             for j in range(count):
                 y, x = divmod(cursor + j, 640)
                 color = payload[pos + j]
-                if 0 <= x < width and 0 <= y < height:
-                    pixels[x, y] = (
-                        *palette[color * 3:color * 3 + 3], 255)
+                assert 0 <= x < width and 0 <= y < height, \
+                    f"{path}: 프레임 {frame_id} 밖 픽셀 ({x},{y})"
+                pixels[x, y] = (
+                    *palette[color * 3:color * 3 + 3], 255)
             pos += count
             cursor += count
             if segment < segments - 1:
+                assert pos + 2 <= len(payload), \
+                    f"{path}: 프레임 {frame_id} 전진량 잘림"
                 cursor += struct.unpack_from(
                     "<H", payload, pos)[0]
                 pos += 2
+        # 페이로드 꼬리는 원본 규약의 4바이트뿐이다.
+        # 그 이상 붙은 쓰레기를 수용하지 않는다(74회차).
+        # 실제 커스텀 원본(0507/0508/1277) 전 프레임이
+        # 정확히 4바이트 꼬리다.
+        assert len(payload) - pos == 4, \
+            f"{path}: 프레임 {frame_id} 페이로드 꼬리 " \
+            f"{len(payload) - pos}바이트"
         frames[frame_id] = (image, anchor_x, anchor_y)
+    # 프레임 ID 집합은 0..max_id 전부여야 한다(70회차).
+    assert set(frames) == set(range(expected_max + 1)), \
+        f"{path}: 프레임 ID 집합 불일치"
     return frames
+
+
+def load_pc_fire_frames(path):
+    """PC게임 OBS 0508 불 효과 프레임(75개)을 읽는다."""
+    return load_pc_frames(path, 75, 74)
+
+
+def validate_pcm_wav(data, label):
+    """RIFF/WAVE PCM 소리인지 검증한다(54회차).
+
+    WAVE 서명·RIFF 크기·fmt/data 청크와 PCM 형식을 확인한다.
+    fmt가 data보다 먼저 와야 하고 byteRate·blockAlign·
+    샘플레이트 하한·홀수 PCM까지 본다(69회차).
+    """
+    assert len(data) >= 44, label
+    assert data[:4] == b"RIFF" and data[8:12] == b"WAVE", label
+    riff_size = struct.unpack_from("<I", data, 4)[0]
+    assert riff_size + 8 == len(data), (label, riff_size, len(data))
+    fmt = None
+    pcm = None
+    pos = 12
+    while pos + 8 <= len(data):
+        chunk = data[pos:pos + 4]
+        size = struct.unpack_from("<I", data, pos + 4)[0]
+        body = data[pos + 8:pos + 8 + size]
+        assert len(body) == size, (label, chunk)
+        if chunk == b"fmt ":
+            assert fmt is None and size >= 16, label
+            assert pcm is None, label
+            if size > 16:
+                assert size >= 18, label
+                cb_size = struct.unpack_from("<H", body, 16)[0]
+                assert cb_size == size - 18, (label, cb_size, size)
+            fmt = struct.unpack_from("<HHIIHH", body, 0)
+        elif chunk == b"data":
+            assert fmt is not None, \
+                f"{label}: data 청크가 fmt보다 앞"
+            assert pcm is None, label
+            pcm = body
+        pos += 8 + size + (size & 1)
+    assert pos == len(data), label
+    assert fmt is not None and pcm, label
+    audio_format, channels, rate, byte_rate, align, bits = fmt
+    assert audio_format == 1 and 1 <= channels <= 2 \
+        and 8000 <= rate <= 192000 and bits == 16, (label, fmt)
+    assert align == channels * bits // 8, (label, fmt)
+    assert byte_rate == rate * align, (label, fmt)
+    assert len(pcm) % align == 0, (label, len(pcm))
+    return data
 
 
 def build_fire_obs(fire_frames):
@@ -790,6 +958,12 @@ def build_abl(items):
     struct.pack_into("<I", data, 252, 74)  # 게이지 최대치(GS와 동일)
     struct.pack_into("<I", data, 256, ABILITY_ID)
     put_cstring(data, 260, 64, "Destroy+Block")
+    # GS 꼬리 필드(트리거/효과 타입/보정량) 잔존 제거.
+    # 나야트레이 ABL/0901과 같은 처리다(66회차). 현재
+    # dice.pak ABL/0900은 재포장 전까지 옛 꼬리가 남는다.
+    struct.pack_into("<H", data, 326, 0)
+    struct.pack_into("<H", data, 330, 0)
+    struct.pack_into("<I", data, 332, 0)
     return bytes(data)
 
 
@@ -884,12 +1058,48 @@ def main():
                         help="합성 미리보기 PNG를 쓸 경로")
     args = parser.parse_args()
 
+    # 출력(미리보기·pak)이 입력 원본을 덮지 않게 먼저
+    # 검사하고, 입력 전부 읽은 뒤에야 미리보기를 쓴다
+    # (74회차). --pak과 --out이 같은 제자리 갱신은 허용한다.
+    fire_path = Path(args.fire_obs) if args.fire_obs \
+        else find_custom_file("0508.obs")
+    summon_path = Path(args.summon_sound) if args.summon_sound \
+        else find_custom_file("0309.snd")
+    swing_path = Path(args.swing_sound) if args.swing_sound \
+        else find_custom_file("0311.snd")
+    vanish_path = Path(args.vanish_sound) if args.vanish_sound \
+        else find_custom_file("0310.snd")
+    input_paths = [Path(args.char_zip), Path(args.aura_zip),
+                   fire_path, summon_path, swing_path,
+                   vanish_path]
+    for output in (args.preview, args.out):
+        if not output:
+            continue
+        resolved = Path(output).resolve()
+        for input_path in input_paths:
+            assert resolved != input_path.resolve(), \
+                f"출력 경로가 입력 원본과 같음: {output}"
+    if args.preview:
+        assert Path(args.preview).resolve() != \
+            Path(args.pak).resolve(), \
+            "미리보기 경로가 pak과 같음"
+        assert Path(args.preview).resolve() != \
+            Path(args.out).resolve(), \
+            "미리보기 경로가 출력 pak과 같음"
     char_frames = load_frames(args.char_zip)
     aura_frames = recolor_aura_frames(load_frames(args.aura_zip))
     frames, slot_steps = build_frames(char_frames, aura_frames)
     obs, color_count = encode_obs(frames, slot_steps)
     frame_count = verify(obs, frames, char_frames)
-
+    fire_obs, fire_colors = build_fire_obs(
+        load_pc_fire_frames(fire_path))
+    summon_sound = validate_pcm_wav(
+        summon_path.read_bytes(), summon_path)
+    swing_sound = validate_pcm_wav(
+        swing_path.read_bytes(), swing_path)
+    vanish_sound = validate_pcm_wav(
+        vanish_path.read_bytes(), vanish_path)
+    items = read_4lpk(Path(args.pak))
     if args.preview:
         # 대기 앞 숨쉬기 6프레임, 대기 옆/뒤, 공격 중간,
         # 패배 옆을 나란히 보여준다.
@@ -904,24 +1114,6 @@ def main():
                 image, (i * 180 + 90 + anchor_x, 170 + anchor_y))
         sheet.convert("RGB").save(args.preview)
 
-    fire_path = Path(args.fire_obs) if args.fire_obs \
-        else find_custom_file("0508.obs")
-    fire_obs, fire_colors = build_fire_obs(
-        load_pc_fire_frames(fire_path))
-    summon_path = Path(args.summon_sound) if args.summon_sound \
-        else find_custom_file("0309.snd")
-    summon_sound = summon_path.read_bytes()
-    assert summon_sound[:4] == b"RIFF", summon_path
-    swing_path = Path(args.swing_sound) if args.swing_sound \
-        else find_custom_file("0311.snd")
-    swing_sound = swing_path.read_bytes()
-    assert swing_sound[:4] == b"RIFF", swing_path
-    vanish_path = Path(args.vanish_sound) if args.vanish_sound \
-        else find_custom_file("0310.snd")
-    vanish_sound = vanish_path.read_bytes()
-    assert vanish_sound[:4] == b"RIFF", vanish_path
-
-    items = read_4lpk(Path(args.pak))
     items[f"CHR/{CHAR_ID:04d}.chr"] = build_chr(items)
     items[f"OBS/{CHAR_ID}.obs"] = obs
     items["OBS/508.obs"] = fire_obs

@@ -67,7 +67,7 @@ def main():
     assert "D1CmbBtn.gif" in multi
     assert "CGFloat(rows - 1) * 5" in app
     assert app.count("accessibilityAddTraits") >= 5
-    assert "1030항목, 30,116,487바이트" in ui
+    assert "1,030항목," in ui and "30,116,308바이트" in ui
 
     # dice.pak 나야트레이 슬롯 15·16 별빛 제거, 14 유지
     # dice.pak은 4leaf/dice.pak이다. repo 배치에서는

@@ -36,17 +36,25 @@ SIGNATURE = b"FAST.PAL.COLORKEY"
 
 
 def read_pak_entry(path, entry):
-    """PAK(헤더만 바이트 NOT 난독화)에서 엔트리 하나를 꺼낸다."""
-    raw = open(path, "rb").read()
-    count = struct.unpack("<I", bytes(b ^ 0xFF for b in raw[:4]))[0]
-    header_size = 4 + count * 28
-    header = bytes(b ^ 0xFF for b in raw[:header_size])
-    for i in range(count):
-        name = header[4 + i * 28:4 + i * 28 + 20].split(b"\0")[0]
-        name = name.decode("cp949", "replace")
-        if name.lower() == entry.lower():
-            start, end = struct.unpack_from("<II", header, 4 + i * 28 + 20)
-            return raw[header_size + start:header_size + end + 1]
+    """PAK(헤더만 바이트 NOT 난독화)에서 엔트리 하나를 꺼낸다.
+
+    검증은 extract_pak.read_pak과 같다(52회차). 대소문자만
+    다른 엔트리는 그쪽에서 거부하고, 조회는 정확히 일치하는
+    이름을 먼저, 없으면 대소문자 무시 유일 일치를 쓴다
+    (71회차).
+    """
+    import sys as _sys
+    from pathlib import Path as _Path
+    _sys.path.insert(0, str(_Path(__file__).parent))
+    from extract_pak import read_pak as _read_pak
+    entries = _read_pak(_Path(path))
+    for name, data in entries:
+        if name == entry:
+            return data
+    matches = [data for name, data in entries
+               if name.casefold() == entry.casefold()]
+    if len(matches) == 1:
+        return matches[0]
     raise KeyError(f"{entry} not in {path}")
 
 
@@ -74,6 +82,11 @@ def _parse_sprite_at(data, base):
     if base + HEADER_SIZE > len(data):
         return None
     header = data[base:base + HEADER_SIZE]
+    # 서명 자리는 FAST.PAL.COLORKEY이거나 OBS의 0 채움뿐이다.
+    # 앞 17바이트 쓰레기를 스프라이트로 받지 않는다(72회차).
+    if header[:len(SIGNATURE)] not in (
+            SIGNATURE, bytes(len(SIGNATURE))):
+        return None
     # 헤더는 서명(또는 OBS의 0 채움) + @17 바이트 + @66 프레임 수 외에는 0이다.
     for i, b in enumerate(header):
         if i < len(SIGNATURE) or i in (17, 66, 67):
@@ -89,7 +102,8 @@ def _parse_sprite_at(data, base):
         if pos + 12 > len(data):
             return None
         size, width, height, ax, ay = struct.unpack_from("<Ihhhh", data, pos)
-        if width < 0 or height < 0 or pos + 12 + size > len(data):
+        if width <= 0 or height <= 0 \
+                or pos + 12 + size > len(data):
             return None
         frames.append(Frame(size, width, height, ax, ay,
                             data[pos + 12:pos + 12 + size]))
@@ -107,12 +121,35 @@ def parse_sprites(data):
     OBS는 오프셋 4부터 이어지는 스프라이트들을 반환한다.
     반환값: (sprites, tail_offset) — tail_offset부터는 미해석 꼬리.
     """
+    # OBS 컨테이너(u32 + 0 채움 헤더 스프라이트)가 먼저다.
+    # OBS 데이터 안에 FAST 서명 구간이 있어도 단일 SPR로
+    # 오인하지 않는다(73회차). TIS/CRD 내장 SPR은 오프셋 4에
+    # 스프라이트가 없어 아래 서명 탐색으로 간다.
+    first = _parse_sprite_at(data, 4) if len(data) > 4 else None
+    if first is not None and data[4:4 + len(SIGNATURE)] == \
+            bytes(len(SIGNATURE)):
+        sprites = []
+        pos = 4
+        while True:
+            sprite = _parse_sprite_at(data, pos)
+            if sprite is None:
+                if sprites and _parse_sprite_at(data, pos + 896):
+                    pos += 896
+                    continue
+                break
+            sprites.append(sprite)
+            pos = sprite.end_offset
+        return sprites, pos
+    # 가짜 서명이 앞에 붙어도 진짜 스프라이트를 찾도록
+    # 모든 FAST 서명 위치를 차례로 시도한다(58회차).
     sig = data.find(SIGNATURE)
-    if sig >= 0:
+    while sig >= 0:
         sprite = _parse_sprite_at(data, sig)
-        if sprite is None:
-            raise ValueError("FAST 서명은 있으나 스프라이트 파싱 실패")
-        return [sprite], sprite.end_offset
+        if sprite is not None:
+            return [sprite], sprite.end_offset
+        sig = data.find(SIGNATURE, sig + 1)
+    if SIGNATURE in data:
+        raise ValueError("FAST 서명은 있으나 스프라이트 파싱 실패")
     # OBS: u32 값 뒤에 스프라이트가 이어진다.
     sprites = []
     pos = 4
@@ -133,31 +170,49 @@ def parse_sprites(data):
 
 
 def decode_frame(frame, palette):
-    """프레임을 RGBA 바이트열(너비*높이*4)로 디코딩한다."""
+    """프레임을 RGBA 바이트열(너비*높이*4)로 디코딩한다.
+
+    구간 헤더 둘째 바이트는 count&3이라 0~3만 허용하고
+    (66회차), 선언 구간 수는 실제 구간 수와 같거나 종료
+    구간 포함 +1이어야 하며(69회차, 현재 pak 8,056프레임
+    전수 분포), 프레임 밖 픽셀은 조용히 버리지 않고
+    거부한다(75회차).
+    """
     width, height = frame.width, frame.height
     rgba = bytearray(width * height * 4)
     data = frame.data
     if len(data) < 4:
-        return bytes(rgba)  # 빈 프레임(2바이트)
-    _segments, cursor = struct.unpack_from("<HH", data, 0)
+        # 빈 프레임(2바이트)은 00 00 형태만 허용한다.
+        if data not in (b"", b"\0\0"):
+            raise ValueError("빈 프레임 형태 오류")
+        return bytes(rgba)
+    declared, cursor = struct.unpack_from("<HH", data, 0)
     pos = 4
+    actual = 0
+    terminated = False
     while pos < len(data):
         if pos + 2 > len(data):
             raise ValueError("리터럴 헤더가 잘림")
         a, b = data[pos], data[pos + 1]
         pos += 2
         if a == 0 and b == 0:
+            terminated = True
             break  # 종료 구간
+        if b > 3:
+            raise ValueError(f"구간 헤더 둘째 바이트 {b} > 3")
         count = a * 4 + b
+        actual += 1
         if pos + count > len(data):
             raise ValueError("리터럴 픽셀이 잘림")
         for j in range(count):
             y, x = divmod(cursor + j, PITCH)
-            if 0 <= x < width and 0 <= y < height:
-                p = data[pos + j]
-                o = (y * width + x) * 4
-                rgba[o:o + 3] = palette[p * 3:p * 3 + 3]
-                rgba[o + 3] = 255
+            if not (0 <= x < width and 0 <= y < height):
+                raise ValueError(
+                    f"프레임 밖 픽셀 ({x},{y}) {width}x{height}")
+            p = data[pos + j]
+            o = (y * width + x) * 4
+            rgba[o:o + 3] = palette[p * 3:p * 3 + 3]
+            rgba[o + 3] = 255
         pos += count
         cursor += count
         if pos >= len(data):
@@ -168,6 +223,10 @@ def decode_frame(frame, palette):
         pos += 2
     if pos != len(data):
         raise ValueError(f"프레임 데이터 소비 불일치: {pos}/{len(data)}")
+    if declared not in (actual, actual + 1) \
+            or (terminated and declared != actual + 1):
+        raise ValueError(
+            f"선언 구간 수 {declared}, 실제 {actual}")
     return bytes(rgba)
 
 
@@ -184,14 +243,36 @@ def decode_frame(frame, palette):
 
 
 class Animation:
-    def __init__(self, total_ticks, records):
+    def __init__(self, total_ticks, records,
+                 sprite_frame_counts=None):
         self.total_ticks = total_ticks
         self.records = records  # i16 9개 튜플 목록
+        # OBS 안 스프라이트별 프레임 수. 종류 0 레코드의
+        # 스프라이트 번호(r[3])와 프레임 번호(r[4])가 실제
+        # 범위 안인지 판정한다(56·62회차). 원본에도 없는
+        # 스프라이트를 가리키는 레코드가 18건 있어(1223
+        # 슬롯 21~26 등) 테이블 전체를 버리지는 않고,
+        # frame_steps에서만 제외한다.
+        self.sprite_frame_counts = sprite_frame_counts
+
+    def _valid_frame_record(self, record):
+        if self.sprite_frame_counts is None:
+            return record[4] >= 0
+        return (0 <= record[3] < len(self.sprite_frame_counts)
+                and 0 <= record[4]
+                < self.sprite_frame_counts[record[3]])
+
+    @property
+    def invalid_frame_records(self):
+        """없는 스프라이트/프레임을 가리키는 종류 0 레코드."""
+        return [r for r in self.records
+                if r[2] == 0 and not self._valid_frame_record(r)]
 
     @property
     def frame_steps(self):
         """(시작틱, 길이, 프레임) 목록. 종류 0 레코드만."""
-        return [(r[0], r[1], r[4]) for r in self.records if r[2] == 0]
+        return [(r[0], r[1], r[4]) for r in self.records
+                if r[2] == 0 and self._valid_frame_record(r)]
 
     @property
     def sprite_steps(self):
@@ -203,21 +284,34 @@ class Animation:
         못 읽는다.
         """
         return [(r[0], r[1], r[3], r[4])
-                for r in self.records if r[2] == 0]
+                for r in self.records
+                if r[2] == 0 and self._valid_frame_record(r)]
 
     def frame_at(self, tick, loop=True):
+        # Swift SpriteAnimation.step과 같은 규칙이다(58회차):
+        # 구간 안이면 그 프레임, 빈 구간이면 직전 프레임
+        # 유지, 첫 구간 전이면 None.
         steps = self.frame_steps
         if self.total_ticks <= 0 or not steps:
             return None
-        t = tick % self.total_ticks if loop else min(
-            max(tick, 0), self.total_ticks - 1)
+        if loop:
+            t = tick % self.total_ticks
+        else:
+            t = min(max(tick, 0), self.total_ticks - 1)
+        previous = None
         for start, duration, frame in steps:
             if start <= t < start + duration:
                 return frame
-        return steps[-1][2]
+            if start <= t:
+                previous = frame
+        return previous
 
 
-def _parse_animation_table(data, start, frame_count):
+def _parse_animation_table(data, start, sprite_frame_counts):
+    # sprite_frame_counts는 스프라이트별 프레임 수 목록이다.
+    # 정수 하나로 주면 스프라이트 1개로 본다(기존 호출 호환).
+    if isinstance(sprite_frame_counts, int):
+        sprite_frame_counts = [sprite_frame_counts]
     if start < 0 or start + 4 > len(data):
         return None
     slot_count = struct.unpack_from("<I", data, start)[0]
@@ -244,12 +338,38 @@ def _parse_animation_table(data, start, frame_count):
         for r in records:
             if not (0 <= r[2] <= 9) or r[0] < 0:
                 return None
-            if r[2] == 0 and (r[1] <= 0
-                              or not (0 <= r[4] < frame_count)):
+            if r[2] == 0 and (r[1] <= 0 or r[4] < 0):
                 return None
-        result.append(Animation(total, records))
+            # 있는 스프라이트의 프레임 범위 초과는 테이블
+            # 전체를 버린다. 없는 스프라이트 번호(원본 템플릿
+            # 잔재 18건)만 frame_steps에서 제외한다.
+            if r[2] == 0 and 0 <= r[3] < len(sprite_frame_counts) \
+                    and r[4] >= sprite_frame_counts[r[3]]:
+                return None
+            # 총 틱 밖에서 시작하는 레코드는 루프에서 영원히
+            # 닿지 않는다(75회차). 현재 pak 2,553슬롯 전수 0건.
+            if total > 0 and r[0] >= total:
+                return None
+        # 총 틱 0 슬롯도 레코드를 보존한다. OBS 1092
+        # 슬롯 6의 패배 효과(종류 2)가 여기 들어 있다
+        # (58회차). Swift 쪽은 아직 총 틱 0 슬롯을 읽지
+        # 않지만 슬롯 7의 같은 효과를 쓴다.
+        result.append(Animation(total, records,
+                                sprite_frame_counts))
     if not any(a.frame_steps for a in result):
         return None
+    # 테이블 뒤 쓰레기를 수용하지 않는다(70회차). 원본
+    # 꼬리는 0바이트, 34바이트 0 패딩, 또는 162바이트
+    # (1087/1089/1191, +32에 8)뿐이다.
+    tail = data[pos:]
+    if tail:
+        if len(tail) == 34 and not any(tail):
+            pass
+        elif len(tail) == 162 and tail[32] == 8 \
+                and not any(tail[:32]) and not any(tail[33:]):
+            pass
+        else:
+            return None
     return result
 
 
@@ -262,10 +382,10 @@ def parse_animations(data):
     sprites, tail = parse_sprites(data)
     if not sprites:
         return []
-    # 다중 스프라이트 OBS는 가장 큰 스프라이트 기준이다.
-    frame_count = max(len(s.frames) for s in sprites)
+    sprite_frame_counts = [len(s.frames) for s in sprites]
     for start in (tail + n * 896 for n in range(9)):
-        parsed = _parse_animation_table(data, start, frame_count)
+        parsed = _parse_animation_table(
+            data, start, sprite_frame_counts)
         if parsed is not None:
             return parsed
     return []
@@ -273,6 +393,9 @@ def parse_animations(data):
 
 def write_png(path, width, height, rgba, scale=1):
     """표준 라이브러리만으로 RGBA PNG를 쓴다."""
+    assert width > 0 and height > 0, (width, height)
+    assert scale >= 1, scale
+    assert len(rgba) == width * height * 4, len(rgba)
     if scale > 1:
         scaled = bytearray(width * scale * height * scale * 4)
         for y in range(height):
@@ -313,6 +436,12 @@ def main(argv=None):
     ap.add_argument("-o", "--output", help="출력 PNG 경로 또는 폴더")
     args = ap.parse_args(argv)
 
+    # 출력이 입력 원본과 같으면 PNG로 덮지 않는다(67회차).
+    from pathlib import Path as _Path
+    if args.output and not args.all_frames:
+        assert _Path(args.output).resolve() != \
+            _Path(args.input).resolve(), \
+            "출력 경로가 입력 파일과 같음"
     data = (read_pak_entry(args.input, args.entry) if args.entry
             else open(args.input, "rb").read())
     sprites, tail = parse_sprites(data)
@@ -340,16 +469,29 @@ def main(argv=None):
                       f"데이터 {frame.size}바이트")
         return 0
 
+    assert args.scale >= 1, f"--scale {args.scale}"
+    assert 0 <= args.sprite < len(sprites), \
+        f"--sprite {args.sprite} (스프라이트 {len(sprites)}개)"
     sprite = sprites[args.sprite]
     if args.all_frames:
         outdir = args.output or "."
+        # 전부 디코딩한 뒤에만 쓴다. 뒤 프레임 실패로 앞
+        # PNG만 남는 부분 결과를 만들지 않는다(67회차).
+        decoded = [(frame, decode_frame(frame, sprite.palette))
+                   for frame in sprite.frames]
+        from pathlib import Path as _Path
+        for fi in range(len(decoded)):
+            assert (_Path(outdir) / f"frame_{fi:03d}.png").resolve() \
+                != _Path(args.input).resolve(), \
+                "출력 경로가 입력 파일과 같음"
         os.makedirs(outdir, exist_ok=True)
-        for fi, frame in enumerate(sprite.frames):
-            rgba = decode_frame(frame, sprite.palette)
+        for fi, (frame, rgba) in enumerate(decoded):
             write_png(os.path.join(outdir, f"frame_{fi:03d}.png"),
                       frame.width, frame.height, rgba, args.scale)
         print(f"{len(sprite.frames)}개 프레임을 {outdir}에 저장")
     else:
+        assert 0 <= args.frame < len(sprite.frames), \
+            f"--frame {args.frame} (프레임 {len(sprite.frames)}개)"
         frame = sprite.frames[args.frame]
         rgba = decode_frame(frame, sprite.palette)
         output = args.output or "sprite.png"

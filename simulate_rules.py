@@ -32,16 +32,25 @@ def successors(routes, ref):
     ri, i = ref
     nodes = routes[ri]["nodes"]
     nd = nodes[i]
+    # 연결 대상이 실제 노드일 때만 후계자로 낸다. 빈
+    # 분기/범위 밖 연결이 없는 노드로 이동하지 않게
+    # 한다(71회차).
+    def valid(ref):
+        return 0 <= ref[0] < len(routes) \
+            and 0 <= ref[1] < len(routes[ref[0]]["nodes"])
     if nd["link_type"] == 11:
         out = []
         if i + 1 < len(nodes):
             out.append((ri, i + 1))
-        out.append((nd["link_route"], 0))
+        branch = (nd["link_route"], 0)
+        if valid(branch):
+            out.append(branch)
         return out
     if i + 1 < len(nodes):
         return [(ri, i + 1)]
     if nd["link_type"] == 14:
-        return [(nd["link_route"], nd["link_node"])]
+        target = (nd["link_route"], nd["link_node"])
+        return [target] if valid(target) else []
     return []
 
 
@@ -168,6 +177,9 @@ def main():
                 Path(__file__).parents[2] / "extracted/4LEAF/Dice",
             ] if cand.exists())
     games = int(sys.argv[2]) if len(sys.argv) > 2 else 200
+    # 게임 수 0 이하는 "실패: 0"으로 성공 종료하지 않는다
+    # (60회차).
+    assert games > 0, f"게임 수는 1 이상이어야 함: {games}"
     maps = parse_maplist((dice / "MapList.d1").read_bytes())
     pak = read_pak(dice / "DMP.pak")
     failures = 0

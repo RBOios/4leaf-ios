@@ -1041,13 +1041,23 @@ def test_stage_fits_device_resolution_and_keeper_image():
     assert 'entry: "IMG/chatwnd.bmp"' in chat
     assert ".scaledToFill()" not in chat
     assert ".frame(width: width, height: height)" in chat
-    # 배경 틀만 원본 406 폭으로 가운데 두고 내용을 넓어진
-    # 폭 전체에 topLeading으로 두면 기록/건너뛰기 버튼이
-    # 틀 밖 왼쪽으로 쏠린다(빌드 #81 실기기 사진). 내용도
-    # 틀과 같은 406 폭으로 묶어 가운데 둔다.
-    assert chat.count(".frame(width: 406, height: height") == 2
+    # 원본 406 폭으로 가운데만 두면 미니맵과 어빌리티
+    # 사이 양옆이 빈 공간으로 남는다(2026-12-22 2인 로컬
+    # 실기기 사진). 틀 전체를 늘이면 모두/동맹 글자까지
+    # 퍼지므로 균일한 가운데 구간(x 188~204)만 늘리는
+    # 3조각으로 채우고, 내용도 넓어진 폭 전체를 쓴다.
+    assert ".frame(width: 406, height: height" not in chat
+    assert "crop: CGRect(x: 0, y: 0," in chat
+    assert "crop: CGRect(x: 188, y: 0," in chat
+    assert "crop: CGRect(x: 204, y: 0," in chat
+    assert ".frame(width: 188, height: height)" in chat
+    assert ".frame(width: max(16, width - 390)," in chat
+    assert ".frame(width: 202, height: height)" in chat
+    # 조각 합계가 채팅 폭과 정확히 같다.
+    for chat_w2 in (406, 520, 797, 906):
+        assert 188 + max(16, chat_w2 - 390) + 202 == chat_w2
     assert ".frame(width: width, height: height,\n" \
-        "                       alignment: .topLeading)" not in chat
+        "                       alignment: .topLeading)" in chat
     minimap = app.split("private func minimapView")[1].split(
         "private func selectorPanel")[0]
     assert ".frame(width: 172, height: height)" in minimap
@@ -1121,9 +1131,13 @@ def test_party_selection_full_screen():
     if app is None or multi is None:
         return
     assert ".fullScreenCover(isPresented: $showingPartySelection)" in app
-    assert ".fullScreenCover(isPresented: $showingPartySelection)" in multi
+    # 방 대전은 별도 파티 화면을 올리지 않는다. 로비
+    # CHESSMAN INFO 행을 눌러 같은 화면에서 바로 고른다
+    # (빌드 #107 실기기: 화면이 밑에서 다시 올라와 체스맨을
+    # 다시 눌러야 했다).
+    assert "showingPartySelection" not in multi
+    assert "toggleLobbyChessman(chessman)" in multi
     assert ".sheet(isPresented: $showingPartySelection)" not in app
-    assert ".sheet(isPresented: $showingPartySelection)" not in multi
     # 설계 폭 확장 계산: 아이패드 mini 가로 1133x744, 아이폰 가로
     # 852x393 모두 세로 600 기준으로 폭이 800을 넘어 전체를 채운다.
     for w, h in [(1133, 744), (1180, 820), (852, 393)]:

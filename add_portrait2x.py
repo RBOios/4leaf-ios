@@ -17,21 +17,29 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from pack_dice import pack, read_4lpk, validate_png  # noqa: E402
+from pack_dice import (pack, prune_prefix, read_4lpk,
+                       read_zip_entry,
+                       replacement_summary, validate_png)  # noqa: E402
 
 EXPECTED = (set(range(1, 64)) | set(range(101, 124))
             | set(range(125, 136)) | {507, 509})
 
 
-def png_size(data: bytes):
-    assert data[:8] == b"\x89PNG\r\n\x1a\n", "PNG 아님"
-    return struct.unpack(">II", data[16:24])
 
 
 def main():
+    # 인자 개수를 검사한다. 없으면 IndexError, 여분은
+    # 조용히 무시되던 것을 막는다(70회차).
+    if len(sys.argv) != 3:
+        print(f"사용법: {sys.argv[0]} <dice.pak> <zip>",
+              file=sys.stderr)
+        return 2
     pak_path = Path(sys.argv[1])
     zip_path = Path(sys.argv[2])
+    assert pak_path.resolve() != zip_path.resolve(), \
+        "pak과 zip 경로가 같음"
     items = read_4lpk(pak_path)
+    before_items = dict(items)
     before = len(items)
     added = 0
     seen = set()
@@ -45,22 +53,33 @@ def main():
                 r"(?:.*/)?chm_(\d+)_[^/]*_56x69_", name)
             assert m, name
             number = int(m.group(1))
-            data = z.read(name)
+            assert number in EXPECTED, f"초상풀 밖 번호: {name}"
+            assert number not in seen, name
+            data = read_zip_entry(z, name)
             # 기대 치수는 pak 안 원본 초상 gif의 2배다.
             gif = items[f"CardData/chm_{number}.gif"]
             assert gif[:6] in (b"GIF87a", b"GIF89a"), number
             gw, gh = struct.unpack("<HH", gif[6:10])
+            # 원본 초상은 전부 56x69다. GIF 헤더가 바뀐
+            # pak의 엉뚱한 치수를 기대값으로 삼지 않는다
+            # (74회차).
+            assert (gw, gh) == (56, 69), (number, gw, gh)
             validate_png(data, (gw * 2, gh * 2))
-            assert number not in seen, name
             seen.add(number)
             items[f"CHM2X/chm_{number}.png"] = data
             added += 1
     assert added == 99 and seen == EXPECTED, (added, seen)
+    # 접두사 잔류 항목을 지우고 보고한다(72회차).
+    removed = prune_prefix(items, "CHM2X/", {f"CHM2X/chm_{n}.png" for n in EXPECTED})
+    if removed:
+        print(f"잔류 {len(removed)}개 제거: {removed}")
     items = dict(sorted(items.items()))
     total = pack(items, pak_path)
     assert read_4lpk(pak_path) == items, "round-trip mismatch"
     print(f"{pak_path}: {before} -> {len(items)} entries "
-          f"(+{added} CHM2X), {total} bytes, round-trip OK")
+          f"(+{added} CHM2X, " + replacement_summary(
+              before_items, items, "CHM2X/") +
+          f"), {total} bytes, round-trip OK")
     return 0
 
 

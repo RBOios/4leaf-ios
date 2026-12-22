@@ -70,6 +70,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 from add_veramod_awakened import (encode_obs, put_cstring,
+                                   validate_pcm_wav,
                                    load_pc_frames as _load_pc_frames)  # noqa: E402
 from pack_dice import pack, read_4lpk  # noqa: E402
 from sprite_decode import decode_frame, parse_animations, parse_sprites  # noqa: E402
@@ -260,9 +261,15 @@ def build_obs(source_frames):
 
 
 def build_fast_attack_sound(items):
-    """흑태자 원본 2179 샘플을 2배속 WAV로 압축한다."""
-    source = items[f"SND2/{SOURCE_ATTACK_SOUND}.snd"]
-    assert source[:4] == b"RIFF" and source[8:12] == b"WAVE"
+    """흑태자 원본 2179 샘플을 2배속 WAV로 압축한다.
+
+    입력 WAV는 베라모드 validate_pcm_wav와 같은 기준으로
+    검증한다(66회차). 청크 길이·RIFF 크기·중복 fmt/data·
+    샘플레이트·홀수 PCM을 통과시키지 않는다.
+    """
+    source = validate_pcm_wav(
+        items[f"SND2/{SOURCE_ATTACK_SOUND}.snd"],
+        f"SND2/{SOURCE_ATTACK_SOUND}.snd")
     fmt = None
     pcm = None
     pos = 12
@@ -270,14 +277,19 @@ def build_fast_attack_sound(items):
         chunk = source[pos:pos + 4]
         size = struct.unpack_from("<I", source, pos + 4)[0]
         body = source[pos + 8:pos + 8 + size]
+        assert len(body) == size, chunk
         if chunk == b"fmt ":
+            assert fmt is None and size >= 16, chunk
             fmt = struct.unpack_from("<HHIIHH", body, 0)
         elif chunk == b"data":
+            assert fmt is not None and pcm is None, chunk
             pcm = body
         pos += 8 + size + (size & 1)
-    assert fmt is not None and pcm is not None
+    assert pos == len(source), pos
+    assert fmt is not None and pcm
     audio_format, channels, rate, _, _, bits = fmt
     assert (audio_format, channels, bits) == (1, 1, 16), fmt
+    assert len(pcm) % 2 == 0, len(pcm)
     samples = struct.unpack(f"<{len(pcm) // 2}h", pcm)
     out_count = round(len(samples) / ATTACK_SOUND_SPEED)
     out = []
@@ -294,7 +306,7 @@ def build_fast_attack_sound(items):
         b"RIFF", 36 + len(data), b"WAVE", b"fmt ", 16,
         1, channels, rate, rate * channels * 2,
         channels * 2, bits, b"data", len(data))
-    return header + data
+    return validate_pcm_wav(header + data, "SND/312.snd")
 
 
 def build_chr(items):
@@ -385,9 +397,34 @@ def main():
         "games/4leaf/ios-port/custom/nayatrei/1277.obs")
     face_path = Path(args.face) if args.face else find_custom_file(
         "user/media_library/image/image-dfe48b53.png")
+    # 출력(out·preview)이 입력 원본(obs·얼굴·pak)을
+    # 덮지 않게 검사하고, pak까지 읽어 전부 만든 뒤에야
+    # 미리보기를 쓴다(68회차). --pak과 --out 제자리
+    # 갱신은 허용한다.
+    for output in (args.out, args.preview):
+        if not output:
+            continue
+        resolved = Path(output).resolve()
+        for input_path in (obs_path, face_path):
+            assert resolved != Path(input_path).resolve(), \
+                f"출력 경로가 입력 원본과 같음: {output}"
+    if args.preview:
+        assert Path(args.preview).resolve() != \
+            Path(args.pak).resolve(), \
+            "미리보기 경로가 pak과 같음"
+        assert Path(args.preview).resolve() != \
+            Path(args.out).resolve(), \
+            "미리보기 경로가 출력 pak과 같음"
     source_frames = load_pc_frames(obs_path)
     obs, frame_count, color_count = build_obs(source_frames)
-
+    items = read_4lpk(Path(args.pak))
+    items[f"CHR/{CHAR_ID:04d}.chr"] = build_chr(items)
+    items[f"OBS/{CHAR_ID}.obs"] = obs
+    items[f"ABL/{ABILITY_ID:04d}.abl"] = build_abl(items)
+    items[f"CardData/chm_{CHAR_ID}.gif"] = \
+        build_portrait(face_path)
+    items[f"SND/{ATTACK_SOUND}.snd"] = \
+        build_fast_attack_sound(items)
     if args.preview:
         picks = [36, 18, 0, 24, 32, 35, 27, 50]
         sheet = Image.new("RGBA", (130 * len(picks), 150),
@@ -398,15 +435,6 @@ def main():
             sheet.alpha_composite(
                 image, (i * 130 + 65 + anchor_x, 140 + anchor_y))
         sheet.convert("RGB").save(args.preview)
-
-    items = read_4lpk(Path(args.pak))
-    items[f"CHR/{CHAR_ID:04d}.chr"] = build_chr(items)
-    items[f"OBS/{CHAR_ID}.obs"] = obs
-    items[f"ABL/{ABILITY_ID:04d}.abl"] = build_abl(items)
-    items[f"CardData/chm_{CHAR_ID}.gif"] = \
-        build_portrait(face_path)
-    items[f"SND/{ATTACK_SOUND}.snd"] = \
-        build_fast_attack_sound(items)
     items = dict(sorted(items.items()))
     total = pack(items, Path(args.out))
     assert read_4lpk(Path(args.out)) == items

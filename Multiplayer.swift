@@ -5169,7 +5169,6 @@ struct RoomLobbyView: View {
         UserDefaults.standard.string(forKey: "4leaf.room.deviceName")
         ?? ""
     @State private var myRoster: [Chessman] = []
-    @State private var showingPartySelection = false
     @State private var navigateToGame = false
     @State private var chatText = ""
     @State private var roomTitle = ""
@@ -5267,20 +5266,11 @@ struct RoomLobbyView: View {
                 BoardView(info: info, room: session, roomSetup: setup)
             }
         }
-        // 방 대전 파티 선택도 전체 화면으로 띄운다(시트면
-        // 아이패드에서 가운데 작은 창이 된다).
-        .fullScreenCover(isPresented: $showingPartySelection) {
-            PartySelectionView(
-                initialRoster: myRoster,
-                initialBudget: settings.budget,
-                initialPlayerCount: settings.playerCount,
-                initialSlot: 1,
-                roomMode: true) { rosters, _, _, _, _ in
-                let roster = rosters.first ?? []
-                myRoster = roster
-                session.updateParty(rosterIDs: roster.map(\.id))
-            }
-        }
+        // 방 대전 파티는 별도 화면을 띄우지 않는다. 원본
+        // 대기실(D1WaitRoom)처럼 CHESSMAN INFO 목록에서
+        // 체스맨 행을 눌러 같은 화면에서 바로 고른다.
+        // 전체 화면을 밑에서 올리면 누른 체스맨을 그
+        // 화면에서 다시 눌러야 했다(빌드 #107 실기기).
         .onAppear {
             if session.role == .none { prepare() }
             // 앱 재시작 뒤 시작된 방으로 돌아간다.
@@ -5655,6 +5645,34 @@ struct RoomLobbyView: View {
         store.chessmen().sorted { $0.summonPoint > $1.summonPoint }
     }
 
+    // 로비에서 바로 고르는 파티 규칙은 파티 선택 화면과
+    // 같다: 최대 4명, 소환수치 합계가 방 제한 안.
+    private func canAddToLobby(_ chessman: Chessman) -> Bool {
+        !myRoster.contains(chessman)
+            && myRoster.count < PartyRules.maxRoster
+            && PartyRules.totalSummonPoint(myRoster)
+                + chessman.summonPoint <= settings.budget
+    }
+
+    private func toggleLobbyChessman(_ chessman: Chessman) {
+        if let index = myRoster.firstIndex(of: chessman) {
+            myRoster.remove(at: index)
+        } else if canAddToLobby(chessman) {
+            myRoster.append(chessman)
+        } else {
+            return
+        }
+        session.updateParty(rosterIDs: myRoster.map(\.id))
+    }
+
+    private func makeLobbyLeader(_ chessman: Chessman) {
+        guard myRoster.contains(chessman),
+              myRoster.first != chessman else { return }
+        myRoster.removeAll { $0 == chessman }
+        myRoster.insert(chessman, at: 0)
+        session.updateParty(rosterIDs: myRoster.map(\.id))
+    }
+
     private var chessmanContent: some View {
         VStack(spacing: 4) {
             ChessmanTableHeader()
@@ -5662,7 +5680,7 @@ struct RoomLobbyView: View {
                 LazyVStack(spacing: 2) {
                     ForEach(sortedChessmen) { chessman in
                         Button {
-                            showingPartySelection = true
+                            toggleLobbyChessman(chessman)
                         } label: {
                             ChessmanTableRow(
                                 chessman: chessman,
@@ -5673,17 +5691,23 @@ struct RoomLobbyView: View {
                                 selected: myRoster
                                     .contains(chessman),
                                 leader: myRoster.first
-                                    == chessman)
+                                    == chessman,
+                                dimmed: !myRoster
+                                    .contains(chessman)
+                                    && !canAddToLobby(chessman))
                         }
                         .buttonStyle(.plain)
+                        .disabled(!myRoster.contains(chessman)
+                                  && !canAddToLobby(chessman))
                     }
                 }
             }
             .frame(height: 216)
             // 사용량 표시와 오른쪽 선택 버튼은 두지 않는다.
-            // 파티 선택은 체스맨 행을 눌러 열고, 사용량은
-            // 파티 선택 화면에서 본다. 이 행에는 준비 토글만
-            // 남기고 높이는 유지해 아래 파티 행이 흔들리지 않게 한다.
+            // 파티는 체스맨 행을 눌러 이 화면에서 바로
+            // 고르고, 못 고르는 행은 흐리게 잠근다. 이
+            // 행에는 준비 버튼만 남기고 높이는 유지해
+            // 아래 파티 행이 흔들리지 않게 한다.
             HStack(spacing: 10) {
                 if session.role != .none, session.isConnected {
                     // 원본 대기실 READY 버튼(D1BtnReady 상태
@@ -5731,7 +5755,10 @@ struct RoomLobbyView: View {
                 Spacer()
             }
             .frame(height: 34)
-            SelectedPartyRows(roster: myRoster)
+            SelectedPartyRows(
+                roster: myRoster,
+                onRemove: { toggleLobbyChessman($0) },
+                onLeader: { makeLobbyLeader($0) })
             if session.fingerprintMismatch {
                 Text("dice.pak이 서로 달라. 같은 파일로 맞추고 다시 들어와줘.")
                     .font(.system(size: 12, weight: .semibold))

@@ -173,6 +173,7 @@ final class DiceArchive {
         }
         var pos = 12
         var entries: [String: ArchiveEntry] = [:]
+        var foldedNames: Set<String> = []
         for _ in 0..<count {
             guard pos + 2 <= data.count else { throw ArchiveError.truncated }
             let nameLength = data.u16(at: pos)
@@ -180,9 +181,12 @@ final class DiceArchive {
             guard pos + nameLength + 28 <= data.count else { throw ArchiveError.truncated }
             guard nameLength > 0, nameLength <= 256,
                   let name = String(bytes: data[pos..<(pos + nameLength)], encoding: .utf8),
-                  !name.isEmpty, entries[name] == nil else {
+                  !name.isEmpty, entries[name] == nil,
+                  Self.isValidEntryPath(name),
+                  !foldedNames.contains(name.lowercased()) else {
                 throw ArchiveError.truncated
             }
+            foldedNames.insert(name.lowercased())
             pos += nameLength
             let entry = ArchiveEntry(
                 offset: data.u64(at: pos),
@@ -199,6 +203,23 @@ final class DiceArchive {
             }
             entries[name] = entry
         }
+        // Python read_4lpk와 같은 배치 검증(65회차): 데이터
+        // 구간은 인덱스 뒤부터 파일 끝까지 겹침·간격·말미
+        // 쓰레기 없이 이어져야 한다. 같은 바이트 공유나
+        // 인덱스를 가리키는 항목도 여기서 걸린다.
+        var cursor = pos
+        for entry in entries.values.sorted(
+            by: { $0.offset < $1.offset }) {
+            guard entry.offset == cursor,
+                  entry.offset + entry.compressedSize
+                    <= data.count else {
+                throw ArchiveError.truncated
+            }
+            cursor = entry.offset + entry.compressedSize
+        }
+        guard cursor == data.count else {
+            throw ArchiveError.truncated
+        }
         self.data = data
         self.entries = entries
         self.fileName = fileName
@@ -207,6 +228,30 @@ final class DiceArchive {
             return "\(name):\(entry.size):\(entry.crc)"
         }.joined(separator: "|")
         self.fingerprint = String(format: "%08x", crc32(Data(summary.utf8)))
+    }
+
+    // 항목 경로 검증. pack_dice._validate_item_path와 같은
+    // 규칙이다: ../·//·역슬래시·NUL·숨김·끝 공백 거부.
+    private static func isValidEntryPath(_ name: String) -> Bool {
+        if name.isEmpty || name.contains("\\") { return false }
+        let parts = name.split(separator: "/",
+                               omittingEmptySubsequences: false)
+        if parts.contains(where: { $0.isEmpty }) { return false }
+        for part in parts {
+            let text = String(part)
+            if text == "." || text == ".."
+                || text.hasPrefix(".")
+                || text != text.trimmingCharacters(
+                    in: .whitespaces) {
+                return false
+            }
+            if text.unicodeScalars.contains(where: {
+                $0.value < 32 || $0.value == 127
+            }) {
+                return false
+            }
+        }
+        return true
     }
 
     func contains(_ name: String) -> Bool { entries[name] != nil }
@@ -576,12 +621,22 @@ enum SpriteDecoder {
     ) -> [(base: Int, frameCount: Int, endOffset: Int)] {
         var layouts: [(base: Int, frameCount: Int,
                        endOffset: Int)] = []
-        // 가짜 서명이 앞에 있어도 진짜 스프라이트를 찾는다.
+        // OBS 컨테이너(오프셋 4, 0 채움 헤더)가 먼저다.
+        // OBS 데이터 안에 FAST 서명 구간이 있어도 단일
+        // SPR로 오인하지 않는다(73회차). 그 밖에는 가짜
+        // 서명이 앞에 있어도 진짜 스프라이트를 찾는다.
         var base = 4
-        for candidate in signaturePositions(in: data) {
-            if spriteLayout(in: data, at: candidate) != nil {
-                base = candidate
-                break
+        let isOBSContainer = data.count > 4 + signature.count
+            && (0..<signature.count).allSatisfy {
+                data[4 + $0] == 0
+            }
+            && spriteLayout(in: data, at: 4) != nil
+        if !isOBSContainer {
+            for candidate in signaturePositions(in: data) {
+                if spriteLayout(in: data, at: candidate) != nil {
+                    base = candidate
+                    break
+                }
             }
         }
         while layouts.count < 16 {
@@ -616,10 +671,11 @@ enum SpriteDecoder {
     static func animations(in data: Data) -> [SpriteAnimation] {
         let layouts = spriteLayouts(in: data)
         guard let last = layouts.last else { return [] }
-        // 프레임 번호 검증은 가장 큰 스프라이트 기준이다.
+        // 프레임 번호는 스프라이트별로 검증한다(67회차).
         // 1223 슬롯 21~26처럼 없는 스프라이트를 가리키는
-        // 템플릿 잔재가 있어도 표 전체를 버리지 않는다.
-        let maxFrames = layouts.map(\.frameCount).max() ?? 0
+        // 템플릿 잔재 18건은 단계에서 제외하고, 있는
+        // 스프라이트의 프레임 범위 초과는 표를 버린다.
+        let frameCounts = layouts.map(\.frameCount)
         // 1097/1251은 빈 스프라이트 블록(896바이트)이
         // 다섯 개 이어진 뒤에 테이블이 온다. 한 개만
         // 건너뛰면 공격 효과/소리(2119/2195)를 잃는다.
@@ -627,7 +683,7 @@ enum SpriteDecoder {
             if let parsed = parseAnimationTable(
                 in: data,
                 at: last.endOffset + blockCount * 896,
-                frameCount: maxFrames) {
+                frameCounts: frameCounts) {
                 return parsed
             }
         }
@@ -651,7 +707,16 @@ enum SpriteDecoder {
     ) -> (base: Int, frameCount: Int, endOffset: Int)? {
         let headerSize = 128
         let paletteSize = 768
-        guard base + headerSize <= data.count else { return nil }
+        guard base >= 0, base + headerSize <= data.count
+        else { return nil }
+        // 서명 자리는 FAST.PAL.COLORKEY이거나 OBS의 0
+        // 채움뿐이다(72회차).
+        let signatureOK = (0..<signature.count).allSatisfy {
+            data[base + $0] == signature[$0]
+        } || (0..<signature.count).allSatisfy {
+            data[base + $0] == 0
+        }
+        guard signatureOK else { return nil }
         for i in 0..<headerSize where i >= 18 && i != 66 && i != 67 {
             if data[base + i] != 0 { return nil }
         }
@@ -661,7 +726,10 @@ enum SpriteDecoder {
         for _ in 0..<frameCount {
             guard pos + 12 <= data.count else { return nil }
             let size = data.u32(at: pos)
+            let width = data.i16(at: pos + 4)
+            let height = data.i16(at: pos + 6)
             guard size >= 0, size <= 4_000_000,
+                  width > 0, height > 0,
                   pos + 12 + size <= data.count
             else { return nil }
             pos += 12 + size
@@ -671,7 +739,7 @@ enum SpriteDecoder {
     }
 
     private static func parseAnimationTable(
-        in data: Data, at start: Int, frameCount: Int
+        in data: Data, at start: Int, frameCounts: [Int]
     ) -> [SpriteAnimation]? {
         guard start >= 0, start + 4 <= data.count else { return nil }
         let slotCount = data.u32(at: start)
@@ -708,16 +776,23 @@ enum SpriteDecoder {
                 let kind = data.i16(at: r + 4)
                 let parameter = data.i16(at: r + 6)
                 let frame = data.i16(at: r + 8)
-                guard kind >= 0, kind <= 9, startTick >= 0
+                guard kind >= 0, kind <= 9, startTick >= 0,
+                      startTick < totalTicks
                 else { return nil }
                 if kind == 0 {
-                    guard duration > 0, frame >= 0,
-                          frame < frameCount
+                    guard duration > 0, frame >= 0
                     else { return nil }
-                    steps.append(.init(start: startTick,
-                                       duration: duration,
-                                       frame: frame,
-                                       sprite: parameter))
+                    if parameter >= 0,
+                       parameter < frameCounts.count {
+                        guard frame < frameCounts[parameter]
+                        else { return nil }
+                        steps.append(.init(start: startTick,
+                                           duration: duration,
+                                           frame: frame,
+                                           sprite: parameter))
+                    }
+                    // 없는 스프라이트 레코드는 단계에서
+                    // 제외한다(원본 템플릿 잔재 18건).
                 } else if kind == 2 {
                     effects.append(.init(
                         start: startTick, duration: duration,
@@ -742,6 +817,19 @@ enum SpriteDecoder {
                                           steps: steps,
                                           effects: effects, sounds: sounds,
                                           rawSteps: rawSteps))
+        }
+        // 테이블 뒤 쓰레기를 수용하지 않는다(70회차).
+        // 원본 꼬리는 0바이트, 34바이트 0 패딩, 또는
+        // 162바이트(1087/1089/1191, +32에 8)뿐이다.
+        let tail = [UInt8](data[pos...])
+        if !tail.isEmpty {
+            let zeroPadding = tail.count == 34
+                && tail.allSatisfy { $0 == 0 }
+            let longPadding = tail.count == 162
+                && tail[32] == 8
+                && tail[..<32].allSatisfy { $0 == 0 }
+                && tail[33...].allSatisfy { $0 == 0 }
+            guard zeroPadding || longPadding else { return nil }
         }
         // 프레임 레코드가 하나도 없으면 테이블이 아니다.
         guard result.contains(where: { $0.isUsable }) else { return nil }
@@ -770,7 +858,16 @@ enum SpriteDecoder {
                                      frameIndex: Int = 0) -> SpriteFrame? {
         let headerSize = 128
         let paletteSize = 768
-        guard base + headerSize <= data.count else { return nil }
+        guard base >= 0, base + headerSize <= data.count
+        else { return nil }
+        // 서명 자리는 FAST.PAL.COLORKEY이거나 OBS의 0
+        // 채움뿐이다(72회차).
+        let signatureOK = (0..<signature.count).allSatisfy {
+            data[base + $0] == signature[$0]
+        } || (0..<signature.count).allSatisfy {
+            data[base + $0] == 0
+        }
+        guard signatureOK else { return nil }
         // 헤더는 서명 자리(17바이트)와 @17, @66..67 외에는 전부 0이다.
         for i in 0..<headerSize where i >= 18 && i != 66 && i != 67 {
             if data[base + i] != 0 { return nil }
@@ -788,8 +885,8 @@ enum SpriteDecoder {
             let height = data.i16(at: pos + 6)
             let anchorX = data.i16(at: pos + 8)
             let anchorY = data.i16(at: pos + 10)
-            guard width >= 0, width <= 1024,
-                  height >= 0, height <= 1024,
+            guard width > 0, width <= 1024,
+                  height > 0, height <= 1024,
                   width * height <= 1_000_000,
                   size >= 0, size <= 4_000_000,
                   pos + 12 + size <= data.count else { return nil }
@@ -808,32 +905,54 @@ enum SpriteDecoder {
         guard frame.width > 0, frame.height > 0 else { return nil }
         var rgba = [UInt8](repeating: 0, count: frame.width * frame.height * 4)
         let frameData = data[frame.dataOffset..<(frame.dataOffset + frame.size)]
-        if frameData.count >= 4 {
+        if frameData.count < 4 {
+            // 빈 프레임(2바이트)은 00 00 형태만 허용한다.
+            guard frameData.count == 0
+                    || (frameData.count == 2
+                        && frameData[frameData.startIndex] == 0
+                        && frameData[frameData.startIndex + 1] == 0)
+            else { return nil }
+        } else {
             let pitch = 640
+            let declared = frameData.u16(
+                at: frameData.startIndex)
             var cursor = frameData.u16(at: frameData.startIndex + 2)
             var p = frameData.startIndex + 4
-            while p + 2 <= frameData.endIndex {
+            var actual = 0
+            var terminated = false
+            while p < frameData.endIndex {
+                guard p + 2 <= frameData.endIndex
+                else { return nil }
                 let a = Int(frameData[p])
                 let b = Int(frameData[p + 1])
                 p += 2
-                if a == 0 && b == 0 { break } // 종료 구간
+                if a == 0 && b == 0 {
+                    terminated = true
+                    break // 종료 구간
+                }
+                // 구간 헤더 둘째 바이트는 count&3이라
+                // 0~3만 허용한다(66회차).
+                guard b <= 3 else { return nil }
                 let count = a * 4 + b
+                actual += 1
                 guard p + count <= frameData.endIndex else { return nil }
                 for j in 0..<count {
+                    let y = (cursor + j) / pitch
+                    let x = (cursor + j) % pitch
+                    // 프레임 밖 픽셀은 조용히 버리지 않는다
+                    // (75회차). 현재 pak 전 프레임 0건이다.
+                    guard x < frame.width, y >= 0,
+                          y < frame.height else { return nil }
                     let index = Int(frameData[p + j])
                     let r = palette[palette.startIndex + index * 3]
                     let g = palette[palette.startIndex + index * 3 + 1]
                     let bl = palette[palette.startIndex + index * 3 + 2]
                     if r == keyR && g == keyG && bl == keyB { continue }
-                    let y = (cursor + j) / pitch
-                    let x = (cursor + j) % pitch
-                    if x < frame.width && y >= 0 && y < frame.height {
-                        let o = (y * frame.width + x) * 4
-                        rgba[o] = r
-                        rgba[o + 1] = g
-                        rgba[o + 2] = bl
-                        rgba[o + 3] = 255
-                    }
+                    let o = (y * frame.width + x) * 4
+                    rgba[o] = r
+                    rgba[o + 1] = g
+                    rgba[o + 2] = bl
+                    rgba[o + 3] = 255
                 }
                 p += count
                 cursor += count
@@ -842,6 +961,13 @@ enum SpriteDecoder {
                 cursor += frameData.u16(at: p)
                 p += 2
             }
+            guard p == frameData.endIndex else { return nil }
+            // 선언 구간 수는 실제와 같거나 종료 구간 포함
+            // +1이다(69회차, 현재 pak 전수 분포).
+            guard declared == actual
+                    || declared == actual + 1,
+                  !terminated || declared == actual + 1
+            else { return nil }
         }
 
         guard let provider = CGDataProvider(data: Data(rgba) as CFData),
@@ -877,6 +1003,7 @@ final class ArchiveStore: ObservableObject {
     private var imageCacheBytes = 0
     private var uiImageCache: [String: UIImage] = [:]
     private var uiImageCacheOrder: [String] = []
+    private var uiImageCacheBytes = 0
     private var failedUIImageEntries: Set<String> = []
     private var failedSpriteKeys: Set<String> = []
     private var objectDataCache: [Int: Data] = [:]
@@ -909,12 +1036,33 @@ final class ArchiveStore: ObservableObject {
             let maps = try DiceParser.parseMapList(archive.entryData("MapList.d1"))
             // 불완전한 pak으로 교체해 기존 아카이브와
             // 북마크를 잃지 않도록 필수 자원을 먼저 본다.
+            // 접두사 존재만으로는 맵별 자원·BGM·UI 묶음이
+            // 빠져도 통과하던 것을 막는다(67회차). 메인
+            // 클라이언트 자원(CardData/MainFrame/Registry/
+            // Setup)과 2x PNG는 구버전 pak 폴백이 있어
+            // 필수로 보지 않는다.
             let names = archive.entryNames
-            let requiredPrefixes = ["CHR/", "ABL/", "CRD/",
-                                    "DMP/", "TIS/", "OBS/",
-                                    "IMG/", "SND/"]
+            let requiredPrefixes = [
+                "CHR/", "ABL/", "CRD/", "DMP/", "TIS/",
+                "OBS/", "OBS2/", "OBS3/", "IMG/", "SND/",
+                "SND2/", "SND3/", "Gif/", "Room/", "Dialog/",
+                "BNR/", "Map/", "Region/", "D1Region/",
+            ]
+            let mapResourcesComplete = maps.allSatisfy { map in
+                let base = String(format: "DMP/%04d", map.id)
+                return archive.contains(base + ".dmp")
+                    && archive.contains(base + ".dmo")
+                    && archive.contains(base + ".mve")
+            }
+            let bgmComplete = (0...6).allSatisfy { track in
+                archive.contains(
+                    String(format: "MIDI/%02d.mp3", track))
+                    || archive.contains(
+                        String(format: "MIDI/%02d.mid", track))
+            }
             guard archive.entryCount >= 100,
                   archive.contains("CRD/CardList.ini"),
+                  mapResourcesComplete, bgmComplete,
                   requiredPrefixes.allSatisfy({ prefix in
                       names.contains { $0.hasPrefix(prefix) }
                   }) else {
@@ -929,6 +1077,7 @@ final class ArchiveStore: ObservableObject {
             self.imageCacheBytes = 0
             self.uiImageCache = [:]
             self.uiImageCacheOrder = []
+            self.uiImageCacheBytes = 0
             self.failedSpriteKeys = []
             self.objectDataCache = [:]
             self.objectDataCacheOrder = []
@@ -1327,6 +1476,38 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
         return decoded
     }
 
+    // UI 이미지 캐시 바이트 회계(65회차). 스프라이트
+    // 캐시와 같은 64MB 상한이고, 단일 이미지가 상한을
+    // 넘으면 캐시에 넣지 않는다. 현재 최대 title.BMP
+    // 800x600이라 무영향이다.
+    private func uiImageBytes(_ image: UIImage) -> Int {
+        guard let cg = image.cgImage else { return 0 }
+        return cg.width * cg.height * 4
+    }
+
+    private func storeUIImageCache(
+        key: String, image: UIImage
+    ) {
+        let bytes = uiImageBytes(image)
+        guard bytes > 0, bytes <= 64_000_000 else { return }
+        if let existing = uiImageCache[key] {
+            uiImageCacheBytes -= uiImageBytes(existing)
+        } else {
+            uiImageCacheOrder.append(key)
+        }
+        uiImageCache[key] = image
+        uiImageCacheBytes += bytes
+        while (uiImageCache.count > 256
+               || uiImageCacheBytes > 64_000_000),
+              uiImageCacheOrder.count > 1 {
+            let victim = uiImageCacheOrder.removeFirst()
+            if let removed = uiImageCache.removeValue(
+                forKey: victim) {
+                uiImageCacheBytes -= uiImageBytes(removed)
+            }
+        }
+    }
+
     // 체스맨 초상: 사용자가 2x 업스케일링한 PNG(CHM2X)를
     // 먼저 읽고, 없으면 원본 CardData/chm_*.gif로
     // 폴백한다. PNG는 원본의 정확히 2배 픽셀(112x138)이라
@@ -1349,13 +1530,7 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
            let cgImage = image.cgImage,
            // 원본 56x69의 정확히 2배만 쓴다(47회차).
            cgImage.width == 112, cgImage.height == 138 {
-            uiImageCache[entry] = image
-            uiImageCacheOrder.append(entry)
-            while uiImageCache.count > 256,
-                  uiImageCacheOrder.count > 1 {
-                uiImageCache.removeValue(
-                    forKey: uiImageCacheOrder.removeFirst())
-            }
+            storeUIImageCache(key: entry, image: image)
             return image
         }
         // 2x 실패를 기억하고 원본 gif로 폴백한다(47회차).
@@ -1555,7 +1730,13 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
         if failedUIImageEntries.contains(key) { return nil }
         guard let archive, archive.contains(entry),
               let data = try? archive.entryData(entry),
-              var image = UIImage(data: data)
+              var image = UIImage(data: data),
+              // 치수·픽셀 바이트 상한(65회차). 교체 pak의
+              // 거대 이미지를 그대로 디코딩하지 않는다.
+              let cgImage = image.cgImage,
+              cgImage.width > 0, cgImage.height > 0,
+              cgImage.width <= 4096, cgImage.height <= 4096,
+              cgImage.width * cgImage.height <= 16_000_000
         else {
             failedUIImageEntries.insert(key)
             return nil
@@ -1591,15 +1772,7 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
             }
             image = keyed
         }
-        if uiImageCache[key] == nil {
-            uiImageCacheOrder.append(key)
-        }
-        uiImageCache[key] = image
-        while uiImageCache.count > 256,
-              uiImageCacheOrder.count > 1 {
-            uiImageCache.removeValue(
-                forKey: uiImageCacheOrder.removeFirst())
-        }
+        storeUIImageCache(key: key, image: image)
         return image
     }
 
@@ -3860,9 +4033,15 @@ struct BoardView: View {
             // 않는다.
             if phase == .active {
                 UIApplication.shared.isIdleTimerDisabled = true
+            } else {
+                // 마지막 행동 이후 플레이 시간도 자동저장에
+                // 반영한다(65회차). 방 게임은 persistSave가
+                // 스스로 건너뛴다.
+                persistSave()
             }
         }
         .onDisappear {
+            persistSave()
             UIApplication.shared.isIdleTimerDisabled = false
             GameLogStore.record(
                 "보드 이탈: 맵 id=\(info.id) name=\(info.name)")
@@ -4299,12 +4478,46 @@ struct BoardView: View {
     private func eventMember(
         _ highlight: HighlightState) -> Chessman? {
         guard let engine = presentationEngine,
-              engine.players.indices.contains(highlight.player)
-        else { return nil }
-        let player = engine.players[highlight.player]
+              !engine.players.isEmpty else { return nil }
+        // 발동 플레이어가 비어 있어도 제단만 뜨고 멤버가
+        // 사라지지 않게 현재/로컬 플레이어로 폴백한다.
+        let playerIndex = engine.players.indices
+            .contains(highlight.player)
+            ? highlight.player
+            : (engine.players.indices.contains(localPlayerID)
+               ? localPlayerID : 0)
+        let player = engine.players[playerIndex]
         let unit = player.units.first { $0.id == highlight.unitID }
             ?? player.activeUnit
-        return unit.members.first
+        return unit.members.first ?? player.leader
+    }
+
+    // 어빌리티 제단 발동 멤버 프레임. 슬롯 14 어빌리티
+    // 포즈를 틱대로 재생하고, 없으면 대기 앞모습 슬롯 2,
+    // 그래도 없으면 초상으로 폴백해 제단 위에 멤버가
+    // 반드시 보이게 한다.
+    private func abilityMemberFrame(
+        _ member: Chessman, tick: Int
+    ) -> SpriteFrame? {
+        let animations = store.chessmanAnimations(member)
+        for slot in [14, 2] where animations.indices.contains(slot) {
+            if let step = animations[slot].step(
+                atTick: tick, loop: false),
+               let frame = store.chessmanFrame(
+                   member, step: step) {
+                return frame
+            }
+        }
+        if let frame = store.chessmanFrame(member) {
+            return frame
+        }
+        if let portrait = store.chessmanPortrait(member) {
+            return SpriteFrame(
+                width: 56, height: 69,
+                anchorX: -28, anchorY: -69,
+                image: portrait)
+        }
+        return nil
     }
 
     private var hasEventWindow: Bool {
@@ -4333,10 +4546,12 @@ struct BoardView: View {
                         OriginalSpriteImage(
                             entry: "IMG/winAbility.spr",
                             frame: 0, useAnchor: true)
+                            .zIndex(0)
                         ForEach(1...5, id: \.self) { index in
                             OriginalSpriteImage(
                                 entry: "IMG/winAbility.spr",
                                 frame: index, useAnchor: true)
+                                .zIndex(1)
                         }
                         // 별빛(1118)은 체스맨 뒤에 둔다.
                         let animations = store.effectAnimations(effectID: 1118)
@@ -4348,25 +4563,33 @@ struct BoardView: View {
                             // 매개변수 9 빛 효과라 가산 합성한다.
                             .blendMode(.plusLighter)
                             .offset(y: 40)
-                        // 발동 멤버 앞모습. winAbility 프레임 0
-                        // 앵커(-165,-206)의 원점이 별모양
-                        // 마법진 중심이라, 체스맨 발밑 앵커를
-                        // 원점에 맞춰 마법진 위에 서게 한다.
-                        // 가운데 받침(프레임 3, 앵커 y 134)은
-                        // 제단 앞쪽 받침이라 발 위치가 아니다.
+                            .zIndex(2)
+                        // 발동 멤버. winAbility 프레임 0
+                        // (330x284, 앵커 (-165,-206)) 원점은
+                        // 프레임 안 (165,206), 별모양 마법진
+                        // 중심이다. 받침 프레임 1~5 앵커
+                        // y 81~134는 제단 앞 받침이라 발
+                        // 위치가 아니다. 380x380 창의 중심
+                        // (190,190)에 멤버 앵커 원점을 고정
+                        // 좌표로 맞춰 마법진 중심 위에 세우고,
+                        // 제단·받침·별빛보다 앞에 둔다.
+                        // 실기기 사진에서 제단만 보이고
+                        // 멤버가 없던 문제의 수정이다.
                         if let member = eventMember(highlight),
-                           let frame = store.chessmanFrame(member) {
+                           let frame = abilityMemberFrame(
+                               member, tick: tick) {
                             Image(uiImage: frame.image)
                                 .resizable()
                                 .interpolation(.none)
                                 .frame(
                                     width: CGFloat(frame.width),
                                     height: CGFloat(frame.height))
-                                .offset(
-                                    x: CGFloat(frame.anchorX)
+                                .position(
+                                    x: 190 + CGFloat(frame.anchorX)
                                         + CGFloat(frame.width) / 2,
-                                    y: CGFloat(frame.anchorY)
+                                    y: 190 + CGFloat(frame.anchorY)
                                         + CGFloat(frame.height) / 2)
+                                .zIndex(3)
                         }
                     } else if label.contains("감옥") {
                         // winJail 창 안에 멤버를 세우고
@@ -4569,25 +4792,44 @@ struct BoardView: View {
             // (시작/카드/어빌리티 버튼)이 위로 밀려 잘린다
             // (빌드 #52 실기기 피드백). 배경은 패널 크기에
             // 정확히 묶고 가로로만 늘린다.
-            // 넓어진 화면에서도 원본 406 폭으로 가운데
-            // 두고 가로로 늘리지 않는다.
-            DiceResourceImage(entry: "IMG/chatwnd.bmp")
-                .frame(width: 406, height: height)
-                .frame(width: width, height: height)
-                .clipped()
-            // 내용(기록/건너뛰기/시작 버튼)도 배경 틀과
-            // 같은 원본 406 폭으로 묶어 가운데 둔다.
-            // 넓어진 폭 전체에 topLeading으로 두면 틀은
-            // 가운데인데 내용만 왼쪽으로 쏠려 틀 밖 어두운
-            // 영역에 뜬다(빌드 #81 실기기 사진).
+            // 원본 406 폭으로 가운데만 두면 미니맵과
+            // 어빌리티 사이 양옆이 빈 공간으로 남는다
+            // (2026-12-22 2인 로컬 실기기 사진). 틀 전체를
+            // 늘이면 오른쪽 위 모두/동맹 글자까지 퍼지므로,
+            // 가로로 균일한 가운데 구간(x 188~204)만 늘리는
+            // 3조각으로 채운다. 왼쪽 188과 오른쪽 202는
+            // 원본 크기 그대로라 모서리·모두/동맹·아래
+            // 입력 바 양끝이 찌그러지지 않는다.
+            HStack(spacing: 0) {
+                DiceResourceImage(
+                    entry: "IMG/chatwnd.bmp",
+                    crop: CGRect(x: 0, y: 0,
+                                 width: 188, height: 152))
+                    .frame(width: 188, height: height)
+                DiceResourceImage(
+                    entry: "IMG/chatwnd.bmp",
+                    crop: CGRect(x: 188, y: 0,
+                                 width: 16, height: 152))
+                    .frame(width: max(16, width - 390),
+                           height: height)
+                DiceResourceImage(
+                    entry: "IMG/chatwnd.bmp",
+                    crop: CGRect(x: 204, y: 0,
+                                 width: 202, height: 152))
+                    .frame(width: 202, height: height)
+            }
+            .frame(width: width, height: height)
+            .clipped()
+            // 내용(기록/채팅 입력/버튼)도 틀과 같은 넓어진
+            // 폭 전체를 쓴다. 기록 줄과 채팅 입력칸이
+            // 빈 공간까지 길어진다.
             panelContent(wide: true)
                 .padding(.leading, 14)
                 .padding(.trailing, 12)
                 .padding(.top, 32)
                 .padding(.bottom, 24)
-                .frame(width: 406, height: height,
+                .frame(width: width, height: height,
                        alignment: .topLeading)
-                .frame(width: width, height: height)
                 .clipped()
         }
         .frame(width: width, height: height)

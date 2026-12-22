@@ -20,7 +20,9 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from pack_dice import pack, read_4lpk, validate_png  # noqa: E402
+from pack_dice import (pack, prune_prefix, read_4lpk,
+                       read_zip_entry,
+                       replacement_summary, validate_png)  # noqa: E402
 from sprite_decode import parse_sprites  # noqa: E402
 
 PATTERNS = [
@@ -36,15 +38,21 @@ PATTERNS = [
 ]
 
 
-def png_size(data: bytes):
-    assert data[:8] == b"\x89PNG\r\n\x1a\n", "PNG 아님"
-    return struct.unpack(">II", data[16:24])
 
 
 def main():
+    # 인자 개수를 검사한다. 없으면 IndexError, 여분은
+    # 조용히 무시되던 것을 막는다(70회차).
+    if len(sys.argv) != 3:
+        print(f"사용법: {sys.argv[0]} <dice.pak> <zip>",
+              file=sys.stderr)
+        return 2
     pak_path = Path(sys.argv[1])
     zip_path = Path(sys.argv[2])
+    assert pak_path.resolve() != zip_path.resolve(), \
+        "pak과 zip 경로가 같음"
     items = read_4lpk(pak_path)
+    before_items = dict(items)
     before = len(items)
     # 기대 치수는 파일명이 아니라 원본 자원에서
     # 가져온다(48회차). Attribute.gif 20x110 행 20x22,
@@ -79,13 +87,15 @@ def main():
                 if not m:
                     continue
                 frame = int(m.group(1))
+                assert frame in PATTERNS[index][2], \
+                    f"속성풀 밖 프레임: {name}"
+                assert frame not in seen[index], name
                 ow, oh = original_sizes[index][frame]
                 assert (int(m.group(2)),
                         int(m.group(3))) == (ow, oh), name
                 expected = (ow * 2, oh * 2)
-                data = z.read(name)
+                data = read_zip_entry(z, name)
                 validate_png(data, expected)
-                assert frame not in seen[index], name
                 seen[index].add(frame)
                 items[entry_format.format(frame)] = data
                 added += 1
@@ -94,11 +104,17 @@ def main():
                 raise AssertionError(name)
     expected_seen = [pattern[2] for pattern in PATTERNS]
     assert added == 14 and seen == expected_seen, (added, seen)
+    # 접두사 잔류 항목을 지우고 보고한다(72회차).
+    removed = prune_prefix(items, "ATTR2X/", {pattern[1].format(i) for pattern in PATTERNS for i in pattern[2]})
+    if removed:
+        print(f"잔류 {len(removed)}개 제거: {removed}")
     items = dict(sorted(items.items()))
     total = pack(items, pak_path)
     assert read_4lpk(pak_path) == items, "round-trip mismatch"
     print(f"{pak_path}: {before} -> {len(items)} entries "
-          f"(+{added} ATTR2X), {total} bytes, round-trip OK")
+          f"(+{added} ATTR2X, " + replacement_summary(
+              before_items, items, "ATTR2X/") +
+          f"), {total} bytes, round-trip OK")
     return 0
 
 

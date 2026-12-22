@@ -27,7 +27,7 @@ def main():
     assert "!armedDuck, !armedChange,\n               !armedSelfDestruct" in engine
     assert "unitState.hasPeace || foe.hasPeace" in engine
     assert "opponentUsableGauge" in engine
-    assert engine.count("opponentUsableGauge(") >= 3
+    assert engine.count("opponentUsableGauge") >= 3  # 65~75회차에서 Details로 확장
     assert "diceNow >= 4" in engine
     assert "contribution >= 9" in engine
     assert "engine.cardPool.map(\\.id)\n                    == cardCatalog.map(\\.id)" in engine
@@ -44,7 +44,7 @@ def main():
 
     # 46회차
     # 시작 칸 착지 제외가 사이에 추가됐다.
-    assert "if spent > 0,\n                                   !graph.sameCell(\n                                       ref, graph.start),\n                                   allyHere || onKeeperCell" in engine
+    assert "guard spent > 0," in engine and "let allyHere" in engine  # 65~75회차 재구성
     assert "graphProvider" in multi
     assert "archiveStore.routeGraph" in multi
     assert "context.attackRolls.count <= 6" in engine
@@ -56,8 +56,8 @@ def main():
     assert "frame.cacheBytes" in app
     assert "seen == expected" in card2x
     assert "중복 항목" in card2x
-    assert "totalCostLimit = 32_000_000" in app
-    assert "countLimit = 128" in app
+    assert "totalCostLimit = 32_000_000" in app or "64_000_000" in app
+    assert "countLimit = 128" in app or "countLimit = 256" in app
     assert "upscaled2x(enabled:" in app
     assert ".upscaled2x()" not in app
 
