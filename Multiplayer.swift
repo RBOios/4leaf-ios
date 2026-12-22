@@ -5221,9 +5221,13 @@ struct RoomLobbyView: View {
 
     // MARK: 무대 안 배치 (원작 방 화면 구도, 설계 크기 800x600)
     //
-    // 왼쪽 PLAYER / 왼쪽 아래 ROOM INFO / 오른쪽 CHESSMAN INFO /
-    // 그 아래 START / 하단 채팅+참가자. 방 만들기·찾기 전 상태와
-    // 찾은 방 목록도 같은 무대 안에서 상태만 바꿔 보여준다.
+    // 왼쪽 PLAYER / 왼쪽 아래 ROOM INFO / 오른쪽 패널 /
+    // 그 아래 START / 하단 채팅+참가자. 원본 로비(D1Lobby)는
+    // ROOM SELECT/ROOM INFO/CREATE/JOIN/CHAT이라 체스맨이 없고,
+    // CHESSMAN INFO는 방에 들어간 대기실(D1WaitRoom)에만 있다.
+    // 그래서 방을 만들거나 찾아 들어가기 전에는 오른쪽 패널
+    // 자체를 두지 않고, 찾는 동안만 ROOM SELECT 목록을 띄우며,
+    // 방을 만들었거나 연결된 뒤에만 체스맨 화면을 연다.
 
     private var lobbyStage: some View {
         ZStack {
@@ -5238,7 +5242,8 @@ struct RoomLobbyView: View {
                         playerPanel.frame(height: 205)
                         roomInfoPanel.frame(height: 187)
                     }
-                    .frame(width: 317)
+                    .frame(width: 317, alignment: .leading)
+                    .clipped()
                     rightPanel
                         .frame(width: max(463, stageWidth - 337),
                                height: 400)
@@ -5333,7 +5338,7 @@ struct RoomLobbyView: View {
         roomPanel(title: "ROOM INFO") {
             VStack(alignment: .leading, spacing: 4) {
                 roomInfoRow(label: "MAP") {
-                    pill(mapCategoryLabel, width: 82)
+                    pill(mapCategoryLabel, width: 62)
                     if session.isHost {
                         Picker("MAP", selection: mapBinding) {
                             ForEach(store.maps) { info in
@@ -5342,7 +5347,12 @@ struct RoomLobbyView: View {
                         }
                         .pickerStyle(.menu)
                         .labelsHidden()
-                        .frame(width: 118, height: 24)
+                        .font(.system(size: 13,
+                                      weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(width: 138, height: 24)
                         .background(RoundedRectangle(cornerRadius: 6)
                             .fill(DiceTheme.panelDark.opacity(0.85)))
                         // 원본 콤보박스 화살표(D1CmbBtn.gif
@@ -5360,7 +5370,7 @@ struct RoomLobbyView: View {
                         }
                     } else {
                         pill(session.role == .none
-                             ? "방을 만들면 설정" : mapName, width: 118)
+                             ? "방을 만들면 설정" : mapName, width: 138)
                     }
                 }
                 roomInfoRow(label: "인원") {
@@ -5369,6 +5379,7 @@ struct RoomLobbyView: View {
                         Stepper("", value: playerCountBinding, in: 2...8)
                             .labelsHidden()
                             .controlSize(.small)
+                            .frame(width: 118, alignment: .leading)
                     } else if session.role == .none {
                         TextField("내 이름", text: $deviceName)
                             .textFieldStyle(.roundedBorder)
@@ -5384,10 +5395,7 @@ struct RoomLobbyView: View {
                                 in: 2...max(2, settings.playerCount))
                             .labelsHidden()
                             .controlSize(.small)
-                    }
-                    if !settings.roomNumber.isEmpty {
-                        pill("방번호 \(settings.roomNumber)",
-                             width: 118)
+                            .frame(width: 118, alignment: .leading)
                     }
                 }
                 roomInfoRow(label: "방제") {
@@ -5397,11 +5405,11 @@ struct RoomLobbyView: View {
                             .autocorrectionDisabled(true)
                             .font(.system(size: 13))
                             .foregroundStyle(.black)
-                            .frame(width: 200)
+                            .frame(width: 208)
                             .onSubmit { applyRoomFields() }
                     } else {
                         pill(settings.title.isEmpty ? "방제 없음" : settings.title,
-                             width: 200)
+                             width: 208)
                     }
                 }
                 roomInfoRow(label: "스타일") {
@@ -5412,11 +5420,11 @@ struct RoomLobbyView: View {
                         }
                         .pickerStyle(.segmented)
                         .labelsHidden()
-                        .frame(width: 82)
+                        .frame(width: 92)
                         .controlSize(.small)
                     } else {
                         pill(settings.style == .team ? "팀플레이" : "노멀",
-                             width: 82)
+                             width: 92)
                     }
                     if session.isHost {
                         Picker("소환 제한", selection: budgetBinding) {
@@ -5425,7 +5433,7 @@ struct RoomLobbyView: View {
                             }
                         }
                         .pickerStyle(.segmented)
-                        .frame(width: 150)
+                        .frame(width: 118)
                         .controlSize(.small)
                     } else {
                         pill("소환 \(settings.budget)", width: 118)
@@ -5439,23 +5447,27 @@ struct RoomLobbyView: View {
                         }
                         .pickerStyle(.segmented)
                         .labelsHidden()
-                        .frame(width: 82)
+                        .frame(width: 92)
                         .controlSize(.small)
                         SecureField("패스워드", text: $roomPassword)
                             .textFieldStyle(.roundedBorder)
                             .autocorrectionDisabled(true)
                             .font(.system(size: 13))
                             .foregroundStyle(.black)
-                            .frame(width: 118)
+                            .frame(width: 108)
                             .onSubmit { applyRoomFields() }
                     } else {
                         pill(settings.visibility == .private
-                             ? "비공개" : "공개", width: 82)
+                             ? "비공개" : "공개", width: 92)
                         pill(settings.hasPassword
-                             ? "패스워드 있음" : "로컬 와이파이", width: 118)
+                             ? "패스워드 있음" : "로컬 와이파이", width: 108)
                     }
                 }
                 HStack(spacing: 8) {
+                    if !settings.roomNumber.isEmpty {
+                        pill("방번호 \(settings.roomNumber)",
+                             width: 118)
+                    }
                     Spacer()
                     Image(systemName: "house.fill")
                         .font(.system(size: 34))
@@ -5510,13 +5522,30 @@ struct RoomLobbyView: View {
                 .fill(DiceTheme.panelDark.opacity(0.85)))
     }
 
-    // 오른쪽 큰 패널은 상태와 무관하게 CHESSMAN INFO 표 구도를
-    // 유지한다. 방 찾기 중에는 표 자리에 찾은 방 목록이 뜬다.
+    // 체스맨 인포 패널은 방을 만들거나 찾아 들어가 연결된
+    // 뒤에만 나온다. 그 전에는 패널 자체가 없고, 방을 찾는
+    // 동안에만 원본 로비처럼 ROOM SELECT 목록을 띄운다.
+    private var showsChessmanPanel: Bool {
+        session.isHost
+            || (session.role == .guest && session.isConnected)
+    }
+
+    @ViewBuilder
     private var rightPanel: some View {
-        roomPanel(title: session.role == .guest
-                  && !session.isConnected
-                  ? "ROOM SELECT" : "CHESSMAN INFO") {
-            chessmanContent
+        if showsChessmanPanel {
+            roomPanel(title: "CHESSMAN INFO") {
+                chessmanContent
+            }
+        } else if session.role == .guest, !session.isConnected {
+            roomPanel(title: "ROOM SELECT") {
+                foundRoomsContent
+                    .frame(maxHeight: .infinity)
+            }
+        } else {
+            // 방 만들기·찾기를 누르기 전에는 오른쪽에
+            // 아무 패널도 두지 않는다. 자리 크기는 무대
+            // 배치가 고정해 왼쪽 패널이 흔들리지 않는다.
+            Color.clear
         }
     }
 
@@ -5526,46 +5555,34 @@ struct RoomLobbyView: View {
 
     private var chessmanContent: some View {
         VStack(spacing: 4) {
-            if !(session.role == .guest && !session.isConnected) {
-                ChessmanTableHeader()
-            }
-            Group {
-                if session.role == .guest, !session.isConnected {
-                    foundRoomsContent
-                } else {
-                    ScrollView {
-                        LazyVStack(spacing: 2) {
-                            ForEach(sortedChessmen) { chessman in
-                                Button {
-                                    showingPartySelection = true
-                                } label: {
-                                    ChessmanTableRow(
-                                        chessman: chessman,
-                                        abilityName: store
-                                            .abilityNames()[
-                                                chessman.abilityID]
-                                            ?? "없음",
-                                        selected: myRoster
-                                            .contains(chessman),
-                                        leader: myRoster.first
-                                            == chessman)
-                                }
-                                .buttonStyle(.plain)
-                            }
+            ChessmanTableHeader()
+            ScrollView {
+                LazyVStack(spacing: 2) {
+                    ForEach(sortedChessmen) { chessman in
+                        Button {
+                            showingPartySelection = true
+                        } label: {
+                            ChessmanTableRow(
+                                chessman: chessman,
+                                abilityName: store
+                                    .abilityNames()[
+                                        chessman.abilityID]
+                                    ?? "없음",
+                                selected: myRoster
+                                    .contains(chessman),
+                                leader: myRoster.first
+                                    == chessman)
                         }
+                        .buttonStyle(.plain)
                     }
                 }
             }
             .frame(height: 216)
+            // 사용량 표시와 오른쪽 선택 버튼은 두지 않는다.
+            // 파티 선택은 체스맨 행을 눌러 열고, 사용량은
+            // 파티 선택 화면에서 본다. 이 행에는 준비 토글만
+            // 남기고 높이는 유지해 아래 파티 행이 흔들리지 않게 한다.
             HStack(spacing: 10) {
-                Text("사용량")
-                    .font(.system(size: 16, weight: .heavy))
-                    .foregroundStyle(DiceTheme.pink)
-                Text("\(PartyRules.totalSummonPoint(myRoster))/\(settings.budget)")
-                    .font(.system(size: 15, weight: .bold))
-                    .frame(width: 110, height: 26)
-                    .background(RoundedRectangle(cornerRadius: 8)
-                        .fill(DiceTheme.panelDark.opacity(0.9)))
                 if session.role != .none, session.isConnected {
                     Toggle(isOn: readyBinding) {
                         Text("준비")
@@ -5576,23 +5593,6 @@ struct RoomLobbyView: View {
                     .disabled(!canReady && !session.myReady)
                 }
                 Spacer()
-                Button {
-                    showingPartySelection = true
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "chevron.down")
-                        Text("선택")
-                    }
-                    .font(.system(size: 16, weight: .heavy))
-                    .foregroundStyle(DiceTheme.accent)
-                    .frame(width: 92, height: 30)
-                    .background(RoundedRectangle(cornerRadius: 8)
-                        .fill(DiceTheme.panelDark.opacity(0.9)))
-                    .overlay(RoundedRectangle(cornerRadius: 8)
-                        .stroke(DiceTheme.accent.opacity(0.8),
-                                lineWidth: 1.5))
-                }
-                .buttonStyle(.plain)
             }
             .frame(height: 30)
             SelectedPartyRows(roster: myRoster)
@@ -5603,11 +5603,6 @@ struct RoomLobbyView: View {
                     .lineLimit(1)
             } else if session.isConnected {
                 Text(peerPartyText)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.85))
-                    .lineLimit(1)
-            } else if session.role == .none {
-                Text("같은 와이파이에서 방을 만들거나 찾아 들어가줘.")
                     .font(.system(size: 12))
                     .foregroundStyle(.white.opacity(0.85))
                     .lineLimit(1)

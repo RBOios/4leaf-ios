@@ -1128,6 +1128,13 @@ def test_party_selection_full_screen():
     # 852x393 모두 세로 600 기준으로 폭이 800을 넘어 전체를 채운다.
     for w, h in [(1133, 744), (1180, 820), (852, 393)]:
         assert w / (h / 600) >= 800
+    # 체스맨 이름 앞 동그라미(○/●)는 사용자 지시로 없앴다.
+    # 선택 표시는 행 분홍 테두리(selected)로 남는다.
+    assert 'Text(selected ? "●" : "○")' not in app
+    row = app[app.index("struct ChessmanTableRow"):]
+    row = row[:row.index("struct ChessmanTableHeader")]
+    assert "●" not in row and "○" not in row
+    assert "selected ? DiceTheme.pink : Color.clear" in row
 
 
 def test_chained_battle_closes_previous_screen():
@@ -1450,6 +1457,25 @@ def test_chessman_switch_via_ability_slot():
     assert "height: 56" in slot
     assert "height: 16" in slot
 
+def test_battle_participants_remain_on_board():
+    # 전투 진입 뒤에도 내 체스맨과 몬스터가 말판 쪽에
+    # 보여야 한다(2026-12-22 사용자 iOS·원본 사진).
+    # 원본은 BATTLE 대좌가 말판 위에 겹쳐 뜨고 뒤의
+    # 말판 체스맨·몬스터가 함께 보인다.
+    app = _swift_source("FourLeafApp.swift")
+    if app is None:
+        return
+    assert "전투 중인 키퍼는 보드에 중복으로 남기지 않는다" not in app
+    assert "battle.keeperObjectID == object.objectID" not in app
+    assert "effectiveBattleScreen?.keeperID != keeper.id" not in app
+    assert "전투 중인 말을 보드 타일 위에" not in app
+    assert "pawn.unit.id == battle.attackerUnitID" not in app
+    assert "pawn.unit.id == battle.defenderUnitID" not in app
+    # 격파된 키퍼를 결과 연출 뒤 보드에서 빼는 처리는
+    # 그대로 둔다.
+    assert "defeatedKeeperIDsDuringPlayback.contains(keeper.id)" in app
+
+
 if __name__ == "__main__":
     test_move_fade()
     test_gap_fade_coalesces_dummy_connector()
@@ -1484,5 +1510,6 @@ if __name__ == "__main__":
     test_chroma_argument_compiles()
     test_guard_trailing_closure_compiles()
     test_chessman_switch_via_ability_slot()
+    test_battle_participants_remain_on_board()
     print("test_battle_walk: 전부 통과")
 

@@ -10,11 +10,15 @@ Swift 컴파일러가 로컬에 없어 Swift 코드는 실행하지 못한다.
 """
 from pathlib import Path
 
-ROOT = Path(__file__).parent
+ROOT = Path(__file__).resolve().parent
 
 
 def read(name):
-    return (ROOT / name).read_text(encoding="utf-8")
+    # repo/와 ios-port/tools/ 양쪽 배치에서 찾는다.
+    path = ROOT / name
+    if not path.exists():
+        path = ROOT.parents[1] / "repo" / name
+    return path.read_text(encoding="utf-8")
 
 
 def test_project_config():
@@ -47,7 +51,7 @@ def test_protocol_surface():
                    "fingerprintMismatch", "requestSnapshot",
                    "sendSnapshot", "broadcastApplied",
                    "PLAYER", "ROOM INFO", "CHESSMAN INFO", "START",
-                   "나홀로", "사용량", "채팅"):
+                   "나홀로", "채팅"):
         assert symbol in swift, symbol
     app = read("FourLeafApp.swift")
     for symbol in ("RoomLobbyView", "localPlayerID", "canDecide",
@@ -304,6 +308,72 @@ def test_audit_hardening_surface():
     assert "settings.style == .team" in swift
 
 
+def test_room_info_rows_fit_panel():
+    # 방 만들기 뒤 ROOM INFO가 왼쪽으로 쏠리고 맵 이름이
+    # 두 줄로 접히던 실기기 사진 회귀 검증.
+    # 왼쪽 패널 317, RoomPanel padding 8 -> 내용 폭 301.
+    # 라벨 72 + 간격 8을 빼면 행 내용은 221 이하여야 하고,
+    # 각 행 합계는 288로 맞춘다.
+    swift = read("Multiplayer.swift")
+    panel = swift.split("private var roomInfoPanel", 1)[1]
+    panel = panel.split("private func roomInfoRow", 1)[0]
+    # MAP: 분류 62 + 간격 8 + 맵 이름 138 = 208, 한 줄 고정
+    assert "pill(mapCategoryLabel, width: 62)" in panel
+    assert ".frame(width: 138, height: 24)" in panel
+    assert ".lineLimit(1)" in panel
+    # 사람 행에 방번호까지 넣으면 390으로 넘쳐 패널이
+    # 가운데 정렬로 왼쪽으로 밀린다. 방번호는 아래 행으로.
+    human = panel.split('roomInfoRow(label: "사람")', 1)[1]
+    human = human.split('roomInfoRow(label: "방제")', 1)[0]
+    assert "방번호" not in human
+    assert 'pill("방번호' in panel.split("다시만들기", 1)[0].split(
+        'roomInfoRow(label: "공개여부")', 1)[1]
+    # 스타일/공개 행도 92 + 8 + 118/108로 288 안에 둔다.
+    assert ".frame(width: 150)" not in panel
+    assert panel.count(".frame(width: 92)") == 2
+    # 왼쪽 열은 왼쪽 기준으로 고정하고 넘침을 자른다.
+    assert ".frame(width: 317, alignment: .leading)" in swift
+
+
+def test_no_chessman_panel_before_entering_room():
+    # 방 만들기·찾기 단계에서는 체스맨 화면을 없앤다.
+    # 원본 로비(D1Lobby)는 ROOM SELECT/ROOM INFO/CREATE/JOIN/
+    # CHAT이고, CHESSMAN INFO는 대기실(D1WaitRoom)에만 있다.
+    swift = read("Multiplayer.swift")
+    panel = swift.split("private var showsChessmanPanel", 1)[1]
+    panel = panel.split("private var sortedChessmen", 1)[0]
+    # 만들거나(호스트) 찾아 들어가 연결된(게스트) 뒤에만
+    # 체스맨 인포 패널이 나온다.
+    assert "session.isHost" in panel
+    assert "session.role == .guest && session.isConnected" in panel
+    assert "if showsChessmanPanel" in panel
+    assert 'roomPanel(title: "CHESSMAN INFO")' in panel
+    assert "chessmanContent" in panel
+    # 찾는 동안에만 ROOM SELECT 목록이 뜨고, 그 전에는
+    # 오른쪽에 아무 패널도 두지 않는다.
+    assert "else if session.role == .guest, !session.isConnected" in panel
+    assert 'roomPanel(title: "ROOM SELECT")' in panel
+    assert "foundRoomsContent" in panel
+    assert "Color.clear" in panel
+    select = panel.split('roomPanel(title: "ROOM SELECT")', 1)[1]
+    for symbol in ("ChessmanTableHeader", "ChessmanTableRow",
+                   "SelectedPartyRows", "showingPartySelection"):
+        assert symbol not in select, symbol
+    # 체스맨 내용 쪽에 찾은 방 목록이 섞여 있지 않다.
+    chessman = swift.split("private var chessmanContent", 1)[1]
+    chessman = chessman.split("private var foundRoomsContent", 1)[0]
+    assert "foundRoomsContent" not in chessman
+    assert "ChessmanTableHeader()" in chessman
+    # 방 안 체스맨 패널에도 사용량 표시와 오른쪽 선택 버튼은
+    # 두지 않는다. 파티 선택은 체스맨 행을 눌러 열고, 준비
+    # 토글은 그대로 남는다.
+    assert 'Text("사용량")' not in chessman
+    assert 'Text("선택")' not in chessman
+    assert "totalSummonPoint(myRoster)" not in chessman
+    assert "showingPartySelection = true" in chessman
+    assert "readyBinding" in chessman
+
+
 def main():
     test_project_config()
     test_protocol_surface()
@@ -315,6 +385,8 @@ def main():
     test_ack_dedupe_retry_model()
     test_no_baked_waitroom_background()
     test_audit_hardening_surface()
+    test_room_info_rows_fit_panel()
+    test_no_chessman_panel_before_entering_room()
     print("방 대전 프로토콜/설정 검증 통과")
 
 

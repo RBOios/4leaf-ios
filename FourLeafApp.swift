@@ -10280,12 +10280,9 @@ struct BoardView: View {
                     continue // 격파된 배치 몬스터
                 }
             }
-            // 전투 중인 키퍼는 보드에 중복으로 남기지 않는다.
-            if let battle = effectiveBattleScreen,
-               battle.keeperObjectID == object.objectID,
-               battle.keeperID != nil {
-                continue
-            }
+            // 전투 중에도 배치 몬스터는 말판 칸에 그대로
+            // 남는다. 원본 사진에서 BATTLE 대좌 뒤 말판의
+            // 몬스터가 함께 보인다(2026-12-22 사용자 사진).
             // 텔레포트 구체(OBS 1162)는 여기서 그리지 않는다.
             // 말보다 뒤에 반투명으로 겹쳐야 구체 안에 들어간
             // 모습이 된다(아래 두 번째 패스).
@@ -10315,7 +10312,6 @@ struct BoardView: View {
             let tick = Int(now.timeIntervalSinceReferenceDate * 30)
             for keeper in engine.keepers
             where keeper.owner >= 0
-                && effectiveBattleScreen?.keeperID != keeper.id
                 && !defeatedKeeperIDsDuringPlayback.contains(keeper.id) {
                 guard graph.contains(keeper.position) else { continue }
                 let node = graph.node(keeper.position)
@@ -10677,15 +10673,10 @@ struct BoardView: View {
                 drawObjects(
                     upToFootY: pawn.footY + cellOffset(for: pawn).y,
                     in: &context)
-                // 전투 중에는 전투 중인 말을 보드 타일 위에
-                // 중복으로 남기지 않는다.
-                if let battle = effectiveBattleScreen,
-                   (pawn.playerID == battle.attacker
-                    && pawn.unit.id == battle.attackerUnitID)
-                    || (pawn.playerID == battle.defenderPlayer
-                        && pawn.unit.id == battle.defenderUnitID) {
-                    continue
-                }
+                // 전투 중에도 양쪽 체스맨은 말판 칸에 그대로
+                // 남는다. 원본은 BATTLE 대좌가 말판 위에
+                // 겹쳐 뜨고 뒤의 말판 체스맨·몬스터가 함께
+                // 보인다(2026-12-22 사용자 원본 사진).
                 // 보드 진입: 체스맨은 배너 소멸 전 약
                 // 2.6초부터 배너 뒤에 보인다(video4).
                 if let entry = boardEntryStartedAt {
@@ -11371,10 +11362,8 @@ struct ChessmanTableRow: View {
                     }
                     .frame(width: 20, height: 25)
                     .clipped()
-                    Text(selected ? "●" : "○")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(selected
-                                         ? DiceTheme.pink : .white)
+                    // 이름 앞 동그라미는 사용자 지시로
+                    // 없앴다. 선택 표시는 행 분홍 테두리로 한다.
                     Text(leader ? "★ \(chessman.name)" : chessman.name)
                         .lineLimit(1)
                 }
