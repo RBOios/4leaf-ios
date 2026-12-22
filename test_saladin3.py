@@ -39,11 +39,13 @@ def main():
                     None)
     assert pak_path is not None, pak_candidates
     items = read_4lpk(pak_path)
-    assert len(items) == 1035, len(items)
+    assert len(items) == 1037, len(items)
     digest = hashlib.md5(pak_path.read_bytes()).hexdigest()
-    assert digest == "a4c069dc9e120f167cafa2d365df2725", digest
+    assert digest == "d0522beede237d6be6f44d3e838ff95a", digest
 
-    # CHR 510: 살라딘2(C), OBS 510, 살라딘2 복제 능력치.
+    # CHR 510: 살라딘2(C), OBS 510. 속성은 사용자
+    # 지정대로 살라딘2와 동일(소드·순간이동·소환 185),
+    # 능력치는 이동 2·공격 5·방어 3·지력 1이다.
     chr_data = items["CHR/0510.chr"]
     assert len(chr_data) == 472
     assert chr_data[196:260].split(b"\0")[0].decode("cp949") \
@@ -51,7 +53,7 @@ def main():
     assert chr_data[260:324].split(b"\0")[0] == b"510"
     stats = [struct.unpack_from("<H", chr_data, 448 + i * 2)[0]
              for i in range(11)]
-    assert stats[2:10] == [3, 1, 30, 1, 4, 2, 185, 1], stats
+    assert stats[2:10] == [3, 1, 30, 1, 5, 2, 185, 1], stats
 
     # OBS 510 공격 슬롯: 총 73틱, 단계 순서·분홍
     # 이펙트 스폰·소리.
@@ -79,7 +81,23 @@ def main():
                        (44, 9, 511, 2, 0, 0)], effects
     sounds = [(r[0], r[1], r[3]) for r in attack.records
               if r[2] == 1]
-    assert sounds == [(24, 30, 2175), (46, 30, 2176)], sounds
+    # 휘두르기 3타는 살라딘2 소리 2175/2175/2176,
+    # 칼 꺼내기/들어가기는 0057과 그 역재생이다.
+    assert sounds == [(15, 23, 313), (31, 30, 2175),
+                      (39, 30, 2175), (45, 30, 2176),
+                      (58, 23, 314)], sounds
+    # 칼 꺼내는 소리 SND/313은 PC 원본 0057 그대로,
+    # SND/314는 그 샘플 역재생본이다.
+    draw = items["SND/313.snd"]
+    retract = items["SND/314.snd"]
+    assert len(draw) == len(retract) == 33296
+    assert hashlib.md5(draw).hexdigest() == \
+        "e9bbb851838ab0f774ea2457e176d682"
+    assert hashlib.md5(retract).hexdigest() == \
+        "d7dc5675e7d2d05b5a0f3004426ca3ec"
+    assert draw[:44] == retract[:44]
+    samples = [draw[i:i + 2] for i in range(44, len(draw), 2)]
+    assert retract[44:] == b"".join(reversed(samples))
 
     # 칼 나오는 5단계(공격 단계 3~7)는 같은 87x72
     # 캔버스에서 불투명 픽셀이 단계마다 늘고, 마지막
@@ -135,7 +153,7 @@ def main():
     for doc in ("APP_SKELETON.md", "SPRITE_DATA.md"):
         text = read_doc(doc)
         assert "살라딘2(C)" in text and "분홍 이펙트" in text, doc
-        assert "a4c069dc9e120f167cafa2d365df2725" in text, doc
+        assert "d0522beede237d6be6f44d3e838ff95a" in text, doc
     print("test_saladin3: 전부 통과")
 
 

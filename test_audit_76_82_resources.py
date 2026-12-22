@@ -105,11 +105,11 @@ def main():
     # dice.pak 현재본 고정. 재포장 없음.
     path = pak_path()
     raw_pak = path.read_bytes()
-    assert len(raw_pak) == 30169198, len(raw_pak)
+    assert len(raw_pak) == 30225858, len(raw_pak)
     assert hashlib.md5(raw_pak).hexdigest() == \
-        "a4c069dc9e120f167cafa2d365df2725"
+        "d0522beede237d6be6f44d3e838ff95a"
     items = read_4lpk(path)
-    assert len(items) == 1035
+    assert len(items) == 1037
     extracted = extracted_path()
 
     # 원본·현재본 전수 파싱이 새 검증에 걸리지 않는다.

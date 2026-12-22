@@ -119,7 +119,7 @@ def main():
         f"dice.pak 없음: {pak_candidates}"
     if pak_path.exists():
         items = read_4lpk(pak_path)
-        assert len(items) == 1035
+        assert len(items) == 1037
         # 2x PNG 172장 전수 검증 통과
         count = 0
         for key, data in items.items():
@@ -128,8 +128,8 @@ def main():
                 count += 1
         assert count == 172, count
         digest = hashlib.md5(pak_path.read_bytes()).hexdigest()
-        assert digest == "a4c069dc9e120f167cafa2d365df2725", digest
-        assert len(pak_path.read_bytes()) == 30_169_198
+        assert digest == "d0522beede237d6be6f44d3e838ff95a", digest
+        assert len(pak_path.read_bytes()) == 30_225_858
     print("test_audit_47_48: 전부 통과")
 
 

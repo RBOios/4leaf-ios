@@ -94,11 +94,11 @@ def main():
     # dice.pak 현재본 고정. 재포장 없음.
     path = pak_path()
     raw_pak = path.read_bytes()
-    assert len(raw_pak) == 30169198, len(raw_pak)
+    assert len(raw_pak) == 30225858, len(raw_pak)
     assert hashlib.md5(raw_pak).hexdigest() == \
-        "a4c069dc9e120f167cafa2d365df2725"
+        "d0522beede237d6be6f44d3e838ff95a"
     items = read_4lpk(path)
-    assert len(items) == 1035
+    assert len(items) == 1037
     assert sum(1 for k in items if k.startswith("CHM2X/")) == 100
     assert sum(1 for k in items if k.startswith("CRD2X/")) == 44
     assert sum(1 for k in items if k.startswith("AVA2X/")) == 14
@@ -349,11 +349,11 @@ def main():
     assert "endAllHeld" in cc121[:1200]  # 76회차 초기화 추가
 
     # 문서 정정.
-    assert "30,169,198바이트" in dice_doc
+    assert "30,225,858바이트" in dice_doc
     assert "139건 중 138건" in dice_doc
     assert "12,056바이트" in dice_doc
     assert "앞 u32 21" in dice_doc
-    assert "dice.pak 현재본은 1,035항목, 30,169,198바이트" \
+    assert "dice.pak 현재본은 1,037항목, 30,225,858바이트" \
         in sprite_doc
     assert "커스텀 초상" in ui_doc and "507" in ui_doc
     assert "범위 안 ADPCM 예외는 `2126/2128`" in rules_doc

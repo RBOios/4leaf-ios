@@ -53,11 +53,14 @@ pink-side.gif) 방식이다. 칼이 스르륵 나온 뒤 분홍
   OBS/511.obs           1186 분홍 이펙트 변환본
   CardData/chm_510.gif  앞모습 원본 프레임 초상
   CHM2X/chm_510.png     초상 2배본
+  SND/313.snd           PC 원본 Snd/0057.snd 칼 꺼내는 소리
+  SND/314.snd           0057 샘플 역재생 칼 들어가는 소리
 
 CHR/OBS 번호 510은 기존 dice.pak에 없는 번호다.
-능력치는 사용자가 정하지 않아 살라딘2(CHR 137:
-방어 3·소드·순간이동·공격 4·이동 2·소환 185·
-지력 1)를 그대로 복제한 테스트용 값이다.
+속성은 사용자 지정(2026-12-23)대로 살라딘2(CHR 137:
+소드·순간이동)와 동일하고, 능력치는 이동 2·공격 5·
+방어 3·지력 1이다. 소환 수치는 살라딘2와 같은
+185를 쓴다.
 """
 import argparse
 import hashlib
@@ -82,6 +85,8 @@ except ImportError as exc:  # pragma: no cover
 
 CHAR_ID = 510
 EFFECT_ID = 511
+DRAW_SOUND_ID = 313
+RETRACT_SOUND_ID = 314
 NAME = "살라딘2(C)"
 # 칼 나오는 GIF 단계 수(완성 42번 포함 5단계).
 EMERGE_STEPS = 5
@@ -108,8 +113,15 @@ SLOTS = [
     # -> 칼 나오는 5단계(GIF 110ms 간격 = 3틱, 첫
     # 단계는 칼이 숨은 자세 유지 6틱, 완성 42번 6틱)
     # -> 43~50 휘두르기 -> 51 찌르기 유지.
-    # 소리는 살라딘2 공격 소리 2175(칼 완성)와
-    # 2176(찌르기)을 쓴다.
+    # 소리: 칼이 실제로 길어지기 시작하는 단계
+    # (15틱)에 PC 원본 0057을 SND/313으로, 칼 도로
+    # 들어가는 역재생 시작 58틱에 0057 역재생본을
+    # SND/314로 재생한다(약 0.75초라 길이 23틱).
+    # 휘두르기 3타 소리는 살라딘2 공격 소리를 쓴다.
+    # 살라딘2 OBS 1211은 효과 1225 변이 1/1/2를
+    # 스폰해 2175/2175/2176이 각 스폰 1틱 뒤에 나므로,
+    # 분홍 이펙트 스폰 30/38/44틱에 맞춰 31/39틱에
+    # 2175, 45틱에 2176을 넣는다.
     ([(39, 3), (40, 3), (41, 3),
       (("emerge", 0), 6), (("emerge", 1), 3),
       (("emerge", 2), 3), (("emerge", 3), 3),
@@ -127,7 +139,9 @@ SLOTS = [
      [(30, 12, EFFECT_ID, 0, 0, 0),
       (38, 9, EFFECT_ID, 1, 0, 0),
       (44, 9, EFFECT_ID, 2, 0, 0)],
-     [(24, 30, 2175), (46, 30, 2176)]),
+     [(15, 23, DRAW_SOUND_ID), (31, 30, 2175),
+      (39, 30, 2175), (45, 30, 2176),
+      (58, 23, RETRACT_SOUND_ID)]),
     # 13 선행 연출: 옆 대기 26 + 작은 빛 1099 변이 1.
     ([(26, 24)], [(3, 10, 1099, 1, -25, -58)], []),
     # 14 어빌리티: 앞 특수 65~75 + 별빛 1118.
@@ -263,7 +277,11 @@ def build_obs(source_frames, emerges):
          (44, 9, EFFECT_ID, 2, 0, 0)], attack_effects
     attack_sounds = [(r[0], r[1], r[3])
                      for r in animations[12].records if r[2] == 1]
-    assert attack_sounds == [(24, 30, 2175), (46, 30, 2176)], \
+    assert attack_sounds == [(15, 23, DRAW_SOUND_ID),
+                             (31, 30, 2175),
+                             (39, 30, 2175),
+                             (45, 30, 2176),
+                             (58, 23, RETRACT_SOUND_ID)], \
         attack_sounds
     for index, (key, side) in enumerate(selected):
         image, anchor_x, anchor_y = converted_frame(
@@ -335,10 +353,46 @@ def build_effect_obs(zip_path):
     return obs, len(selected), color_count
 
 
+def build_sounds(draw_path, retract_path):
+    """0057 원본과 그 샘플 역재생본을 검증해 돌려준다.
+
+    둘 다 RIFF/WAVE PCM 22050Hz 모노 16비트 canonical
+    형식(fmt 16바이트 + data)이며, 역재생본은 원본
+    data 샘플을 정확히 뒤집은 것이어야 한다.
+    """
+    draw = Path(draw_path).read_bytes()
+    retract = Path(retract_path).read_bytes()
+    for label, data in (("0057", draw),
+                        ("0057-reverse", retract)):
+        assert len(data) == 33296, (label, len(data))
+        assert data[:4] == b"RIFF" and data[8:12] == b"WAVE"
+        assert struct.unpack_from("<I", data, 4)[0] == \
+            len(data) - 8
+        assert data[12:16] == b"fmt "
+        assert struct.unpack_from("<I", data, 16)[0] == 16
+        fmt = struct.unpack_from("<HHIIHH", data, 20)
+        assert fmt == (1, 1, 22050, 44100, 2, 16), (label, fmt)
+        assert data[36:40] == b"data"
+        assert struct.unpack_from("<I", data, 40)[0] == \
+            len(data) - 44
+    assert draw[:44] == retract[:44]
+    samples = [draw[i:i + 2]
+               for i in range(44, len(draw), 2)]
+    assert retract[44:] == b"".join(reversed(samples))
+    return draw, retract
+
+
 def build_chr(items):
-    """살라딘2 CHR을 복제해 이름/OBS만 바꾼다(테스트용)."""
+    """살라딘2 CHR을 복제해 이름/OBS/공격만 바꾼다.
+
+    속성은 사용자 지정대로 살라딘2와 동일하고,
+    능력치는 이동 2·공격 5·방어 3·지력 1이다.
+    복제본에서 공격 주사위([6], 오프셋 460)만
+    살라딘2의 4에서 5로 바꾼다.
+    """
     data = bytearray(items["CHR/0137.chr"])
     assert len(data) == 472
+    struct.pack_into("<H", data, 460, 5)
     put_cstring(data, 196, 64, NAME)
     put_cstring(data, 260, 64, str(CHAR_ID))
     return bytes(data)
@@ -381,6 +435,10 @@ def main():
     parser.add_argument("--gif", help="칼 나오는 GIF 경로")
     parser.add_argument("--effect-zip",
                         help="1186 분홍 이펙트 PNG zip 경로")
+    parser.add_argument("--draw-sound",
+                        help="PC 원본 0057.snd 경로")
+    parser.add_argument("--retract-sound",
+                        help="0057 역재생 소리 경로")
     parser.add_argument("--pak", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--preview",
@@ -403,11 +461,24 @@ def main():
             "games/4leaf/ios-port/custom/saladin3/"
             "saladin3-pink-effect-1186-png.zip",
             "your_files/saladin3-pink-effect-1186-png.zip")
+    draw_path = Path(args.draw_sound) if args.draw_sound \
+        else find_custom_file(
+            "../ios-port/custom/saladin3/0057.snd",
+            "games/4leaf/ios-port/custom/saladin3/0057.snd",
+            "your_files/saladin2c-blade-draw-0057.snd")
+    retract_path = Path(args.retract_sound) \
+        if args.retract_sound else find_custom_file(
+            "../ios-port/custom/saladin3/0057-reverse.snd",
+            "games/4leaf/ios-port/custom/saladin3/"
+            "0057-reverse.snd",
+            "your_files/"
+            "saladin2c-blade-retract-0057-reverse.wav")
     for output in (args.out, args.preview):
         if not output:
             continue
         resolved = Path(output).resolve()
-        for input_path in (obs_path, gif_path, effect_path):
+        for input_path in (obs_path, gif_path, effect_path,
+                               draw_path, retract_path):
             assert resolved != Path(input_path).resolve() \
                 and not is_same_file(output, input_path), \
                 f"출력 경로가 입력 원본과 같음: {output}"
@@ -430,6 +501,10 @@ def main():
     effect_obs, effect_frames, effect_colors = \
         build_effect_obs(effect_path)
     items[f"OBS/{EFFECT_ID}.obs"] = effect_obs
+    draw_sound, retract_sound = build_sounds(
+        draw_path, retract_path)
+    items[f"SND/{DRAW_SOUND_ID}.snd"] = draw_sound
+    items[f"SND/{RETRACT_SOUND_ID}.snd"] = retract_sound
     portrait, portrait2x = build_portrait(source_frames)
     items[f"CardData/chm_{CHAR_ID}.gif"] = portrait
     items[f"CHM2X/chm_{CHAR_ID}.png"] = portrait2x
@@ -457,6 +532,9 @@ def main():
           f"{frame_count} frames, {color_count} colors")
     print(f"OBS/{EFFECT_ID}.obs: {len(effect_obs)} bytes, "
           f"{effect_frames} frames, {effect_colors} colors")
+    print(f"SND/{DRAW_SOUND_ID}.snd: {len(draw_sound)} bytes")
+    print(f"SND/{RETRACT_SOUND_ID}.snd: "
+          f"{len(retract_sound)} bytes")
     return 0
 
 

@@ -962,7 +962,7 @@ def validate_gif(data: bytes, expected_size=None,
 def validate_resource_content(name, data):
     """항목 확장자로 내용 형식을 검증한다(93회차).
 
-    현재 pak GIF 181·BMP 17·MP3 7·SND 96·PNG 171장이
+    현재 pak GIF 182·BMP 17·MP3 7·SND 98·PNG 172장이
     전부 통과한다. 모르는 확장자는 이름 검증만으로 둔다.
     """
     lower = name.lower()

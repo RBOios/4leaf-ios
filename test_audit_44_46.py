@@ -73,10 +73,10 @@ def main():
         f"dice.pak 없음: {pak_candidates}"
     if pak_path.exists():
         items = read_4lpk(pak_path)
-        assert len(items) == 1035
+        assert len(items) == 1037
         digest = hashlib.md5(pak_path.read_bytes()).hexdigest()
-        assert digest == "a4c069dc9e120f167cafa2d365df2725", digest
-        assert len(pak_path.read_bytes()) == 30_169_198
+        assert digest == "d0522beede237d6be6f44d3e838ff95a", digest
+        assert len(pak_path.read_bytes()) == 30_225_858
     print("test_audit_44_46: 전부 통과")
 
 

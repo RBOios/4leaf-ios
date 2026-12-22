@@ -263,7 +263,7 @@ final class SoundManager: NSObject, ObservableObject {
     }
 
     // 효과음 데이터 LRU 캐시(개수 128·바이트 32MB 상한,
-    // 전체 비움 없음). 현재 SND 96개 합계 약 4.75MB라
+    // 전체 비움 없음). 현재 SND 98개 합계 약 4.82MB라
     // 상한에 닿지 않는다(72회차).
     private func effectData(_ entry: String) -> Data? {
         // 실패한 항목은 큐 간격 계산 때마다 다시 디코딩하지
@@ -762,8 +762,8 @@ enum WavConverter {
     // RIFF/WAVE 서명과 크기, 청크 중복·잘림, 채널·샘플레이트·
     // 비트깊이를 검증하고 깨진 입력은 nil로 거부한다
     // (55·57·60·61·63회차). 원본 SND 92개(SND 59+SND2
-    // 20+SND3 13)와 커스텀 SND/309~312를 더한 dice.pak
-    // 96개가 전부 통과한다(68회차 정정).
+    // 20+SND3 13)와 커스텀 SND/309~314를 더한 dice.pak
+    // 98개가 전부 통과한다(68회차 정정).
     static func playableWav(from data: Data) -> Data? {
         guard data.count >= 44,
               data[0] == 0x52, data[1] == 0x49,
