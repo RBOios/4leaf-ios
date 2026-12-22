@@ -460,9 +460,10 @@ struct SpriteFrame {
     }
 }
 
-// OBS 꼬리 애니메이션 테이블의 한 슬롯. 프레임 레코드(type 0)와
-// 효과 OBS 스폰 레코드(type 2)를 추려 들고 있는다. 소리 등
-// 나머지 이벤트는 아직 재생하지 않는다.
+// OBS 꼬리 애니메이션 테이블의 한 슬롯. 프레임(type 0),
+// 소리(type 1), 효과 OBS 스폰(type 2) 레코드를 추려 들고
+// 있고, 종류 3/4/7 등은 rawSteps에 남긴다. 소리/효과는
+// 재생 경로에서 함께 쓴다.
 // 구조 근거는 SPRITE_DATA.md 참고.
 struct SpriteAnimation {
     struct FrameStep {
@@ -575,7 +576,14 @@ enum SpriteDecoder {
     ) -> [(base: Int, frameCount: Int, endOffset: Int)] {
         var layouts: [(base: Int, frameCount: Int,
                        endOffset: Int)] = []
-        var base = findSignature(in: data) ?? 4
+        // 가짜 서명이 앞에 있어도 진짜 스프라이트를 찾는다.
+        var base = 4
+        for candidate in signaturePositions(in: data) {
+            if spriteLayout(in: data, at: candidate) != nil {
+                base = candidate
+                break
+            }
+        }
         while layouts.count < 16 {
             guard let layout = spriteLayout(in: data, at: base)
             else { break }
@@ -600,8 +608,8 @@ enum SpriteDecoder {
     // 구조: u32 슬롯 수, 슬롯마다 i32 총 틱(-1이면 빈 슬롯),
     // u32 레코드 수, 레코드 18바이트(i16 9개:
     // 시작틱, 길이, 종류, 매개변수, 프레임/변이, dx, dy, ?, ?).
-    // 종류 0만 스프라이트 프레임이고, 나머지는 효과/소리 등
-    // 이벤트라 여기서는 버린다. 1221/1256/1097/1251처럼
+    // 종류 0은 프레임, 1은 소리, 2는 효과, 3/4/7 등은
+    // rawSteps로 파싱한다. 1221/1256/1097/1251처럼
     // 스프라이트 뒤에 896바이트(헤더 128+팔레트 768)
     // 빈 블록이 끼는 파일은 그 뒤에서 다시 시도한다.
     // 검증에 실패하면 빈 배열이다.
@@ -629,11 +637,13 @@ enum SpriteDecoder {
     private static func spriteLayout(
         in data: Data
     ) -> (frameCount: Int, endOffset: Int)? {
-        let base = findSignature(in: data) ?? 4
-        guard let layout = spriteLayout(in: data, at: base) else {
-            return nil
+        for candidate in signaturePositions(in: data) + [4] {
+            if let layout = spriteLayout(
+                in: data, at: candidate) {
+                return (layout.frameCount, layout.endOffset)
+            }
         }
-        return (layout.frameCount, layout.endOffset)
+        return nil
     }
 
     private static func spriteLayout(
@@ -738,17 +748,22 @@ enum SpriteDecoder {
         return result
     }
 
-    private static func findSignature(in data: Data) -> Int? {
-        guard data.count >= signature.count else { return nil }
+    private static func signaturePositions(
+        in data: Data
+    ) -> [Int] {
+        guard data.count >= signature.count else { return [] }
+        var positions: [Int] = []
         for start in 0...(data.count - signature.count) {
             var matched = true
-            for j in 0..<signature.count where data[start + j] != signature[j] {
+            for j in 0..<signature.count
+            where data[start + j] != signature[j] {
                 matched = false
                 break
             }
-            if matched { return start }
+            if matched { positions.append(start) }
+            if positions.count >= 16 { break }
         }
-        return nil
+        return positions
     }
 
     private static func decodeSprite(in data: Data, at base: Int,
@@ -2554,6 +2569,14 @@ enum SaveStore {
                            errorMessage: "저장 파일을 읽을 수 없어")
     }
 
+    // 본 세이브 검증 실패 때 백업을 따로 읽는다(60회차).
+    static func loadBackup(slot: Int) -> GameSaveSnapshot? {
+        guard let url = fileURL(slot: slot, backup: true),
+              FileManager.default.fileExists(atPath: url.path)
+        else { return nil }
+        return try? decode(url)
+    }
+
     @discardableResult
     static func delete(slot: Int) -> Bool {
         // 본 파일·백업·백업 임시 파일을 전부 지우고,
@@ -3730,6 +3753,7 @@ struct BoardView: View {
     @State private var pendingGuestAction = false
     @State private var gameChatText = ""
     @State private var gameChatAllyOnly = false
+    @State private var showingExitConfirm = false
     @State private var pendingRoomMessages: [RoomMessage] = []
     // 카메라. viewSize는 무대 설계 크기 기준 보드 뷰포트다.
     @State private var viewSize: CGSize = .zero
@@ -3877,6 +3901,14 @@ struct BoardView: View {
         }
         .toolbar(.hidden, for: .navigationBar)
         .navigationBarBackButtonHidden(true)
+        .alert(
+            "방 대전을 나갈까? 재입장 정보가 지워져.",
+            isPresented: $showingExitConfirm) {
+            Button("나가기", role: .destructive) {
+                dismiss()
+            }
+            Button("취소", role: .cancel) {}
+        }
         // 파티 선택은 원작 방 화면 전체 구도라 시트로 띄우면
         // 아이패드에서 가운데 작은 창+검은 여백이 된다.
         // 전체 화면으로 띄워 FourLeafStage가 아이폰/아이패드
@@ -4012,7 +4044,11 @@ struct BoardView: View {
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(.white)
                 Button {
-                    dismiss()
+                    if isRoomGame {
+                        showingExitConfirm = true
+                    } else {
+                        dismiss()
+                    }
                 } label: {
                     ZStack {
                         if store.uiImage(entry: "IMG/menu.bmp") == nil {
@@ -6027,24 +6063,16 @@ struct BoardView: View {
     private func battlePanel(engine: GameEngine, player: Int,
                              context: BattleContext) -> some View {
         if context.stage == .defenderRoll {
+            // 방어 측 카드 선택은 후공 ROLL에 붙어 있다.
+            // 왼쪽 선공은 이미 자동으로 재생된 뒤다.
             Text(player == localPlayerID
-                 ? "\(engine.players[player].displayName) · ROLL을 눌러"
+                 ? "\(engine.players[player].displayName) · BATTLE 화면에서 카드를 고르고 ROLL을 눌러"
                  : "\(engine.players[player].displayName) 전투 차례")
                 .font(.system(size: 13))
                 .foregroundStyle(.white)
         } else if context.stage == .response {
             Text("전투 합계 \(context.attackTotal) vs \(context.defenseTotal)")
                 .font(.system(size: 13, weight: .bold))
-                .foregroundStyle(.white)
-        } else if player != context.attacker {
-            // 방어 측 카드 제출은 굴림이 아니다. 확인을 누르면
-            // 왼쪽(덮친 쪽)이 알아서 선공하고, 방어 측 ROLL은
-            // 그다음 단계에서 따로 누른다. 플레이어가 ROLL을
-            // 눌러 CPU 선공을 대신 굴려주게 하지 않는다.
-            Text(player == localPlayerID
-                 ? "\(engine.players[player].displayName) · 전투 카드를 고르고 확인을 눌러"
-                 : "\(engine.players[player].displayName) 전투 카드 결정 중")
-                .font(.system(size: 13))
                 .foregroundStyle(.white)
         } else {
             Text(player == localPlayerID
@@ -6242,19 +6270,24 @@ struct BoardView: View {
 
     // 결정 입력의 진입점. 방 대전 게스트는 직접 적용하지 않고
     // 호스트에게 요청만 보낸다. 호스트/오프라인은 여기서 적용한다.
-    private func apply(_ action: GameAction) {
-        guard !isAnimating, engine != nil else { return }
+    @discardableResult
+    private func apply(_ action: GameAction) -> Bool {
+        guard !isAnimating, engine != nil else {
+            saveError = "연출 중에는 사용할 수 없어."
+            return false
+        }
         if isRoomGame, !room.isHost {
             guard room.isConnected, !pendingGuestAction,
-                  engine?.currentPlayer == localPlayerID else { return }
+                  engine?.currentPlayer == localPlayerID
+            else { return false }
             pendingGuestAction = true
             GameLogStore.record(
                 "방 행동 요청: localPlayer=\(localPlayerID) "
                     + "action=\(String(describing: action))")
             room.requestAction(action)
-            return
+            return true
         }
-        applyAuthoritative(action, broadcast: isRoomGame)
+        return applyAuthoritative(action, broadcast: isRoomGame)
     }
 
     // 엔진에 행동을 적용하고 연출을 재생한다. 받아들여지지 않은
@@ -6974,6 +7007,18 @@ struct BoardView: View {
             battleScreen?.rollingSide = side
             let finalRolls = side == 0
                 ? presentation.rolls : presentation.secondaryRolls
+            // 방어 측 발키리 카드로 후공 주사위가 늘어난
+            // 경우 자리표시 개수를 최종 개수에 맞춘다.
+            if side == 0,
+               battleScreen?.attackDice.count != finalRolls.count {
+                battleScreen?.attackDice = Array(
+                    repeating: 1, count: finalRolls.count)
+            }
+            if side == 1,
+               battleScreen?.defenseDice.count != finalRolls.count {
+                battleScreen?.defenseDice = Array(
+                    repeating: 1, count: finalRolls.count)
+            }
             // 철가면 Destroy/데미안 Block/흑태자 GS 고정
             // 주사위는 개별 굴림을 건너뛰고 전부 6으로
             // 한꺼번에 확정된다(Dice.dll 고정 플래그).
@@ -8116,11 +8161,9 @@ struct BoardView: View {
         // 사람끼리 전투면 누른 순간 ABILITY 칸이 누른 사람
         // 체스맨으로 바뀐다. 상대 차례가 됐다는 이유만으로는
         // 바뀌지 않는다.
-        // 방어 측 카드 확인은 ROLL이 아니므로 ABILITY 칸도
-        // 아직 공격 측 체스맨을 그대로 보여준다. 방어 측이
-        // 실제로 ROLL을 누르는 defenderRoll 단계에서 바뀐다.
-        if !isDefenderCardDecision(engine),
-           initialBattleAbilityPlayerID(
+        // 방어 측이 후공 ROLL을 누르는 순간 ABILITY 칸이
+        // 방어 측 체스맨으로 바뀐다.
+        if initialBattleAbilityPlayerID(
             engine: engine, attacker: context.attacker,
             defender: context.defenderPlayer,
             stage: context.stage, decisionPlayer: player) != nil {
@@ -8164,21 +8207,13 @@ struct BoardView: View {
             = engine.phase {
             if player == localPlayerID, canDecide, !isAnimating {
                 let cards = engine.battleCards(player: player)
-                if context.stage == .preRoll {
-                    // 방어 측 카드 결정은 굴림이 아니다. 왼쪽
-                    // (덮친 쪽) 공개가 먼저 나오고, 방어 측
-                    // ROLL은 그다음 단계에서 따로 누른다.
-                    if player != context.attacker {
-                        return cards.isEmpty
-                            ? "카드 없이 진행"
-                            : "카드를 고르고 확인"
-                    }
+                if context.stage == .preRoll
+                    || context.stage == .defenderRoll {
+                    // 공격 측은 선공, 방어 측은 왼쪽 공개 뒤
+                    // 후공이다. 양쪽 다 카드 선택+ROLL 한 번이다.
                     return cards.isEmpty
                         ? "ROLL을 눌러"
                         : "카드를 고르고 ROLL을 눌러"
-                }
-                if context.stage == .defenderRoll {
-                    return "ROLL을 눌러"
                 }
                 return cards.isEmpty
                     ? "ROLL을 눌러 결과 보기"
@@ -8383,7 +8418,6 @@ struct BoardView: View {
                 // 나온다(빌드 #49: 주사위가 ROLL 뒤에 가려짐).
                 if entryElapsed >= 0.08,
                    !battle.rollPressed,
-                   !isDefenderCardDecision(engine),
                    isAwaitingBattle(engine),
                    battle.resultWinSide == nil,
                    battle.attackingSide == nil,
@@ -9438,22 +9472,10 @@ struct BoardView: View {
         }
     }
 
-    // 방어 측이 전투 카드를 제출하는 단계인지. 이 단계는
-    // 굴림이 아니다. 원본은 양쪽이 굴리기 전에 전투 카드를
-    // 제출하고(Dice.dll 0x10cf0) 왼쪽이 먼저 공개되므로,
-    // 방어 측은 카드만 확인하고 왼쪽 선공은 자동으로
-    // 재생된다. 방어 측 ROLL은 왼쪽 공개 뒤 defenderRoll
-    // 단계에서 따로 누른다.
-    private func isDefenderCardDecision(
-        _ engine: GameEngine
-    ) -> Bool {
-        guard case .awaitingBattle(let player, let context)
-                = engine.phase
-        else { return false }
-        return context.stage == .preRoll
-            && player != context.attacker
-    }
-
+    // 전투 ROLL 버튼. 방어 측 카드 선택은 후공 ROLL
+    // (defenderRoll)에 붙어 있어 "카드 없이 확인" 같은
+    // 확인 단계가 없다. CPU가 덮치면 플레이어 입력 없이
+    // 왼쪽 선공이 자동으로 재생된다(2026-12-22 실기기).
     @ViewBuilder
     private func battleRollButton(_ battle: BattleScreenState,
                                   engine: GameEngine) -> some View {
@@ -9463,45 +9485,23 @@ struct BoardView: View {
             else { return false }
             return player == localPlayerID
         }()
-        let defenderCardDecision = isDefenderCardDecision(engine)
         Button {
             if canRoll {
                 battleRollPressed()
             }
         } label: {
-            if defenderCardDecision {
-                // ROLL 그림을 쓰지 않는다. 이 버튼은 방어 측
-                // 카드 확인일 뿐, 왼쪽 선공 굴림이 아니다.
-                Text(selectedBattleCardID == nil
-                     ? "카드 없이 확인" : "카드 확인")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 10)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(Color(red: 0.08, green: 0.08, blue: 0.16)))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8)
-                            .stroke(Color.white,
-                                    lineWidth: 1))
-            } else {
-                // 원본 전투 ROLL(eventRoll1.spr)은 눌렀을 때와
-                // 비활성 때 모두 색이 그대로다. 눌림 축소도,
-                // 투명도 감소도, 기본 버튼 스타일의 눌림 흐림도
-                // 적용하지 않는다. 입력만 막는다.
-                RollButtonImage(kind: .battle,
-                                    animated: canRoll)
-            }
+            // 원본 전투 ROLL(eventRoll1.spr)은 눌렀을 때와
+            // 비활성 때 모두 색이 그대로다. 눌림 축소도,
+            // 투명도 감소도, 기본 버튼 스타일의 눌림 흐림도
+            // 적용하지 않는다. 입력만 막는다.
+            RollButtonImage(kind: .battle,
+                                animated: canRoll)
         }
         .buttonStyle(UndimmedButtonStyle())
         .allowsHitTesting(canRoll)
-        .accessibilityLabel(defenderCardDecision
-            ? "전투 카드 확인" : "전투 주사위 굴리기")
+        .accessibilityLabel("전투 주사위 굴리기")
         .accessibilityHint(canRoll
-            ? (defenderCardDecision
-               ? "전투 카드를 확인하면 왼쪽이 먼저 공격한다"
-               : "전투 주사위를 굴린다")
+            ? "전투 주사위를 굴린다"
             : "지금은 굴릴 수 없어")
     }
 
@@ -9663,6 +9663,17 @@ struct BoardView: View {
         return cameraOffset(for: center, scaleValue: scale)
     }
 
+    private func legacyDefenderPreRollAction(
+        _ engine: GameEngine
+    ) -> GameAction? {
+        guard case .awaitingBattle(let player, let context)
+                = engine.phase,
+              context.stage == .preRoll,
+              player != context.attacker
+        else { return nil }
+        return .passBattle
+    }
+
     private func runComputerTurns() async {
         // 방 대전에서는 호스트만 컴퓨터를 굴려 전파한다.
         guard !isRoomGame || room.isHost else { return }
@@ -9674,10 +9685,14 @@ struct BoardView: View {
             }
         }
         // 연출 재생 중에는 멈추고, 끝나면 task가 다시 돌아 이어간다.
+        // 구버전 저장에서 방어 측 카드 결정(preRoll)에 멈춰
+        // 있으면 플레이어 확인 없이 자동으로 왼쪽 선공을
+        // 재생한다. 방어 측 카드는 후공 ROLL에서 낼 수 있다.
         while !isAnimating, let current = engine,
               let player = current.currentPlayer,
-              current.players[player].kind == .computer,
-              let action = current.computerAction() {
+              let action = legacyDefenderPreRollAction(current)
+                ?? (current.players[player].kind == .computer
+                    ? current.computerAction() : nil) {
             try? await Task.sleep(nanoseconds: 200_000_000)
             if Task.isCancelled || isAnimating { return }
             let before = engine?.nextEventID ?? 0
@@ -9733,31 +9748,118 @@ struct BoardView: View {
 
     private func resumeGame(slot: Int, graph: RouteGraph) {
         let summary = SaveStore.load(slot: slot)
-        guard let snapshot = summary.snapshot else {
+        guard var snapshot = summary.snapshot else {
             loadError = summary.errorMessage
                 ?? "이어할 저장이 없어"
             return
         }
-        guard snapshot.mapID == info.id else {
-            loadError = "이 슬롯은 다른 맵의 저장이야"
-            return
+        var usedBackup = summary.errorMessage != nil
+        func check(
+            _ candidate: GameSaveSnapshot
+        ) -> String? {
+            if candidate.mapID != info.id {
+                return "이 슬롯은 다른 맵의 저장이야"
+            }
+            if !candidate.archiveFingerprint.isEmpty,
+               let current = store.archive?.fingerprint,
+               candidate.archiveFingerprint != current {
+                return "저장할 때와 dice.pak이 달라. 같은 dice.pak으로 불러와줘."
+            }
+            return candidate.validationError(
+                currentGraph: graph,
+                chessmanCatalog: store.chessmen(),
+                cardCatalog: store.cardPool(),
+                placedKeepers: store.placedMonsterKeepers(
+                    mapID: candidate.mapID))
         }
-        if !snapshot.archiveFingerprint.isEmpty,
-           let current = store.archive?.fingerprint,
-           snapshot.archiveFingerprint != current {
-            loadError = "저장할 때와 dice.pak이 달라. 같은 dice.pak으로 불러와줘."
-            return
+        if let error = check(snapshot) {
+            // 본 세이브 검증 실패 시에도 백업을 시도한다.
+            if let backup = SaveStore.loadBackup(slot: slot),
+               check(backup) == nil {
+                snapshot = backup
+                usedBackup = true
+            } else {
+                loadError = error
+                return
+            }
         }
-        if let error = snapshot.validationError(
-            currentGraph: graph,
-            chessmanCatalog: store.chessmen(),
-            cardCatalog: store.cardPool(),
-            placedKeepers: store.placedMonsterKeepers(
-                mapID: snapshot.mapID)) {
-            // 깨진/맞지 않는 저장은 지우지 않고 이유만 보여준다.
-            loadError = error
-            return
+        // 구세이브 successMask nil 복원(59회차 2번).
+        // players가 private(set)이라 직접 못 채우므로
+        // JSON 왕복으로 members의 빠진 마스크만 카탈로그
+        // 값으로 넣는다. 왕복 뒤 체크섬(RNG 포함)과
+        // 검증이 그대로일 때만 채택하고, 아니면 원본을 쓴다.
+        func restoringSuccessMasks(
+            _ candidate: GameSaveSnapshot
+        ) -> GameSaveSnapshot {
+            let catalog = Dictionary(
+                store.chessmen().compactMap { chessman in
+                    chessman.successMask.map {
+                        (chessman.id, $0)
+                    }
+                },
+                uniquingKeysWith: { first, _ in first })
+            func hasMissingMask(
+                _ target: GameSaveSnapshot
+            ) -> Bool {
+                target.engine.players.contains {
+                    $0.roster.contains {
+                        $0.successMask == nil
+                            && catalog[$0.id] != nil
+                    }
+                }
+            }
+            guard hasMissingMask(candidate),
+                  let data = try? JSONEncoder()
+                      .encode(candidate),
+                  var root = (try? JSONSerialization
+                      .jsonObject(with: data))
+                      as? [String: Any],
+                  var engineObject = root["engine"]
+                      as? [String: Any],
+                  var players = engineObject["players"]
+                      as? [[String: Any]]
+            else { return candidate }
+            for playerIndex in players.indices {
+                guard var units = players[playerIndex]["units"]
+                        as? [[String: Any]] else { continue }
+                for unitIndex in units.indices {
+                    guard var members =
+                            units[unitIndex]["members"]
+                            as? [[String: Any]]
+                    else { continue }
+                    for memberIndex in members.indices
+                    where members[memberIndex]["successMask"]
+                            == nil
+                        || members[memberIndex]["successMask"]
+                            is NSNull {
+                        if let id = (members[memberIndex]["id"]
+                                        as? NSNumber)?.intValue,
+                           let mask = catalog[id] {
+                            members[memberIndex]["successMask"]
+                                = mask
+                        }
+                    }
+                    units[unitIndex]["members"] = members
+                }
+                players[playerIndex]["units"] = units
+            }
+            engineObject["players"] = players
+            root["engine"] = engineObject
+            guard let patchedData = try? JSONSerialization
+                      .data(withJSONObject: root),
+                  var patched = try? JSONDecoder().decode(
+                      GameSaveSnapshot.self, from: patchedData)
+            else { return candidate }
+            patched.savedAt = candidate.savedAt
+            patched.elapsedSeconds = candidate.elapsedSeconds
+            guard patched.engine.syncChecksum
+                    == candidate.engine.syncChecksum,
+                  check(patched) == nil,
+                  !hasMissingMask(patched)
+            else { return candidate }
+            return patched
         }
+        snapshot = restoringSuccessMasks(snapshot)
         engine = snapshot.engine
         saveSlot = slot
         lastBudget = snapshot.budget
@@ -9779,10 +9881,12 @@ struct BoardView: View {
                        elapsedSeconds: snapshot.elapsedSeconds)
         winOverlayStartedAt = nil
         winOverlayWinner = nil
-        if let errorMessage = summary.errorMessage {
+        if usedBackup {
+            let message = summary.errorMessage
+                ?? "저장이 깨져 백업으로 불러왔어"
             GameLogStore.record(
-                "이어하기 백업 사용: 슬롯 \(slot) \(errorMessage)")
-            saveError = errorMessage
+                "이어하기 백업 사용: 슬롯 \(slot) \(message)")
+            saveError = message
         }
         GameLogStore.record(
             "이어하기 시작: 슬롯 \(slot) 맵 id=\(info.id) "
@@ -10933,7 +11037,7 @@ struct CardHandView: View {
     let engine: GameEngine
     var player: Int = 0
     let unit: Int
-    let onAction: (GameAction) -> Void
+    let onAction: (GameAction) -> Bool
 
     @State private var wingSteps = 6
     @State private var fourSteps = 2
@@ -11002,10 +11106,11 @@ struct CardHandView: View {
                             }
                             Spacer()
                             Button("사용") {
-                                onAction(.useCard(
+                                if onAction(.useCard(
                                     cardID: card.id, unit: unit,
-                                    parameter: parameter(for: card)))
-                                dismiss()
+                                    parameter: parameter(for: card))) {
+                                    dismiss()
+                                }
                             }
                             .buttonStyle(.borderedProminent)
                             .disabled(!engine.canUseCard(
@@ -11041,7 +11146,7 @@ struct AbilityView: View {
     let engine: GameEngine
     var player: Int = 0
     let unit: Int
-    let onAction: (GameAction) -> Void
+    let onAction: (GameAction) -> Bool
 
     @State private var warpSteps = 3
 
@@ -11110,10 +11215,11 @@ struct AbilityView: View {
                                    backwardAvailable <= 0 {
                                     return
                                 }
-                                onAction(.useAbility(
+                                if onAction(.useAbility(
                                     memberID: member.id, unit: unit,
-                                    parameter: value))
-                                dismiss()
+                                    parameter: value)) {
+                                    dismiss()
+                                }
                             }
                             .buttonStyle(.borderedProminent)
                             .disabled(!engine.canUseAbility(
@@ -11884,13 +11990,21 @@ struct PartySelectionView: View {
                         PartyRules.isValid(
                             roster: $0, budget: effectiveBudget)
                     }) else { return }
-                    while humanAvatars.count < humanCount {
-                        humanAvatars.append(avatarIndex)
+                    if roomMode {
+                        // 한 기기 다인전 아바타 목록을 방
+                        // 확정으로 잘라내지 않는다(58회차).
+                        if humanAvatars.indices.contains(0) {
+                            avatarIndex = humanAvatars[0]
+                        }
+                    } else {
+                        while humanAvatars.count < humanCount {
+                            humanAvatars.append(avatarIndex)
+                        }
+                        humanAvatarIndicesRaw = Array(
+                            humanAvatars.prefix(humanCount))
+                            .map(String.init)
+                            .joined(separator: ",")
                     }
-                    humanAvatarIndicesRaw = Array(
-                        humanAvatars.prefix(humanCount))
-                        .map(String.init)
-                        .joined(separator: ",")
                     onStart(rosters,
                             effectiveBudget, playerCount,
                             humanCount, slot)

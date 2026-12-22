@@ -38,7 +38,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from dice_parse import parse_mve  # noqa: E402
+from dice_parse import parse_dmp, parse_mve  # noqa: E402
 from extract_pak import read_pak  # noqa: E402
 
 
@@ -163,8 +163,10 @@ def encounter_at_start(opponents, peace, forced=False,
 
 def test_duplicate_coords_exist():
     here = Path(__file__).parent
-    candidates = [here.parents[1] / "extracted/4LEAF/Dice/DMP.pak",
-                  here.parents[2] / "extracted/4LEAF/Dice/DMP.pak"]
+    # 원본은 4leaf/extracted다(repo: here.parent,
+    # ios-port/tools: here.parents[1]).
+    candidates = [here.parent / "extracted/4LEAF/Dice/DMP.pak",
+                  here.parents[1] / "extracted/4LEAF/Dice/DMP.pak"]
     pak = next((c for c in candidates if c.exists()), None)
     if pak is None:
         return  # 게임 데이터 없는 환경에서는 건너뛴다
@@ -195,8 +197,8 @@ def test_placed_monsters_in_dmo():
     있는 몬스터가 실제로 많아야 씨딩이 의미 있다.
     """
     here = Path(__file__).parent
-    candidates = [here.parents[1] / "extracted/4LEAF/Dice",
-                  here.parents[2] / "extracted/4LEAF/Dice"]
+    candidates = [here.parent / "extracted/4LEAF/Dice",
+                  here.parents[1] / "extracted/4LEAF/Dice"]
     base = next((c for c in candidates if c.exists()), None)
     if base is None:
         return
@@ -305,8 +307,10 @@ def test_gap_edges_in_original_mve():
     두 번 사라지는 버그가 된다.
     """
     here = Path(__file__).parent
-    candidates = [here.parents[1] / "extracted/4LEAF/Dice/DMP.pak",
-                  here.parents[2] / "extracted/4LEAF/Dice/DMP.pak"]
+    # 원본은 4leaf/extracted다(repo: here.parent,
+    # ios-port/tools: here.parents[1]).
+    candidates = [here.parent / "extracted/4LEAF/Dice/DMP.pak",
+                  here.parents[1] / "extracted/4LEAF/Dice/DMP.pak"]
     pak = next((c for c in candidates if c.exists()), None)
     if pak is None:
         return
@@ -608,8 +612,11 @@ def test_placed_monster_victory_stops_movement():
     assert resume_after_keeper_victory(
         1, 4, movement_start=True) == 4
     # Swift 본체도 owner로 가르지 않는다.
-    engine = (Path(__file__).parent / "GameEngine.swift").read_text(
-        encoding="utf-8")
+    here = Path(__file__).parent
+    engine_path = here / "GameEngine.swift"
+    if not engine_path.exists():
+        engine_path = here.parents[1] / "repo/GameEngine.swift"
+    engine = engine_path.read_text(encoding="utf-8")
     assert "상대가 소환해 말판에 세운 키퍼도" in engine
     assert ".owner == -1, resume != nil" not in engine
 
@@ -652,8 +659,10 @@ def test_mve_link_node_full_numbering():
     합류 좌표가 맞는다(원본 맵 25개 전수).
     """
     here = Path(__file__).parent
-    candidates = [here.parents[1] / "extracted/4LEAF/Dice/DMP.pak",
-                  here.parents[2] / "extracted/4LEAF/Dice/DMP.pak"]
+    # 원본은 4leaf/extracted다(repo: here.parent,
+    # ios-port/tools: here.parents[1]).
+    candidates = [here.parent / "extracted/4LEAF/Dice/DMP.pak",
+                  here.parents[1] / "extracted/4LEAF/Dice/DMP.pak"]
     pak = next((c for c in candidates if c.exists()), None)
     if pak is None:
         return
@@ -721,7 +730,7 @@ def test_panel_hides_dice_results():
     here = Path(__file__).parent
     app_path = here / "FourLeafApp.swift"
     if not app_path.exists():
-        app_path = here.parents[2] / "repo/FourLeafApp.swift"
+        app_path = here.parents[1] / "repo/FourLeafApp.swift"
     app = app_path.read_text(encoding="utf-8")
     assert "static func panelDisplayText" in app
     assert "Self.panelDisplayText(bannerText" in app

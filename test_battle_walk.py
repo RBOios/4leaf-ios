@@ -200,7 +200,8 @@ def test_battle_roll_split_reveal():
     if app is None or engine is None:
         return
     assert "case preRoll, defenderRoll, response" in engine
-    assert "hasUsableBattleCard(player: defender" in engine
+    # 방어 측 카드 결정이 왼쪽 선공을 막지 않는다.
+    assert "hasUsableBattleCard(player: defender" not in engine
     assert "logBattleRoll(context: context, side: 0)" in engine
     assert "context.stage = .defenderRoll" in engine
     assert "logBattleRoll(context: context, side: 1)" in engine
@@ -210,26 +211,24 @@ def test_battle_roll_split_reveal():
     # 공개 뒤에만 붙는다.
     assert "presentation.battleRollSide.map { [$0] }" in app
     assert "if sides.contains(1) {" in app
-    # 방어 측 카드 결정은 굴림 프롬프트와 구분한다.
-    # 2026-12-22 실기기: CPU(마리아)가 덮쳤고 방어 측에
-    # 발키리의창이 있어 카드 결정 단계에서 멈췄는데, 하단
-    # 패널과 ROLL 그림이 "카드를 고르고 ROLL을 눌러"로
-    # 떠 플레이어가 ROLL을 눌러 CPU 선공을 굴려줘야 하는
-    # 것처럼 보였다. 카드 확인 버튼으로 분리하고 ROLL 위
-    # 주사위도 그 단계에서는 숨긴다. 확인 뒤 왼쪽 공개가
-    # 자동으로 재생되고, 방어 측 ROLL은 그다음이다.
-    assert "카드를 고르고 확인" in app
-    assert "isDefenderCardDecision" in app
-    assert "전투 카드를 고르고 확인을 눌러" in app
-    assert "카드 없이 확인" in app
-    assert "카드 확인" in app
-    assert "!isDefenderCardDecision(engine)" in app
+    # 방어 측 카드 결정은 후공 ROLL(defenderRoll)에 붙어
+    # 있다. 2026-12-22 실기기: CPU(하이델룬)가 덮쳤는데
+    # "카드 없이 확인" 버튼에서 멈춰 선공 CPU가 공격하지
+    # 않았다. 확인 단계 자체를 없애고, 공격 측 결정 즉시
+    # 왼쪽 공개가 자동으로 재생되며, 방어 측은 그 뒤
+    # 카드 선택+ROLL 한 번으로 후공한다.
+    assert "카드 없이 확인" not in app.replace(
+        '\"카드 없이 확인\" 같은', "")
+    assert "isDefenderCardDecision" not in app
+    assert "case .preRoll, .defenderRoll:" in engine
+    assert "legacyDefenderPreRollAction" in app
+    assert "defenderValkyrieDiceApplied" in engine
     # 빌드 #100 컴파일 오류 회귀 방지: @ViewBuilder는 Bool
     # 헬퍼가 아니라 some View를 돌려주는 battleRollButton에
     # 붙어야 한다. let 선언 뒤 Button만 있는 본문은
     # ViewBuilder 없이는 opaque return type을 정하지 못한다.
     assert "@ViewBuilder\n    private func battleRollButton" in app
-    assert "@ViewBuilder\n    // 방어 측이 전투 카드" not in app
+    assert "@ViewBuilder\n    // 전투 ROLL 버튼" not in app
 
 
 def battle_sequence(local, attacker, defender):
@@ -1242,9 +1241,8 @@ def test_chroma_argument_compiles():
     # 호출은 있는데 chroma 인자가 없어 컴파일이 깨졌다.
     # chroma 열거형을 정식으로 지원한다. 갈색 경로는
     # 쓰는 자원이 없어 45회차에 지웠다.
-    app = open(os.path.join(
-        os.path.dirname(os.path.abspath(__file__)),
-        "FourLeafApp.swift"), encoding="utf-8").read()
+    app = _swift_source("FourLeafApp.swift")
+    assert app is not None
     assert "enum DiceChromaKey" in app
     for case in ("case green", "case red",
                  "case purple"):
@@ -1278,8 +1276,9 @@ def test_guard_trailing_closure_compiles():
     here = os.path.dirname(os.path.abspath(__file__))
     for name in ("GameEngine.swift", "Multiplayer.swift",
                  "FourLeafApp.swift", "SoundManager.swift"):
-        lines = open(os.path.join(here, name),
-                     encoding="utf-8").read().splitlines()
+        source = _swift_source(name)
+        assert source is not None, name
+        lines = source.splitlines()
         for i, line in enumerate(lines):
             if not re.search(r"\bguard\b", line):
                 continue
@@ -1299,8 +1298,8 @@ def test_guard_trailing_closure_compiles():
                 depth += text.count("(") - text.count(")")
                 if "else" in text and depth <= 0:
                     break
-    engine = open(os.path.join(here, "GameEngine.swift"),
-                  encoding="utf-8").read()
+    engine = _swift_source("GameEngine.swift")
+    assert engine is not None
     assert "let skipKey =" not in engine
     assert "let skipEncounterKey =" in engine
 

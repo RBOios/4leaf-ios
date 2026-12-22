@@ -13,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 from dice_parse import parse_chr, read_pak  # noqa: E402
 
-HERE = Path(__file__).parent
+HERE = Path(__file__).resolve().parent
 
 
 def dice_dir():
@@ -216,7 +216,10 @@ def test_join_merge():
 
 
 def test_swift_source():
-    engine = (HERE / "GameEngine.swift").read_text()
+    engine_path = HERE / "GameEngine.swift"
+    if not engine_path.exists():
+        engine_path = HERE.parents[1] / "repo/GameEngine.swift"
+    engine = engine_path.read_text()
     needles = [
         "isSelectable", "teleportMovement", "escapeJailForMovement",
         "mergeEffects", "skipEncounterKey", "gaugeCharged",

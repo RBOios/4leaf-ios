@@ -1144,6 +1144,11 @@ struct BattleContext: Equatable, Codable {
     // 후퇴 중 키퍼와 걸린 전투인지. 이긴 뒤 같은 칸 상대와
     // 새 전투를 걸지 않는다. 구버전 저장에는 없어 옵셔널이다.
     var retreatingBattle: Bool? = nil
+    // 방어 측 발키리 추가 주사위를 이미 굴렸는지. 방어 측
+    // 카드 결정은 후공 ROLL 단계라, 카드 발키리는 오른쪽
+    // 공개 시점에 추가 주사위를 굴린다. 구버전 저장에는
+    // 없어 옵셔널이다.
+    var defenderValkyrieDiceApplied: Bool? = nil
 
     var defenderLabel: String { keeperName ?? "상대" }
     var attackerHasFixedDice: Bool { attackerFixedDice ?? false }
@@ -1561,6 +1566,7 @@ struct GameEngine {
                 + ":rolls=\(context.attackRolls)/\(context.defenseRolls)"
                 + ":\(context.attackTotal):\(context.defenseTotal)"
                 + ":valk=\(context.attackerValkyrie)/\(context.defenderValkyrie)"
+                + "/\(context.defenderValkyrieDiceApplied ?? false)"
                 + ":boom=\(context.selfDestructBy ?? -1)"
                 + ":used=\(used):fx=\(triggered)"
                 + ":sub=\(submitted):subID=\(submittedIDs)"
@@ -1574,7 +1580,12 @@ struct GameEngine {
                 + ":pendingGauge=\((context.pendingGaugeCharges ?? [:]).sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ","))"
                 + ":applied=\((context.appliedBattleCardIDs ?? [:]).sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ","))"
                 + ":fixedCancel=\(context.fixedDiceCancelled ?? false)"
-                + ":gaugeLock=\(context.gaugePendingLocked ?? false)")
+                + ":gaugeLock=\(context.gaugePendingLocked ?? false)"
+                + ":moveStart=\(context.movementStartBattle ?? false)"
+                + ":retreatBattle=\(context.retreatingBattle ?? false)"
+                + ":nullifiedBy=\(context.nullifiedBy ?? -1)"
+                + ":support=\(context.attackSupportTotal ?? -1)"
+                + "/\(context.defenseSupportTotal ?? -1)")
         case .finished(let winner):
             parts.append("phase=finished:\(winner)")
         }
@@ -1659,6 +1670,8 @@ struct GameEngine {
         parts.append(
             "battleLoserCont=[\(continuationText(battleLoserContinuation ?? []))]")
         parts.append("warpChain=\(consecutiveWarpCount ?? 0)")
+        parts.append("stepGauge=\(pendingStepGaugeCharge ?? false)"
+            + ":landChain=\(landChainCount ?? 0)")
         parts.append("resume=\(battleResumeMovement ?? -1)"
             + ":\(battleResumeChargesGauge ?? false)"
             + ":branch=\(branchChargesGauge ?? false)"
@@ -1739,7 +1752,14 @@ struct GameEngine {
                 - graph.stepCost(
                     from: players[player].position,
                     to: options[choice])
-            if branchTeleport == true {
+            // 구버전 저장의 텔레포트 분기는 branchTeleport가
+            // 없어 일반 이동으로 바뀌었다. 게이지 미충전
+            // 분기에서 잔여가 4칸을 넘으면 날개/순간이동
+            // 계열뿐이라 텔레포트로 취급한다(59회차).
+            if branchTeleport == true
+                || (branchTeleport == nil
+                    && branchChargesGauge == false
+                    && remaining > 4) {
                 branchTeleport = nil
                 teleportStep(player: player, to: options[choice],
                              remainingSteps: remainingAfter,
@@ -1864,6 +1884,19 @@ struct GameEngine {
         return true
     }
 
+    // 주사위 +N 효과가 상한/아마게돈 반감 뒤에도 실제로
+    // 개수를 늘리는지(52·59회차). 홀수 개수에 +1은 반감
+    // 올림에서 이득이 없어 카드/게이지만 소모된다.
+    func diceCountGain(player: Int, base: Int, cap: Int,
+                       added: Int) -> Bool {
+        func effective(_ raw: Int) -> Int {
+            let capped: Int = max(0, min(cap, raw))
+            return armageddonAffects(player: player)
+                ? (capped + 1) / 2 : capped
+        }
+        return effective(base + added) > effective(base)
+    }
+
     // UI가 카드 버튼 활성화 여부를 판단하는 기준. 엔진 검증과 같은 규칙이다.
     func canUseCard(player: Int, card: CardKind, unit: Int? = nil) -> Bool {
         guard case .awaitingRoll(let current) = phase, current == player,
@@ -1902,9 +1935,15 @@ struct GameEngine {
                 unit: unitState, kind: .peace, turns: 5, magnitude: 1,
                 sourceMemberID: unitState.leader.id)
         case .goddessShoes:
-            return effectWouldApply(
-                unit: unitState, kind: .goddessShoes, turns: 3,
-                magnitude: 1, sourceMemberID: unitState.leader.id)
+            let moveBase: Int = unitState.moveDiceCount
+                + unitState.effectMagnitude(.moveDice)
+                + unitState.effectMagnitude(.goddessShoes)
+            return diceCountGain(player: player, base: moveBase,
+                                 cap: 4, added: 1)
+                && effectWouldApply(
+                    unit: unitState, kind: .goddessShoes, turns: 3,
+                    magnitude: 1,
+                    sourceMemberID: unitState.leader.id)
         case .armageddon:
             // 이미 걸려 있으면 재발동으로 남은 횟수/사용자를
             // 덮어쓰지 않는다.
@@ -2159,6 +2198,61 @@ struct GameEngine {
                 return false
             }
         }
+        // 주사위 등급/발키리는 상한·반감·고정 주사위 때문에
+        // 이득이 없으면 게이지만 소모되므로 발동을 막는다
+        // (52·59·63회차).
+        switch ability {
+        case .moveA, .moveB:
+            let added: Int = ability == .moveA ? 2 : 1
+            let base: Int = unitState.moveDiceCount
+                + unitState.effectMagnitude(.moveDice)
+                + unitState.effectMagnitude(.goddessShoes)
+            if !diceCountGain(player: player, base: base,
+                              cap: 4, added: added) {
+                return false
+            }
+        case .attackA, .attackB:
+            let added: Int = ability == .attackA ? 2 : 1
+            let base: Int = unitState.attackDiceCount
+                + unitState.effectMagnitude(.attackDice)
+            if !diceCountGain(player: player, base: base,
+                              cap: 6, added: added) {
+                return false
+            }
+        case .defenseA, .defenseB:
+            let added: Int = ability == .defenseA ? 2 : 1
+            let base: Int = unitState.defenseDiceCount
+                + unitState.effectMagnitude(.defenseDice)
+            if !diceCountGain(player: player, base: base,
+                              cap: 6, added: added) {
+                return false
+            }
+        case .valkyrie:
+            func sideGain(attacking: Bool) -> Bool {
+                let dice: Int = attacking
+                    ? effectiveAttackDice(player: player,
+                                          unit: unitState)
+                    : effectiveDefenseDice(player: player,
+                                           unit: unitState)
+                if dice >= 6 { return false }
+                let kind: TimedEffect.Kind = attacking
+                    ? .fixedAttack : .fixedDefense
+                // Destroy/Block(4개 고정)은 발키리 증가분이
+                // 고정 개수로 교체돼 이득이 없다. GS는 늘어난
+                // 개수까지 6이 돼 이득이다.
+                let hasFixedFour: Bool = unitState.effects
+                    .contains {
+                        $0.kind == kind && $0.magnitude > 0
+                    }
+                return !hasFixedFour
+            }
+            if !sideGain(attacking: true),
+               !sideGain(attacking: false) {
+                return false
+            }
+        default:
+            break
+        }
         if ability == .gaugeMinus50 {
             // 깎을 상대 게이지가 없으면 발동하지 않는다.
             let hasTarget = players.indices.contains {
@@ -2264,11 +2358,20 @@ struct GameEngine {
 
     private func battleCardUsable(player: Int, card: CardKind,
                                   context: BattleContext) -> Bool {
-        // 원본은 전투당 카드 한 장을 굴리기 전에 제출하고,
-        // 굴린 뒤 분류 순서대로 자동 발동한다(0x10cf0). 결과를
-        // 보고 대응 카드를 고르는 단계는 없다.
+        // 전투 카드는 각자 자기 ROLL 단계에서 제출한다.
+        // 공격 측은 선공 ROLL(preRoll), 방어 측은 왼쪽
+        // 공개 뒤 후공 ROLL(defenderRoll)이다. 방어 측 카드
+        // 확인이 왼쪽 선공을 막으면 안 된다(2026-12-22
+        // 실기기: CPU가 덮쳤는데 "카드 없이 확인"에서 멈춰
+        // 선공 CPU가 공격하지 않았다). 제출 효과는 굴린 뒤
+        // 분류 순서대로 자동 발동한다(0x10cf0).
         switch context.stage {
-        case .preRoll:
+        case .preRoll, .defenderRoll:
+            // preRoll은 공격 측, defenderRoll은 방어 측만
+            // 카드를 낼 수 있다.
+            guard (context.stage == .preRoll)
+                == (player == context.attacker)
+            else { return false }
             guard card.effect.isBattleOnly else { return false }
             // 효과가 없는 제출은 막는다: 이미 발키리가
             // 걸렸거나 주사위가 상한이면 발키리, 참가자
@@ -2366,14 +2469,14 @@ struct GameEngine {
                         && !armedActive(.change))
             case .change:
                 // 무장 체인지가 먼저 교환하면 카드 체인지가
-                // 되돌려 오히려 진다. 상대 저주 뒤 역전
-                // 상황은 위와 같이 허용한다(50회차).
-                return opponentCurseThreat
-                    || !armedActive(.change)
+                // 되돌려 오히려 진다. 상대 저주가 무장 교환
+                // 뒤 상대 주사위를 깎아도 이기는 쪽은 그대로라
+                // 저주 위협으로도 허용하지 않는다(55회차).
+                return !armedActive(.change)
             default:
                 return true
             }
-        case .defenderRoll, .response:
+        case .response:
             return false
         }
     }
@@ -2389,8 +2492,18 @@ struct GameEngine {
             // 출발 칸 위험(키퍼/폭탄/강제 전투/아레나 상대)도 본다.
             func unitScore(_ index: Int) -> Double {
                 let unit = players[player].units[index]
-                let distance = Double(
+                // 워프 포함 거리는 정확 착지 때만 지름길이
+                // 된다. 워프 없는 거리와의 차이를 전부
+                // 확정 이득으로 세지 않고 40%만 인정한다
+                // (52회차).
+                let warpDistance: Double = Double(
                     goalDistances[unit.position] ?? 10_000)
+                let plainDistance: Double = Double(
+                    teleportDistances[unit.position] ?? 10_000)
+                let distance: Double = plainDistance > warpDistance
+                    ? warpDistance
+                        + (plainDistance - warpDistance) * 0.6
+                    : warpDistance
                 var diceCount = unit.moveDiceCount
                     + unit.effectMagnitude(.moveDice)
                     + unit.effectMagnitude(.goddessShoes)
@@ -2419,19 +2532,50 @@ struct GameEngine {
                         mapAttribute: mapAttribute))
                 // 실제 이동은 최소 1칸으로 클램프된다.
                 expected = max(1.0, expected)
+                // 감옥 말은 탈출 확률만큼만 전진 기대값이
+                // 있다. 시도 횟수별 확률 1/6·약26%·약39%
+                // (52회차).
+                if unit.jailedTurns > 0 {
+                    let escapeRate: Double =
+                        unit.jailedTurns >= 3 ? 1.0 / 6.0
+                        : unit.jailedTurns == 2 ? 0.261 : 0.389
+                    expected *= escapeRate
+                }
                 var score = distance - expected
+                // 최소 눈으로도 골에 닿는 말은 확정 골인이라
+                // 기대값 큰 먼 말보다 먼저 굴린다(55회차).
+                let minSteps: Double = max(
+                    1.0, Double(diceCount)
+                        + Double(unit.effectMagnitude(.moveFinal)
+                            + Self.attributeBonus(
+                                member: unit.members[0],
+                                role: .disk,
+                                mapAttribute: mapAttribute)))
+                if unit.jailedTurns == 0,
+                   warpDistance <= minSteps {
+                    score -= 50
+                }
+                // Keeper 오라 칸에 선 말은 굴리면 오라를
+                // 떠나 강제 전투가 사라진다(57회차).
+                if unit.keeperAuraActive(graph: graph),
+                   warpDistance > minSteps {
+                    score += 4
+                }
                 // 1턴 남은 전투/이동 효과가 걸린 말은 이번에
                 // 굴리지 않으면 효과가 만료된다.
                 // 잔여 1턴 고정 주사위·여신의신발·팀 지력+·
                 // 무장 발키리/오리발/체인지/홀짝 저주도 이번
                 // 턴에 굴리지 않으면 만료된다(43회차).
+                // 방어 전용 효과는 다른 말을 굴려도 상대
+                // 턴 방어 전투까지 살아 있어 긴급하지 않다
+                // (57회차). Raider/재굴림/Peace 잔여 1턴은
+                // 이번에 굴리지 않으면 만료된다(54·56회차).
                 let expiringKinds: [TimedEffect.Kind] = [
-                    .attackDice, .attackFinal, .defenseDice,
-                    .defenseFinal, .intellect, .selfDestruct,
-                    .moveDice, .moveFinal, .fixedAttack,
-                    .fixedDefense, .goddessShoes, .teamIntellect,
+                    .attackDice, .attackFinal, .intellect,
+                    .selfDestruct, .moveDice, .moveFinal,
+                    .fixedAttack, .goddessShoes, .teamIntellect,
                     .valkyrie, .duckFeet, .change, .oddCurse,
-                    .evenCurse,
+                    .evenCurse, .raiderAura, .reroll, .peace,
                 ]
                 let expiring = unit.effects.filter {
                     $0.remainingTurns <= 1
@@ -2444,7 +2588,12 @@ struct GameEngine {
                     players[player].gaugeFull(member: $0)
                 }.count
                 score += Double(fullMembers) * 0.3
-                if unit.jailedTurns > 0 { score += 100 }
+                if unit.jailedTurns > 0 {
+                    // 남은 감옥 턴이 길수록 벌점이 크다.
+                    // 전부 감옥일 때 탈출 확률 낮은 말을
+                    // 거리만으로 고르지 않는다(52회차).
+                    score += 80 + Double(unit.jailedTurns) * 15
+                }
                 if !graph.sameCell(unit.position, graph.start) {
                     if let keeper = keepers.first(where: {
                         graph.sameCell($0.position, unit.position)
@@ -2485,7 +2634,15 @@ struct GameEngine {
                 // 통과 중에도 발동하므로 출발 칸만 보면
                 // 위험한 말을 고른다. 분기로 피할 수 있는
                 // 칸은 벌점을 절반으로 줄인다.
-                let horizon = max(1, Int(expected.rounded()))
+                // 기대값 반올림 밖(최대 눈) 키퍼·왕폭탄도
+                // 도달 가능하므로 최대 이동까지 훑는다
+                // (63회차).
+                let horizon = max(
+                    1, diceCount * unit.moveDiceSides
+                        + unit.effectMagnitude(.moveFinal)
+                        + Self.attributeBonus(
+                            member: unit.members[0], role: .disk,
+                            mapAttribute: mapAttribute))
                 var frontier: [(ref: NodeRef, steps: Int)] =
                     [(unit.position, 0)]
                 var visited: Set<NodeRef> = [unit.position]
@@ -2528,6 +2685,59 @@ struct GameEngine {
                                 pathPenalty,
                                 avoidable ? 25 : 50)
                         }
+                        // 강제 전투 상대(Raider/Keeper 오라/
+                        // 싸움 타일)는 통과 중에도 걸린다
+                        // (60회차).
+                        let nextArena: Bool =
+                            tile(at: next) == .arena
+                        for other in players.indices
+                        where other != player
+                            && !sameTeam(other, player) {
+                            for foe in players[other].units
+                            where graph.sameCell(foe.position, next)
+                                && (unit.hasEffect(.raiderAura)
+                                    || foe.keeperAuraActive(
+                                        graph: graph)
+                                    || nextArena) {
+                                let penalty: Double = 3.0
+                                    + Double(foe.defenseDiceCount)
+                                pathPenalty = max(
+                                    pathPenalty,
+                                    avoidable ? penalty / 2
+                                        : penalty)
+                            }
+                        }
+                        // 워프 칸 착지 도착 칸의 키퍼·왕폭탄·
+                        // 강제 상대도 벌점이다(55회차).
+                        if tile(at: next).isWarp,
+                           graph.node(next).linkType == 10 {
+                            let target: NodeRef =
+                                graph.linkTarget(graph.node(next))
+                            if graph.contains(target),
+                               visited.insert(target).inserted {
+                                frontier.append(
+                                    (target, nextSteps))
+                                if let keeper = keepers.first(
+                                    where: {
+                                        graph.sameCell(
+                                            $0.position, target)
+                                            && keeperIsHostile(
+                                                $0, to: player)
+                                    }) {
+                                    pathPenalty = max(
+                                        pathPenalty,
+                                        3.0 + Double(
+                                            keeper.defenseDice))
+                                }
+                                if bombs.contains(where: {
+                                    graph.sameCell(
+                                        $0.position, target)
+                                }) {
+                                    pathPenalty = max(
+                                        pathPenalty, 50)
+                                }
+                            }
+                        }
                     }
                 }
                 score += pathPenalty
@@ -2544,8 +2754,11 @@ struct GameEngine {
             }
             // 날개/4칸 전후진으로 골에 닿으면 이동 어빌리티가
             // 확정 골 도달을 선점하지 않게 카드를 먼저 쓴다.
+            // 날개/4칸 전후진은 텔레포트 칸수라 워프 포함
+            // 거리로 골 도달을 판정하면 비이동 카드가
+            // 강한 어빌리티를 선점한다(61회차).
             let nearestDistance = players[player].units
-                .map { goalDistances[$0.position] ?? Int.max }
+                .map { teleportDistances[$0.position] ?? Int.max }
                 .min() ?? Int.max
             let wingGoal = players[player].cards.contains {
                 $0.effect == .wing
@@ -2626,11 +2839,10 @@ struct GameEngine {
                 let active = players[player].activeUnit
                 let expiring: [TimedEffect.Kind] = [
                     .moveDice, .moveFinal, .attackDice,
-                    .attackFinal, .defenseDice, .defenseFinal,
-                    .intellect, .selfDestruct, .fixedAttack,
-                    .fixedDefense, .goddessShoes, .teamIntellect,
+                    .attackFinal, .intellect, .selfDestruct,
+                    .fixedAttack, .goddessShoes, .teamIntellect,
                     .valkyrie, .duckFeet, .change, .oddCurse,
-                    .evenCurse,
+                    .evenCurse, .raiderAura, .reroll, .peace,
                 ]
                 if active.effects.contains(where: {
                     $0.remainingTurns <= 1
@@ -2679,34 +2891,73 @@ struct GameEngine {
                 // 내 공격 기대값 차이로 센다(47회차). 약한
                 // 솔로는 작게, 강한 파티는 크게 잡는다.
                 // 강제 전투는 피할 수 없어 +4를 더한다.
+                // 전투 기대값: 등급 효과·최종값·속성·
+                // 아마게돈·고정 주사위(Destroy/Block 24,
+                // GS 전부 6)까지 실제 전투와 같게 센다
+                // (55·58회차).
+                func expectedSide(unit: UnitState,
+                                  attacking: Bool,
+                                  owner: Int) -> Double {
+                    let dice: Int = attacking
+                        ? effectiveAttackDice(player: owner,
+                                              unit: unit)
+                        : effectiveDefenseDice(player: owner,
+                                               unit: unit)
+                    let participant: Chessman =
+                        attacking || unit.members.count == 1
+                        ? unit.members[0] : unit.members[1]
+                    var total: Double
+                    if let fixed = fixedDiceCount(
+                        unit: unit, attacking: attacking,
+                        current: dice, player: owner) {
+                        total = Double(fixed) * 6.0
+                    } else {
+                        total = Double(dice) * 3.5
+                    }
+                    total += Double(Self.attributeBonus(
+                        member: participant,
+                        role: attacking ? .sword : .wand,
+                        mapAttribute: mapAttribute))
+                    total += Double(unit.effectMagnitude(
+                        attacking ? .attackFinal : .defenseFinal))
+                    total += Double(unit.intellectSupport(
+                        attacking: attacking,
+                        mapAttribute: mapAttribute))
+                    total += Double(unit.wisdomRingBonus(
+                        attacking: attacking))
+                    return total
+                }
                 func opponentBattlePenalty(
                     at ref: NodeRef, forced: Bool
                 ) -> Int {
                     let active = players[player].activeUnit
-                    let own = Double(active.attackDiceCount) * 3.5
-                        + Double(active.intellectSupport(
-                            attacking: true,
-                            mapAttribute: mapAttribute))
-                    var worst: Int? = nil
+                    let own: Double = expectedSide(
+                        unit: active, attacking: true,
+                        owner: player)
+                    // 같은 칸 상대 여럿이면 연속 전투라
+                    // 가장 강한 하나가 아니라 합산한다
+                    // (61회차).
+                    var total: Int = 0
+                    var found: Bool = false
                     for other in players.indices
                     where other != player
                         && !sameTeam(other, player) {
                         for unit in players[other].units
                         where graph.sameCell(unit.position, ref)
                             && (forced || !unit.hasPeace) {
-                            let foe = Double(
-                                unit.defenseDiceCount) * 3.5
-                                + Double(unit.intellectSupport(
-                                    attacking: false,
-                                    mapAttribute: mapAttribute))
-                            let penalty = max(
+                            let foe: Double = expectedSide(
+                                unit: unit, attacking: false,
+                                owner: other)
+                            let penalty: Int = max(
                                 0, min(12,
                                        4 + Int((foe - own) / 2)))
-                            worst = max(worst ?? 0, penalty)
+                            total += penalty
+                            found = true
                         }
                     }
-                    guard let worst else { return 0 }
-                    return forced ? min(16, worst + 4) : worst
+                    guard found else { return 0 }
+                    return forced ? min(20, total + 4)
+                        : min(16, total)
                 }
                 // 어빌리티 타일 기대 이득(48회차). 판정자는
                 // 파티 마지막 멤버, 성공 눈 마스크 비율만큼
@@ -2736,6 +2987,7 @@ struct GameEngine {
                     return -min(6, Int((expected / 25.0 * 3.0)
                                        .rounded()))
                 }
+                var forcedCounted: Bool = false
                 // 워프 출발 칸 조우는 워프 발동 전에 처리되므로
                 // 도착 칸만 보면 출발 칸 키퍼/폭탄/강제 전투를
                 // 놓친다(43회차). 출발 칸 위험도 더한다.
@@ -2768,6 +3020,7 @@ struct GameEngine {
                     }) {
                         score += opponentBattlePenalty(
                             at: ref, forced: true)
+                        forcedCounted = true
                     }
                 }
                 if !teleport || landing {
@@ -2799,8 +3052,13 @@ struct GameEngine {
                             }
                     }
                     if forcedHere {
+                        // 강제 전투 벌점은 한 번만 센다.
+                        // 아레나 타일 +2와 착지 상대 벌점이
+                        // 같은 전투에 중복 가산되지 않게
+                        // 표시한다(52회차).
                         score += opponentBattlePenalty(
                             at: effectiveRef, forced: true)
+                        forcedCounted = true
                     }
                 }
                 if landing {
@@ -2810,30 +3068,43 @@ struct GameEngine {
                         players[player].gaugeFull(member: $0)
                     }
                     switch tile(at: effectiveRef) {
-                    case .jail, .doa: score += 10
+                    case .jail:
+                        // 감옥은 최대 3턴 이동 차단이라
+                        // 사느냐죽느냐보다 무겁다(60회차).
+                        score += 14
+                    case .doa: score += 10
                     case .curse:
-                        // 손패가 많을수록 저주 타일 피해가 크다.
-                        score += handCount >= 4 ? 10
+                        // 손패 0장이면 잃을 카드가 없어
+                        // 무해하다(60회차).
+                        score += handCount == 0 ? 0
+                            : handCount >= 4 ? 10
                             : (handCount >= 2 ? 7 : 4)
-                    case .misfortune: score += 4
+                    case .misfortune:
+                        // 기존 편향을 덮어쓰므로 현재 편향에
+                        // 따라 손실이 다르다(53회차).
+                        score += active.nextRollBias < 0 ? 0
+                            : active.nextRollBias > 0 ? 6 : 4
                     case .box:
                         if handCount < Self.maxCards { score -= 3 }
                     case .blessing:
-                        // 신의축복은 게이지가 아니라 손패를
-                        // 5장까지 채운다(42회차).
+                        // 축복은 손패를 5장까지 채워 상자
+                        // 1장보다 장수만큼 가치가 크다
+                        // (61회차).
                         if handCount < Self.maxCards {
-                            score -= 3
+                            score -= min(
+                                6, (Self.maxCards - handCount) * 2)
                         }
                     case .soulPool:
                         if !gaugeFull { score -= 3 }
                     case .ability:
                         score += abilityTileBonus()
                     case .clover:
-                        if active.nextRollBias <= 0 { score -= 3 }
+                        score += active.nextRollBias > 0 ? 0
+                            : active.nextRollBias < 0 ? -5 : -3
                     case .arena:
-                        // 빈 아레나도 서 있는 동안 상대 통과
-                        // 강제 전투가 걸린다(43회차).
-                        score += 2
+                        // 강제 전투 벌점을 이미 셌으면
+                        // 아레나 +2를 중복하지 않는다.
+                        if !forcedCounted { score += 2 }
                     case .randomOnce, .randomEvery:
                         // 변환 후보(착지 변환과 같은 제외 규칙)의
                         // 평균 벌점을 기대값으로 센다(42회차).
@@ -2857,25 +3128,34 @@ struct GameEngine {
                         }
                         func tilePenalty(_ kind: TileKind) -> Int {
                             switch kind {
-                            case .jail, .doa: return 10
+                            case .jail: return 14
+                            case .doa: return 10
                             case .curse:
-                                return handCount >= 4 ? 10
+                                return handCount == 0 ? 0
+                                    : handCount >= 4 ? 10
                                     : (handCount >= 2 ? 7 : 4)
-                            case .misfortune: return 4
+                            case .misfortune:
+                                return active.nextRollBias < 0
+                                    ? 0
+                                    : active.nextRollBias > 0
+                                        ? 6 : 4
                             case .arena: return 2
                             case .box:
                                 return handCount < Self.maxCards
                                     ? -3 : 0
                             case .blessing:
                                 return handCount < Self.maxCards
-                                    ? -3 : 0
+                                    ? -min(6, (Self.maxCards
+                                        - handCount) * 2) : 0
                             case .soulPool:
                                 return gaugeFull ? 0 : -3
                             case .ability:
                                 return abilityTileBonus()
                             case .clover:
-                                return active.nextRollBias <= 0
-                                    ? -3 : 0
+                                return active.nextRollBias > 0
+                                    ? 0
+                                    : active.nextRollBias < 0
+                                        ? -5 : -3
                             case .forward3, .forward4: return -3
                             default: return 0
                             }
@@ -2932,13 +3212,21 @@ struct GameEngine {
                         }
                         if stepsLeft <= 0 {
                             switch tile(at: cursor) {
-                            case .jail, .doa: score += 10
-                            case .curse: score += 7
+                            case .jail: score += 14
+                            case .doa: score += 10
+                            case .curse:
+                                score += handCount == 0 ? 0 : 7
                             case .misfortune: score += 4
                             case .arena: score += 2
-                            case .box, .blessing:
+                            case .box:
                                 if handCount < Self.maxCards {
                                     score -= 3
+                                }
+                            case .blessing:
+                                if handCount < Self.maxCards {
+                                    score -= min(
+                                        6, (Self.maxCards
+                                            - handCount) * 2)
                                 }
                             case .soulPool:
                                 if !gaugeFull { score -= 3 }
@@ -2956,55 +3244,203 @@ struct GameEngine {
                                 score += 4
                                     + keeper.defenseDice * 2
                             }
+                            // 전진 도착 칸 왕폭탄·상대도
+                            // 평가한다(54회차).
+                            let activeID2: Int =
+                                players[player].activeUnit.id
+                            if bombs.contains(where: {
+                                graph.sameCell($0.position, cursor)
+                                    && ($0.justInstalledBy != player
+                                        || ($0.justInstalledUnitID
+                                                != nil
+                                            && $0.justInstalledUnitID
+                                                != activeID2))
+                            }) { score += 100 }
+                            if !active.hasPeace {
+                                score += opponentBattlePenalty(
+                                    at: cursor,
+                                    forced: tile(at: cursor)
+                                        == .arena)
+                            }
                         }
                     case .cup, .sword, .wand, .disk:
                         // 속성 타일은 맵 속성을 바꿔 역할
                         // 속성이 맞는 멤버에게 ±2를 준다.
+                        // 보정은 멤버 속성=역할일 때만 붙고,
+                        // 맵이 역할과 같으면 +2, 반대면 -2다
+                        // (53회차). 현재 맵 속성 대비 변화량과
+                        // 상대 리더 전역 이득까지 본다.
                         let tileAttribute: ChessmanAttribute =
                             tile(at: effectiveRef) == .cup ? .cup
                             : tile(at: effectiveRef) == .sword
                                 ? .sword
                             : tile(at: effectiveRef) == .wand
                                 ? .wand : .disk
-                        // 보정은 역할 위치 전용이다: 디스크는
-                        // 리더, 검은 공격 참가자(리더), 완드는
-                        // 방어 참가자, 컵은 지원 멤버(43회차).
-                        let cupMembers: [Chessman] =
-                            tileAttribute == .cup
-                            ? (active.members.count > 1
-                                ? active.members : [])
-                            : tileAttribute == .wand
-                            ? [active.members.count > 1
-                                ? active.members[1]
-                                : active.members[0]]
-                            : [active.members[0]]
-                        // 이미 같은 맵 속성이면 착지해도
-                        // 바뀌는 게 없어 보너스·벌점이 없다
-                        // (49회차).
                         if mapAttribute != tileAttribute {
-                            if cupMembers.contains(where: {
-                                $0.attribute == tileAttribute
-                            }) {
-                                score -= 2
-                            } else if cupMembers.contains(
-                                where: {
-                                    $0.attribute.rawValue
-                                        == (tileAttribute
-                                            .rawValue ^ 2)
-                                }) {
-                                score += 1
+                            func roleBonus(
+                                unit: UnitState,
+                                attribute: ChessmanAttribute
+                            ) -> Int {
+                                var sum: Int = 0
+                                // 디스크/검: 리더, 완드: 방어
+                                // 참가자, 컵: 지원 멤버.
+                                let roles: [(Chessman,
+                                             ChessmanAttribute)] = [
+                                    (unit.members[0], .disk),
+                                    (unit.members[0], .sword),
+                                    (unit.members.count > 1
+                                        ? unit.members[1]
+                                        : unit.members[0], .wand),
+                                ] + unit.members.dropFirst()
+                                    .map {
+                                        (member: Chessman)
+                                            -> (Chessman,
+                                                ChessmanAttribute) in
+                                        (member, .cup)
+                                    }
+                                for (member, role) in roles {
+                                    sum += Self.attributeBonus(
+                                        member: member, role: role,
+                                        mapAttribute: attribute)
+                                }
+                                return sum
                             }
+                            let ownDelta: Int =
+                                roleBonus(unit: active,
+                                          attribute: tileAttribute)
+                                - roleBonus(unit: active,
+                                            attribute: mapAttribute)
+                            score -= ownDelta
+                            var opponentDelta: Int = 0
+                            for other in players.indices
+                            where other != player
+                                && !sameTeam(other, player) {
+                                for unit in players[other].units {
+                                    opponentDelta = max(
+                                        opponentDelta,
+                                        roleBonus(
+                                            unit: unit,
+                                            attribute: tileAttribute)
+                                        - roleBonus(
+                                            unit: unit,
+                                            attribute: mapAttribute))
+                                }
+                            }
+                            score += min(4, max(0, opponentDelta))
                         }
                     default: break
                     }
                     // 평화 상태 상대/내 평화면 착지 전투가 없다.
-                    // 싸움 타일은 위 강제 전투 벌점으로 이미
-                    // 셌으므로 여기서 또 세지 않는다.
-                    if !active.hasPeace,
+                    // 강제 전투 벌점을 이미 셌으면 중복하지
+                    // 않는다(52회차).
+                    if !forcedCounted, !active.hasPeace,
                        tile(at: effectiveRef) != .arena {
                         score += opponentBattlePenalty(
                             at: effectiveRef, forced: false)
                     }
+                    // 착지 칸 아군 합류 기회는 이득이다
+                    // (62회차).
+                    if players[player].units.contains(where: {
+                        $0.id != active.id
+                            && graph.sameCell($0.position,
+                                              effectiveRef)
+                            && active.members.count
+                                + $0.members.count
+                                <= PartyRules.maxPartySize
+                    }) {
+                        score -= 4
+                    }
+                }
+                // 첫 칸 뒤 경로 위험과 최종 착지도 본다
+                // (55회차). 남은 칸을 최선 분기로 걸어
+                // 중간 키퍼·왕폭탄·강제 상대와 착지 타일
+                // 벌점을 더한다.
+                if !landing, remaining - step > 0 {
+                    var memo: [String: Int] = [:]
+                    func futurePenalty(ref: NodeRef,
+                                       stepsLeft: Int) -> Int {
+                        let key: String =
+                            "\(ref.route)-\(ref.index)-\(stepsLeft)"
+                        if let cached = memo[key] {
+                            return cached
+                        }
+                        var result: Int
+                        if stepsLeft <= 0 {
+                            var penalty: Int = 0
+                            switch tile(at: ref) {
+                            case .jail: penalty += 14
+                            case .doa: penalty += 10
+                            case .curse:
+                                penalty += players[player]
+                                    .cards.isEmpty ? 0 : 7
+                            case .misfortune: penalty += 4
+                            case .arena: penalty += 2
+                            case .box, .blessing, .soulPool,
+                                 .clover:
+                                penalty -= 3
+                            default: break
+                            }
+                            if keepers.contains(where: {
+                                graph.sameCell($0.position, ref)
+                                    && keeperIsHostile(
+                                        $0, to: player)
+                            }) { penalty += 10 }
+                            if bombs.contains(where: {
+                                graph.sameCell($0.position, ref)
+                            }) { penalty += 100 }
+                            let activeUnit =
+                                players[player].activeUnit
+                            if !activeUnit.hasPeace {
+                                penalty += opponentBattlePenalty(
+                                    at: ref,
+                                    forced: tile(at: ref)
+                                        == .arena)
+                            }
+                            if players[player].units.contains(
+                                where: {
+                                    $0.id != activeUnit.id
+                                        && graph.sameCell(
+                                            $0.position, ref)
+                                        && activeUnit.members.count
+                                            + $0.members.count
+                                            <= PartyRules
+                                                .maxPartySize
+                                }) {
+                                penalty -= 4
+                            }
+                            result = penalty
+                        } else {
+                            var best: Int = Int.max
+                            for next in graph.successors(of: ref) {
+                                let cost: Int = graph.stepCost(
+                                    from: ref, to: next)
+                                var penalty: Int = 0
+                                if !teleport {
+                                    if keepers.contains(where: {
+                                        graph.sameCell(
+                                            $0.position, next)
+                                            && keeperIsHostile(
+                                                $0, to: player)
+                                    }) { penalty += 8 }
+                                    if bombs.contains(where: {
+                                        graph.sameCell(
+                                            $0.position, next)
+                                    }) { penalty += 100 }
+                                }
+                                let value: Int = penalty
+                                    + futurePenalty(
+                                        ref: next,
+                                        stepsLeft: stepsLeft - cost)
+                                best = min(best, value)
+                            }
+                            result = best == Int.max ? 0 : best
+                        }
+                        memo[key] = result
+                        return result
+                    }
+                    score += futurePenalty(
+                        ref: effectiveRef,
+                        stepsLeft: remaining - step)
                 }
                 return score
             }
@@ -3025,13 +3461,19 @@ struct GameEngine {
     // 상대 게이지 최대 퍼센트(44회차). 서포트 위치 공격
     // 등급만 만충인 상대를 위협으로 보고 게이지 견제를
     // 소모하지 않는다. 위치 규칙은 canUseAbility와 같다.
-    private func opponentUsableGauge(player: Int) -> Int {
-        var best = 0
+    // 지금 실제로 발동 가능한 상대 어빌리티 게이지.
+    // 역할 위치뿐 아니라 아마게돈 중복·순간이동 조건·
+    // 설치 불가 칸·주사위/지력 상한·이미 걸린 무장 효과도
+    // 본다(53·58·63·64회차). 상대별 최대값 목록을 돌려
+    // 다인전 합산 견제에도 쓴다(61회차).
+    private func opponentUsableGauges(player: Int) -> [Int] {
+        var result: [Int] = []
         for other in players.indices
         where other != player && !sameTeam(other, player) {
+            var best: Int = 0
             for unit in players[other].units {
                 for (index, member) in unit.members.enumerated() {
-                    let usable: Bool
+                    var usable: Bool
                     switch member.ability {
                     case .attackA, .attackB, .attackC, .destroy:
                         usable = index == 0
@@ -3049,6 +3491,84 @@ struct GameEngine {
                         usable = true
                     }
                     if usable {
+                        switch member.ability {
+                        case .armageddon:
+                            usable = !armageddonActive
+                        case .teleport:
+                            usable = unit.jailedTurns > 0
+                                || (teleportDistances[
+                                        unit.position] ?? Int.max)
+                                    > 10
+                        case .curseTile, .keeperC, .keeper:
+                            let tileKind: TileKind =
+                                tile(at: unit.position)
+                            usable = tileKind != .start
+                                && tileKind != .goal
+                                && !tileKind.isWarp
+                                && tileKind != .dummy
+                                && !graph.isDummyConnector(
+                                    unit.position)
+                        case .moveA, .moveB:
+                            let base: Int = unit.moveDiceCount
+                                + unit.effectMagnitude(.moveDice)
+                                + unit.effectMagnitude(
+                                    .goddessShoes)
+                            usable = diceCountGain(
+                                player: other, base: base,
+                                cap: 4,
+                                added: member.ability == .moveA
+                                    ? 2 : 1)
+                        case .attackA, .attackB:
+                            usable = effectiveAttackDice(
+                                player: other, unit: unit) < 6
+                        case .defenseA, .defenseB:
+                            usable = effectiveDefenseDice(
+                                player: other, unit: unit) < 6
+                        case .intellectA, .intellectB,
+                             .intellectC:
+                            let rings: Int = unit
+                                .effectMagnitude(
+                                    .wisdomRing,
+                                    sourceMemberID: member.id)
+                            usable = member.intellect + rings
+                                + unit.effectMagnitude(
+                                    .teamIntellect) < 9
+                        case .teamIntellect:
+                            usable = unit.members.contains {
+                                $0.intellect
+                                    + unit.effectMagnitude(
+                                        .wisdomRing,
+                                        sourceMemberID: $0.id)
+                                    + unit.effectMagnitude(
+                                        .teamIntellect) < 9
+                            }
+                        case .valkyrie:
+                            usable = effectiveAttackDice(
+                                    player: other, unit: unit) < 6
+                                || effectiveDefenseDice(
+                                    player: other, unit: unit) < 6
+                        case .peace:
+                            usable = !unit.hasPeace
+                        case .change:
+                            usable = !unit.hasEffect(.change)
+                        case .duckFeet:
+                            usable = !unit.hasEffect(.duckFeet)
+                        case .oddCurse:
+                            usable = !unit.hasEffect(.oddCurse)
+                        case .evenCurse:
+                            usable = !unit.hasEffect(.evenCurse)
+                        case .selfDestruct:
+                            usable = !unit.hasEffect(
+                                .selfDestruct)
+                        case .raider:
+                            usable = !unit.hasEffect(.raiderAura)
+                        case .reroll:
+                            usable = !unit.hasEffect(.reroll)
+                        default:
+                            break
+                        }
+                    }
+                    if usable {
                         best = max(
                             best,
                             players[other].gaugePercent(
@@ -3056,8 +3576,20 @@ struct GameEngine {
                     }
                 }
             }
+            result.append(best)
         }
-        return best
+        return result
+    }
+
+    private func opponentUsableGauge(player: Int) -> Int {
+        opponentUsableGauges(player: player).max() ?? 0
+    }
+
+    // 다인전 게이지 견제 합산 점수. 상대 여럿이 75% 근처면
+    // 최대값 하나만 봐서는 견제를 놓친다(61회차).
+    private func opponentGaugeThreat(player: Int) -> Int {
+        opponentUsableGauges(player: player)
+            .reduce(0) { $0 + max(0, $1 - 50) }
     }
 
     private func computerAbilityAction(player: Int) -> GameAction? {
@@ -3168,6 +3700,18 @@ struct GameEngine {
                         role: .disk,
                         mapAttribute: mapAttribute))
             let reach = perTurn * max(1, turns)
+            // 상대 이동 최대치. 방어 조우는 상대가 덮치는
+            // 거리, 공격 조우는 상대가 도망가는 만큼을
+            // 빼고 봐야 한다(53회차).
+            func foePerTurn(_ foe: UnitState) -> Int {
+                var count: Int = foe.moveDiceCount
+                    + foe.effectMagnitude(.moveDice)
+                    + foe.effectMagnitude(.goddessShoes)
+                count = max(1, min(4, count))
+                return max(
+                    1, count * foe.moveDiceSides
+                        + foe.effectMagnitude(.moveFinal))
+            }
             let position = unitState.position
             if kind != .defense, keepers.contains(where: {
                 keeperIsHostile($0, to: player)
@@ -3196,14 +3740,24 @@ struct GameEngine {
                             goalDistances[foe.position] ?? Int.max
                         switch kind {
                         case .attack:
+                            // 상대는 내 턴 뒤마다 전진하므로
+                            // 지속이 길수록 간격 축소가 준다.
+                            let closure: Int = perTurn
+                                + max(0, turns - 1)
+                                    * max(1, perTurn
+                                        - foePerTurn(foe) / 2)
                             return foeDistance < distance
-                                && foeDistance >= distance - reach
+                                && foeDistance
+                                    >= distance - closure
                         case .defense:
                             return foeDistance > distance
-                                && foeDistance <= distance + reach
+                                && foeDistance <= distance
+                                    + foePerTurn(foe)
+                                        * max(1, turns)
                         case .either:
                             return abs(foeDistance - distance)
-                                <= reach
+                                <= max(reach, foePerTurn(foe)
+                                    * max(1, turns))
                         }
                     }
             }
@@ -3217,19 +3771,24 @@ struct GameEngine {
                                     member: member),
                       let ability = member.ability else { continue }
                 if ability == .gaugeMinus50,
-                   opponentUsableGauge(player: player) >= 80 {
+                   opponentUsableGauge(player: player) >= 80
+                    || opponentGaugeThreat(player: player)
+                        >= 120 {
                     return .useAbility(
                         memberID: member.id, unit: unit,
                         parameter: 0)
                 }
                 if ability == .armageddon {
+                    // 감옥 상대 선두는 갇힌 동안 전진하지
+                    // 못해 거리 가산한다(56회차).
                     let opponentNearest = players.indices
                         .filter {
                             $0 != player && !sameTeam($0, player)
                         }
                         .flatMap { players[$0].units }
                         .map {
-                            goalDistances[$0.position] ?? Int.max
+                            (goalDistances[$0.position] ?? Int.max)
+                                + $0.jailedTurns * 6
                         }
                         .min() ?? Int.max
                     // 노멀에서는 내 이동 주사위도 반감된다.
@@ -3257,6 +3816,11 @@ struct GameEngine {
                 }
             }
         }
+        // 강한 어빌리티(Destroy/Block/GS)는 말 거리와
+        // 무관하게 먼저 본다. 가까운 말의 약한 효과나
+        // 감옥 말 순간이동이 먼 말 Block을 한 라운드
+        // 늦추지 않게 한다(55·64회차).
+        for pass in 0...1 {
         for unit in unitOrder {
             let distance = goalDistances[players[player].units[unit].position]
                 ?? Int.max
@@ -3265,11 +3829,32 @@ struct GameEngine {
             let jailedWithFree = hasFreeUnit
                 && players[player].units[unit].jailedTurns > 0
             // 멤버 순서가 아니라 강한 어빌리티부터 본다.
+            // 전부 감옥이면 확정 탈출(FreeWarp 등)이 이동
+            // 등급보다 먼저다(56회차). Raider 대상이 앞에
+            // 있으면 공격 A급보다 Raider를 먼저 쓴다
+            // (60회차).
+            let raiderTargetAhead: Bool = players.indices
+                .contains { other in
+                    other != player && !sameTeam(other, player)
+                        && players[other].units.contains {
+                            let otherDistance: Int =
+                                goalDistances[$0.position]
+                                    ?? Int.max
+                            return otherDistance < distance
+                                && otherDistance >= distance - 11
+                                && !$0.hasPeace
+                        }
+                }
             func abilityPriority(_ member: Chessman) -> Int {
                 switch member.ability {
                 case .destroy, .block, .gs, .destroyBlock: return 0
-                case .attackA, .defenseA, .moveA, .intellectA: return 1
-                case .freeWarp, .exWarp, .teleport: return 2
+                case .freeWarp, .exWarp, .teleport:
+                    return hasFreeUnit ? 2 : 0
+                case .raider:
+                    return raiderTargetAhead ? 1 : 4
+                case .attackA, .defenseA, .moveA, .intellectA:
+                    return raiderTargetAhead
+                        && member.ability == .attackA ? 2 : 1
                 case .valkyrie, .duckFeet, .change, .reroll: return 3
                 default: return 4
                 }
@@ -3279,6 +3864,11 @@ struct GameEngine {
             for member in memberOrder {
                 guard canUseAbility(player: player, unit: unit, member: member),
                       let ability = member.ability else { continue }
+                let strongAbilities: [AbilityKind] = [
+                    .destroy, .block, .gs, .destroyBlock]
+                if (pass == 0) != strongAbilities.contains(ability) {
+                    continue
+                }
                 switch ability {
                 case .freeWarp, .exWarp:
                     let maxStep = ability == .freeWarp ? 4 : 6
@@ -3303,6 +3893,7 @@ struct GameEngine {
                                 break
                             }
                             if spent > 0,
+                               !graph.sameCell(ref, graph.start),
                                players[player].units.indices
                                 .contains(where: { other in
                                     other != unit
@@ -3318,6 +3909,29 @@ struct GameEngine {
                                             players[player]
                                                 .units[other]
                                                 .position, ref)
+                                        // 합류 거절할 후보에게
+                                        // 후퇴하지 않는다
+                                        // (62회차).
+                                        && computerShouldJoin(
+                                            player: player,
+                                            prompt: JoinPrompt(
+                                                player: player,
+                                                activeUnitID:
+                                                    players[player]
+                                                        .units[unit].id,
+                                                candidateUnitID:
+                                                    players[player]
+                                                        .units[other].id,
+                                                activeNames:
+                                                    players[player]
+                                                        .units[unit]
+                                                        .members
+                                                        .map(\.name),
+                                                candidateNames:
+                                                    players[player]
+                                                        .units[other]
+                                                        .members
+                                                        .map(\.name)))
                                 }) {
                                 joinSteps = spent
                                 break
@@ -3328,6 +3942,59 @@ struct GameEngine {
                                 memberID: member.id, unit: unit,
                                 parameter: -max(1, joinSteps))
                         }
+                    }
+                    // 워프 착지 지름길이 있으면 최대 칸수가
+                    // 아니라 착지 후 목표 거리가 가장 짧은
+                    // 칸수를 고른다(52회차).
+                    if teleportSteps > maxStep {
+                        func landings(from ref: NodeRef,
+                                      steps: Int) -> [NodeRef] {
+                            if steps <= 0 { return [ref] }
+                            var result: [NodeRef] = []
+                            for next in graph.successors(of: ref) {
+                                let cost: Int = graph.stepCost(
+                                    from: ref, to: next)
+                                if cost <= steps {
+                                    result += landings(
+                                        from: next,
+                                        steps: steps - cost)
+                                } else if steps > 0 {
+                                    result.append(next)
+                                }
+                            }
+                            return result
+                        }
+                        var bestStep: Int = maxStep
+                        var bestDistance: Int = Int.max
+                        for steps in 1...maxStep {
+                            let cells: [NodeRef] = landings(
+                                from: players[player]
+                                    .units[unit].position,
+                                steps: steps)
+                            for cell in cells {
+                                var landing: NodeRef = cell
+                                if tile(at: cell).isWarp,
+                                   graph.node(cell).linkType
+                                       == 10 {
+                                    let target: NodeRef =
+                                        graph.linkTarget(
+                                            graph.node(cell))
+                                    if graph.contains(target) {
+                                        landing = target
+                                    }
+                                }
+                                let remaining: Int =
+                                    goalDistances[landing]
+                                        ?? Int.max
+                                if remaining < bestDistance {
+                                    bestDistance = remaining
+                                    bestStep = steps
+                                }
+                            }
+                        }
+                        return .useAbility(
+                            memberID: member.id, unit: unit,
+                            parameter: bestStep)
                     }
                     return .useAbility(
                         memberID: member.id, unit: unit,
@@ -3384,13 +4051,19 @@ struct GameEngine {
                             contribution = member.intellect
                                 + unitState.effectMagnitude(
                                     .teamIntellect)
+                                + unitState.effectMagnitude(
+                                    .wisdomRing,
+                                    sourceMemberID: member.id)
                         } else if memberIndex == 1 {
                             // 방어 참가자 유효 지력도 상한
-                            // 9다(49회차). 팀 지력+와 합쳐
-                            // 이미 9면 늘지 않는다.
+                            // 9다. 반지까지 합쳐 이미 9면
+                            // 늘지 않는다(58회차).
                             contribution = member.intellect
                                 + unitState.effectMagnitude(
                                     .teamIntellect)
+                                + unitState.effectMagnitude(
+                                    .wisdomRing,
+                                    sourceMemberID: member.id)
                         } else {
                             contribution = member.intellect
                                 + unitState.effectMagnitude(
@@ -3403,6 +4076,43 @@ struct GameEngine {
                                     mapAttribute: mapAttribute)
                         }
                         if contribution >= 9 { continue }
+                    case .teamIntellect:
+                        // 전원 지력이 반지 포함 상한 9면
+                        // 게이지만 소모된다(58회차).
+                        let allCapped: Bool =
+                            unitState.members.allSatisfy {
+                                $0.intellect
+                                    + unitState.effectMagnitude(
+                                        .teamIntellect)
+                                    + unitState.effectMagnitude(
+                                        .wisdomRing,
+                                        sourceMemberID: $0.id)
+                                    >= 9
+                            }
+                        if allCapped { continue }
+                    case .valkyrie:
+                        // 주사위 상한 6이거나 Destroy/Block
+                        // 고정 중이면 추가 주사위가 생기지
+                        // 않는다(63회차). GS는 예외다.
+                        let attackGain: Bool =
+                            effectiveAttackDice(
+                                player: player, unit: unitState)
+                                < 6
+                            && !unitState.effects.contains {
+                                $0.kind == .fixedAttack
+                                    && $0.magnitude > 0
+                            }
+                        let defenseGain: Bool =
+                            effectiveDefenseDice(
+                                player: player, unit: unitState)
+                                < 6
+                            && !unitState.effects.contains {
+                                $0.kind == .fixedDefense
+                                    && $0.magnitude > 0
+                            }
+                        if !attackGain, !defenseGain {
+                            continue
+                        }
                     default:
                         break
                     }
@@ -3435,13 +4145,67 @@ struct GameEngine {
                                         kind: encounterKind) {
                         continue
                     }
+                    // 지속 1턴 버프는 확정 승리 수준으로
+                    // 약한 상대/키퍼만 앞에 있으면 아낀다
+                    // (64회차).
+                    if turns <= 1 {
+                        let ownDice: Int =
+                            encounterKind == .defense
+                            ? effectiveDefenseDice(
+                                player: player, unit: unitState)
+                            : effectiveAttackDice(
+                                player: player, unit: unitState)
+                        var foeDice: Int = 0
+                        for other in players.indices
+                        where other != player
+                            && !sameTeam(other, player) {
+                            for foe in players[other].units {
+                                let foeDistance: Int =
+                                    goalDistances[foe.position]
+                                        ?? Int.max
+                                if abs(foeDistance - distance)
+                                    <= 12 {
+                                    foeDice = max(
+                                        foeDice,
+                                        encounterKind == .defense
+                                            ? foe.attackDiceCount
+                                            : foe.defenseDiceCount)
+                                }
+                            }
+                        }
+                        for keeper in keepers
+                        where keeperIsHostile(keeper, to: player) {
+                            let keeperDistance: Int =
+                                goalDistances[keeper.position]
+                                    ?? Int.max
+                            if keeperDistance < distance,
+                               keeperDistance >= distance - 12 {
+                                foeDice = max(
+                                    foeDice, keeper.defenseDice)
+                            }
+                        }
+                        if foeDice > 0, ownDice >= foeDice + 2 {
+                            continue
+                        }
+                    }
                     return .useAbility(memberID: member.id, unit: unit,
                                        parameter: 0)
                 case .teleport:
-                    // 골이 가까우면 영구 패널티를 감수할 이유가
-                    // 없다. 감옥 탈출용으로는 쓴다.
-                    if players[player].units[unit].jailedTurns > 0
-                        || distance > 10 {
+                    // 워프 포함 거리가 아니라 텔레포트
+                    // 칸수로 보고, 영구 패널티 실제 손실
+                    // (공/방 주사위가 하한 1보다 큰 쪽 수)에
+                    // 따라 기준을 높인다(53회차). 감옥
+                    // 탈출용으로는 쓴다.
+                    let teleportUnit =
+                        players[player].units[unit]
+                    let penaltySides: Int =
+                        (teleportUnit.attackDiceCount > 1 ? 1 : 0)
+                        + (teleportUnit.defenseDiceCount > 1
+                            ? 1 : 0)
+                    let threshold: Int = penaltySides == 0 ? 6
+                        : penaltySides == 1 ? 10 : 14
+                    if teleportUnit.jailedTurns > 0
+                        || teleportSteps > threshold {
                         return .useAbility(memberID: member.id,
                                            unit: unit, parameter: 0)
                     }
@@ -3464,14 +4228,32 @@ struct GameEngine {
                     }
                     continue
                 case .raider:
-                    // 지속 안에 닿을 상대가 앞에 있을 때만 쓴다.
-                    let targetAhead = players.indices.contains {
+                    // 지속 2턴 안에 실제로 닿을 상대가 앞에
+                    // 있을 때만 쓴다. 상대도 전진하므로
+                    // 간격 상한은 내 2턴 최대 이동-1이다.
+                    // 골이 가까우면 확정 골인을 강제 전투로
+                    // 바꾸지 않는다(52·56회차).
+                    let raiderUnit =
+                        players[player].units[unit]
+                    var raiderDice: Int =
+                        raiderUnit.moveDiceCount
+                        + raiderUnit.effectMagnitude(.moveDice)
+                        + raiderUnit.effectMagnitude(
+                            .goddessShoes)
+                    raiderDice = max(1, min(4, raiderDice))
+                    let raiderReach: Int = max(
+                        1, raiderDice
+                            * raiderUnit.moveDiceSides * 2 - 1)
+                    let targetAhead = distance > 8
+                        && players.indices.contains {
                         $0 != player && !sameTeam($0, player)
                             && players[$0].units.contains {
                                 let other = goalDistances[$0.position]
                                     ?? Int.max
                                 return other < distance
-                                    && other >= distance - 12
+                                    && other >= distance
+                                        - raiderReach
+                                    && !$0.hasPeace
                             }
                     }
                     if targetAhead {
@@ -3480,11 +4262,23 @@ struct GameEngine {
                     }
                     continue
                 case .peace:
+                    // 강제 전투 상대만 가까이 있으면 Peace로
+                    // 피할 수 없어 소모하지 않는다(63회차).
+                    let peaceUnit =
+                        players[player].units[unit]
                     let opponentNear = players.indices.contains {
                         $0 != player && !sameTeam($0, player)
                             && players[$0].units.contains {
                                 abs((goalDistances[$0.position]
                                         ?? Int.max) - distance) <= 8
+                                    && !peaceUnit.hasEffect(
+                                        .raiderAura)
+                                    && !$0.keeperAuraActive(
+                                        graph: graph)
+                                    && tile(at: $0.position)
+                                        != .arena
+                                    && tile(at: peaceUnit.position)
+                                        != .arena
                             }
                     }
                     if opponentNear {
@@ -3499,18 +4293,45 @@ struct GameEngine {
                     continue
                 case .selfDestruct:
                     // 지속 1턴 안에 실제로 닿을 수 있는
-                    // 상대가 앞에 있을 때만 무장한다. 7칸 넘게
-                    // 앞선 상대는 이동 주사위로 닿을 확률이
-                    // 거의 없어 게이지만 소모된다.
-                    let opponentAhead = players.indices.contains {
+                    // 상대/키퍼가 앞에 있을 때만 무장한다.
+                    // 도달 칸수는 이동 주사위 최대치, 골이
+                    // 가까우면 귀환 손해가 커서 무장하지
+                    // 않고, Peace 상대는 전투가 없어 제외한다
+                    // (54·64회차).
+                    let destructUnit =
+                        players[player].units[unit]
+                    var destructDice: Int =
+                        destructUnit.moveDiceCount
+                        + destructUnit.effectMagnitude(.moveDice)
+                        + destructUnit.effectMagnitude(
+                            .goddessShoes)
+                    destructDice = max(1, min(4, destructDice))
+                    let destructReach: Int =
+                        destructDice * destructUnit.moveDiceSides
+                        + destructUnit.effectMagnitude(.moveFinal)
+                    let opponentAhead = distance > 12
+                        && (players.indices.contains {
                         $0 != player && !sameTeam($0, player)
                             && players[$0].units.contains {
                                 let other = goalDistances[$0.position]
                                     ?? Int.max
                                 return other < distance
-                                    && other >= distance - 8
+                                    && other >= distance
+                                        - destructReach
+                                    && (!$0.hasPeace
+                                        || tile(at: $0.position)
+                                            == .arena
+                                        || $0.keeperAuraActive(
+                                            graph: graph))
                             }
-                    }
+                    } || keepers.contains {
+                        let keeperDistance: Int =
+                            goalDistances[$0.position] ?? Int.max
+                        return keeperIsHostile($0, to: player)
+                            && keeperDistance < distance
+                            && keeperDistance >= distance
+                                - destructReach
+                    })
                     if opponentAhead {
                         return .useAbility(
                             memberID: member.id, unit: unit,
@@ -3523,32 +4344,75 @@ struct GameEngine {
                     // 칸이면 깔지 않는다(47회차). 소환 키퍼는
                     // 소유자·같은 팀에게 적대적이지 않아
                     // 아군 검사가 필요 없다.
-                    let opponentBehindDistance = players.indices
-                        .filter { $0 != player && !sameTeam($0, player) }
-                        .flatMap { players[$0].units }
-                        .map { goalDistances[$0.position] ?? Int.max }
-                        .filter {
-                            $0 > distance && $0 <= distance + 15
-                        }.min()
-                    let allyBehindDistance = players.indices
-                        .filter { sameTeam($0, player) || $0 == player }
-                        .flatMap { owner in
-                            players[owner].units.indices
-                                .filter {
-                                    !(owner == player && $0 == unit)
+                    // 영구 설치물은 15칸 상한 없이 뒤 상대가
+                    // 있으면 설치한다. 감옥 지연과 같은 거리
+                    // 일 때 턴 순서를 반영한다(53·58·63회차).
+                    func behindInfo(
+                        owners: [Int], excludeUnit: Bool
+                    ) -> (distance: Int, owner: Int)? {
+                        var best: (distance: Int, owner: Int)?
+                        for owner in owners {
+                            for (unitIndex, candidate)
+                                in players[owner].units.enumerated()
+                            where !(excludeUnit
+                                && owner == player
+                                && unitIndex == unit) {
+                                let raw: Int =
+                                    goalDistances[candidate.position]
+                                        ?? Int.max
+                                guard raw > distance else {
+                                    continue
                                 }
-                                .map { players[owner].units[$0] }
+                                let effective: Int = raw
+                                    + candidate.jailedTurns * 6
+                                if best == nil
+                                    || effective < best!.distance {
+                                    best = (effective, owner)
+                                }
+                            }
                         }
-                        .map { goalDistances[$0.position] ?? Int.max }
-                        .filter {
-                            $0 > distance && $0 <= distance + 15
-                        }.min()
-                    let allyFirst = ability == .curseTile
-                        && allyBehindDistance != nil
-                        && opponentBehindDistance != nil
-                        && allyBehindDistance!
-                            < opponentBehindDistance!
-                    if opponentBehindDistance != nil, !allyFirst {
+                        return best
+                    }
+                    let opponentBehind = behindInfo(
+                        owners: players.indices.filter {
+                            $0 != player && !sameTeam($0, player)
+                        }, excludeUnit: false)
+                    let allyBehind = behindInfo(
+                        owners: players.indices.filter {
+                            sameTeam($0, player) || $0 == player
+                        }, excludeUnit: true)
+                    let allyFirst: Bool = {
+                        guard ability == .curseTile,
+                              let allyBehind,
+                              let opponentBehind else {
+                            return false
+                        }
+                        if allyBehind.distance
+                            != opponentBehind.distance {
+                            return allyBehind.distance
+                                < opponentBehind.distance
+                        }
+                        let count: Int = players.count
+                        let allyTurn: Int =
+                            (allyBehind.owner - player + count)
+                                % count
+                        let opponentTurn: Int =
+                            (opponentBehind.owner - player + count)
+                                % count
+                        return allyTurn <= opponentTurn
+                    }()
+                    // 저주는 감옥·DOA·축복 등 가치 있는
+                    // 현재 타일을 덮지 않는다(64회차).
+                    let curseTileValuable: Bool =
+                        ability == .curseTile
+                        && [.jail, .doa, .blessing, .box,
+                            .soulPool, .ability, .clover,
+                            .forward3, .forward4, .arena]
+                            .contains(tile(
+                                at: players[player]
+                                    .units[unit].position))
+                    if opponentBehind != nil, !allyFirst,
+                       !curseTileValuable {
                         return .useAbility(
                             memberID: member.id, unit: unit,
                             parameter: 0)
@@ -3558,6 +4422,7 @@ struct GameEngine {
                     continue
                 }
             }
+        }
         }
         return nil
     }
@@ -3581,21 +4446,71 @@ struct GameEngine {
             guard let index = members.firstIndex(
                 where: { $0.id == member.id }) else { return false }
             switch member.ability {
-            case .attackA, .attackB, .attackC, .destroy:
+            case .attackA, .attackB:
+                // 역할 위치와 주사위 상한을 함께 본다.
                 return index == 0
-            case .defenseA, .defenseB, .defenseC, .block:
+                    && effectiveAttackDice(
+                        player: player,
+                        unit: players[player].units[unit]) < 6
+            case .attackC, .destroy:
+                return index == 0
+            case .defenseA, .defenseB:
+                return (members.count == 1 || index == 1)
+                    && effectiveDefenseDice(
+                        player: player,
+                        unit: players[player].units[unit]) < 6
+            case .defenseC, .block:
                 return members.count == 1 || index == 1
             case .intellectA, .intellectB, .intellectC:
-                return members.count == 1 || index != 0
+                let unitState = players[player].units[unit]
+                return (members.count == 1 || index != 0)
+                    && member.intellect
+                    + unitState.effectMagnitude(
+                        .wisdomRing, sourceMemberID: member.id)
+                    + unitState.effectMagnitude(
+                        .teamIntellect) < 9
             case .destroyBlock, .reroll:
                 return index == 0
                     || (members.count > 1 && index == 1)
             case .teleport:
-                // 순간이동은 감옥이거나 골까지 10칸을 넘을
-                // 때만 AI가 발동한다(49회차). 발동 조건이
-                // 막힌 순간이동을 먼저 만충시키지 않는다.
+                // 순간이동은 감옥이거나 텔레포트 칸수가
+                // 기준을 넘을 때만 AI가 발동한다.
                 return players[player].units[unit].jailedTurns > 0
-                    || distance(of: unit) > 10
+                    || teleportSteps(of: unit) > 10
+            case .armageddon:
+                // 아마게돈 활성 중에는 발동이 차단돼
+                // 만충 가치로 세지 않는다(64회차).
+                return !armageddonActive
+            case .curseTile, .keeperC, .keeper:
+                let tileKind: TileKind = tile(
+                    at: players[player].units[unit].position)
+                return tileKind != .start && tileKind != .goal
+                    && !tileKind.isWarp && tileKind != .dummy
+            case .teamIntellect:
+                let unitState = players[player].units[unit]
+                return unitState.members.contains {
+                    $0.intellect
+                        + unitState.effectMagnitude(
+                            .wisdomRing, sourceMemberID: $0.id)
+                        + unitState.effectMagnitude(
+                            .teamIntellect) < 9
+                }
+            case .moveA, .moveB:
+                let unitState = players[player].units[unit]
+                let base: Int = unitState.moveDiceCount
+                    + unitState.effectMagnitude(.moveDice)
+                    + unitState.effectMagnitude(.goddessShoes)
+                return diceCountGain(
+                    player: player, base: base, cap: 4,
+                    added: member.ability == .moveA ? 2 : 1)
+            case .valkyrie:
+                let unitState = players[player].units[unit]
+                return effectiveAttackDice(
+                        player: player, unit: unitState) < 6
+                    || effectiveDefenseDice(
+                        player: player, unit: unitState) < 6
+            case .peace:
+                return !players[player].units[unit].hasPeace
             default:
                 return true
             }
@@ -3635,8 +4550,9 @@ struct GameEngine {
             .map { distance(of: $0) }.min() ?? Int.max
         var priorities: [CardKind.Effect] = nearestDistance <= 4
             ? [.fourStep, .wing] : [.wing, .fourStep]
-        // 상대가 바로 뒤(3칸 이내)에 있으면 설치 기회를
-        // 지속 카드가 선점하지 않게 설치를 앞으로 둔다.
+        // 상대가 뒤 8칸 이내(이동 2개 최대)면 설치 기회를
+        // 지속 카드가 선점하지 않게 설치를 앞으로 둔다
+        // (61회차).
         let urgentInstall = players[player].units.indices
             .contains { unit in
                 players.indices.contains { other in
@@ -3646,7 +4562,7 @@ struct GameEngine {
                                 goalDistances[$0.position] ?? Int.max
                             return otherDistance > distance(of: unit)
                                 && otherDistance
-                                    <= distance(of: unit) + 3
+                                    <= distance(of: unit) + 8
                         }
                 }
             }
@@ -3656,9 +4572,21 @@ struct GameEngine {
                 .curseTile,
             ]
         }
+        // 상대 만충이면 충전보다 견제를 먼저 써서 다음 턴
+        // 발동을 막는다(54회차). 턴당 카드 1장 제한이다.
+        if opponentGauge >= 100
+            || opponentGaugeThreat(player: player) >= 150 {
+            priorities += [
+                .gaugeMinus50, .gaugeMinus25,
+                .gaugePlus25, .gaugePlus50,
+            ]
+        } else {
+            priorities += [
+                .gaugePlus25, .gaugePlus50,
+                .gaugeMinus50, .gaugeMinus25,
+            ]
+        }
         priorities += [
-            .gaugePlus25, .gaugePlus50,
-            .gaugeMinus50, .gaugeMinus25,
             .goddessShoes, .dove,
             .armageddon, .kingBomb,
             .keeperA, .keeperB, .keeperC, .curseTile,
@@ -3721,9 +4649,7 @@ struct GameEngine {
                 return filling + byDistance.filter {
                     !filling.contains($0)
                 }
-            case .dove, .goddessShoes:
-                // 지속효과가 탈출 시도 중 만료되지 않게
-                // 자유 말을 감옥 말보다 먼저 고른다.
+            case .dove:
                 return byDistance.sorted { a, b in
                     let jailedA = players[player].units[a]
                         .jailedTurns > 0
@@ -3732,20 +4658,50 @@ struct GameEngine {
                     if jailedA != jailedB { return !jailedA }
                     return distance(of: a) < distance(of: b)
                 }
-            case .kingBomb, .keeperA, .keeperB, .keeperC, .curseTile:
-                // 뒤에서 쫓아오는 상대가 있는 말 칸부터.
-                let spots = byDistance.filter { index in
-                    let spotDistance = distance(of: index)
-                    return players.indices.contains {
-                        $0 != player && !sameTeam($0, player)
-                            && players[$0].units.contains {
-                                let other = goalDistances[$0.position]
-                                    ?? Int.max
-                                return other > spotDistance
-                                    && other <= spotDistance + 15
-                            }
-                    }
+            case .goddessShoes:
+                // 이동 1개 말이 6면체라 신발 기대 이득이
+                // 더 크다. 상한 4개 말은 canUseCard가
+                // 거른다(63·64회차).
+                return byDistance.sorted { a, b in
+                    let jailedA = players[player].units[a]
+                        .jailedTurns > 0
+                    let jailedB = players[player].units[b]
+                        .jailedTurns > 0
+                    if jailedA != jailedB { return !jailedA }
+                    let moveA: Int =
+                        players[player].units[a].moveDiceCount
+                    let moveB: Int =
+                        players[player].units[b].moveDiceCount
+                    if moveA != moveB { return moveA < moveB }
+                    return distance(of: a) < distance(of: b)
                 }
+            case .kingBomb, .keeperA, .keeperB, .keeperC, .curseTile:
+                // 뒤 상대 간격이 작은(임박한) 칸부터
+                // 설치한다. 영구 설치물이라 간격 상한은
+                // 두지 않는다(53·61회차).
+                func behindGap(_ index: Int) -> Int {
+                    let spotDistance: Int = distance(of: index)
+                    var best: Int = Int.max
+                    for other in players.indices
+                    where other != player
+                        && !sameTeam(other, player) {
+                        for foe in players[other].units {
+                            let otherDistance: Int =
+                                goalDistances[foe.position]
+                                    ?? Int.max
+                            if otherDistance > spotDistance {
+                                best = min(
+                                    best,
+                                    otherDistance - spotDistance
+                                        + foe.jailedTurns * 6)
+                            }
+                        }
+                    }
+                    return best
+                }
+                let spots = byDistance.filter {
+                    behindGap($0) != Int.max
+                }.sorted { behindGap($0) < behindGap($1) }
                 return spots + byDistance.filter {
                     !spots.contains($0)
                 }
@@ -3762,98 +4718,11 @@ struct GameEngine {
                                  unit: unit) else { continue }
                 switch effect {
                 case .wing, .fourStep:
-                    // 감옥 탈출, 골 도달, 또는 앞쪽 위험 칸을
-                    // 건너뛸 때 쓴다. 날개는 중간 칸 조우가 없다.
+                    // 감옥 탈출, 골 도달, 앞쪽 위험 건너뛰기,
+                    // 워프 착지 지름길에 쓴다.
                     let reach = effect == .wing ? 12 : 4
-                    let hazardAhead = effect == .wing
-                        && keepers.contains {
-                            let keeperDistance =
-                                goalDistances[$0.position] ?? Int.max
-                            return keeperIsHostile($0, to: player)
-                                && keeperDistance < unitDistance
-                                && keeperDistance
-                                    >= unitDistance - reach
-                        }
                     let stepsToGoal = teleportSteps(of: unit)
-                    // 키퍼 칸에 갇힌 말은 이동 카드로 탈출한다.
-                    let onKeeperCell = keepers.contains {
-                        graph.sameCell(
-                            $0.position,
-                            players[player].units[unit].position)
-                            && keeperIsHostile($0, to: player)
-                    }
-                    // 4칸 전후진은 후방 아군 합류·키퍼 칸
-                    // 탈출에도 쓴다.
-                    // 날개는 전방 전용이라 해당 없다.
-                    if effect == .fourStep,
-                       players[player].units[unit].jailedTurns == 0,
-                       stepsToGoal > reach {
-                        let backward = min(
-                            reach,
-                            backwardStepsAvailable(
-                                unit: players[player].units[unit]))
-                        if backward > 0 {
-                            let history = players[player]
-                                .units[unit].history
-                            // history 뒤에서부터 후방 착지 칸을
-                            // 칸수 기준으로 찾는다.
-                            var spent = 0
-                            var landing: (steps: Int,
-                                          ref: NodeRef)? = nil
-                            var previousRef = players[player]
-                                .units[unit].position
-                            for ref in history.dropLast()
-                                .reversed() {
-                                spent += graph.stepCost(
-                                    from: ref, to: previousRef)
-                                previousRef = ref
-                                if spent > backward { break }
-                                let allyHere = players[player]
-                                    .units.indices.contains {
-                                        $0 != unit
-                                            && players[player]
-                                                .units[$0]
-                                                .members.count
-                                                + players[player]
-                                                    .units[unit]
-                                                    .members.count
-                                                <= PartyRules
-                                                    .maxPartySize
-                                            && graph.sameCell(
-                                                players[player]
-                                                    .units[$0]
-                                                    .position, ref)
-                                    }
-                                // 후방 착지는 타일 효과를 받지
-                                // 않으므로 축복/상자/소울풀을
-                                // 기대하고 카드를 쓰지 않는다
-                                // (42회차).
-                                // 더미 노드는 진입 비용 0이라
-                                // spent 0 착지는 parameter 0
-                                // 무효 행동이 돼 컴퓨터 턴이
-                                // 멈춘다(46회차). 칸수가 실제로
-                                // 든 착지만 고른다.
-                                if spent > 0,
-                                   allyHere || onKeeperCell {
-                                    landing = (spent, ref)
-                                    break
-                                }
-                            }
-                            if let landing {
-                                return .useCard(
-                                    cardID: card.id, unit: unit,
-                                    parameter: -landing.steps)
-                            }
-                        }
-                    }
-                    guard players[player].units[unit].jailedTurns > 0
-                        || stepsToGoal <= reach || hazardAhead
-                        || onKeeperCell
-                    else { continue }
-                    var parameter = min(reach, max(1, stepsToGoal))
-                    // 실제 착지 칸 목록(50회차). 목표 거리
-                    // 등식이 아니라 분기별 실제 칸으로
-                    // 위험을 본다.
+                    let unitState = players[player].units[unit]
                     func landings(
                         from ref: NodeRef, steps: Int
                     ) -> [NodeRef] {
@@ -3878,42 +4747,195 @@ struct GameEngine {
                         bomb.justInstalledBy != player
                             || (bomb.justInstalledUnitID != nil
                                 && bomb.justInstalledUnitID
-                                    != players[player]
-                                        .units[unit].id)
+                                    != unitState.id)
                     }
-                    if effect == .wing, stepsToGoal > reach {
-                        // 날개 착지 칸 평가(47회차). 칸수마다
-                        // 도달 가능한 착지 칸(분기에서는
-                        // 컴퓨터가 고를 최선 칸)의 타일·상대·
-                        // 키퍼·폭탄 벌점에서 전진 칸수를 빼고
-                        // 가장 좋은 칸수를 고른다. 감옥·저주·
-                        // 사느냐죽느냐·싸움 칸과 상대 말 착지를
-                        // 피한다.
+                    // 실제 전방 경로(분기 포함) 안 키퍼만
+                    // 위험으로 본다. 다른 분기 키퍼 때문에
+                    // 날개를 쓰지 않는다(56회차).
+                    var reachableCells: [NodeRef] = []
+                    for steps in 1...reach {
+                        reachableCells += landings(
+                            from: unitState.position, steps: steps)
+                    }
+                    let hazardAhead = effect == .wing
+                        && keepers.contains { keeper in
+                            keeperIsHostile(keeper, to: player)
+                                && reachableCells.contains {
+                                    graph.sameCell(
+                                        keeper.position, $0)
+                                }
+                        }
+                    // 워프 착지로 목표 거리가 크게 줄면
+                    // 이동 카드를 쓴다(52회차).
+                    var warpBenefit: Bool = false
+                    for steps in 1...reach {
+                        for cell in landings(
+                            from: unitState.position,
+                            steps: steps)
+                        where tile(at: cell).isWarp
+                            && graph.node(cell).linkType == 10 {
+                            let target: NodeRef =
+                                graph.linkTarget(graph.node(cell))
+                            if graph.contains(target),
+                               (goalDistances[target] ?? Int.max)
+                                   <= unitDistance - steps - 6 {
+                                warpBenefit = true
+                            }
+                        }
+                    }
+                    let onKeeperCell = keepers.contains {
+                        graph.sameCell(
+                            $0.position, unitState.position)
+                            && keeperIsHostile($0, to: player)
+                    }
+                    if effect == .fourStep,
+                       unitState.jailedTurns == 0,
+                       stepsToGoal > reach, !warpBenefit {
+                        let backward = min(
+                            reach,
+                            backwardStepsAvailable(unit: unitState))
+                        if backward > 0 {
+                            let history = unitState.history
+                            var spent = 0
+                            var landing: (steps: Int,
+                                          ref: NodeRef)? = nil
+                            var previousRef = unitState.position
+                            for ref in history.dropLast()
+                                .reversed() {
+                                spent += graph.stepCost(
+                                    from: ref, to: previousRef)
+                                previousRef = ref
+                                if spent > backward { break }
+                                let allyHere = players[player]
+                                    .units.indices.contains {
+                                        $0 != unit
+                                            && players[player]
+                                                .units[$0]
+                                                .members.count
+                                                + unitState
+                                                    .members.count
+                                                <= PartyRules
+                                                    .maxPartySize
+                                            && graph.sameCell(
+                                                players[player]
+                                                    .units[$0]
+                                                    .position, ref)
+                                            && computerShouldJoin(
+                                                player: player,
+                                                prompt: JoinPrompt(
+                                                    player: player,
+                                                    activeUnitID:
+                                                        unitState.id,
+                                                    candidateUnitID:
+                                                        players[player]
+                                                            .units[$0]
+                                                            .id,
+                                                    activeNames:
+                                                        unitState
+                                                            .members
+                                                            .map(\.name),
+                                                    candidateNames:
+                                                        players[player]
+                                                            .units[$0]
+                                                            .members
+                                                            .map(\.name)))
+                                    }
+                                if spent > 0,
+                                   !graph.sameCell(
+                                       ref, graph.start),
+                                   allyHere || onKeeperCell {
+                                    landing = (spent, ref)
+                                    break
+                                }
+                            }
+                            if let landing {
+                                return .useCard(
+                                    cardID: card.id, unit: unit,
+                                    parameter: -landing.steps)
+                            }
+                        }
+                    }
+                    guard unitState.jailedTurns > 0
+                        || stepsToGoal <= reach || hazardAhead
+                        || onKeeperCell || warpBenefit
+                    else { continue }
+                    var parameter = min(reach, max(1, stepsToGoal))
+                    if stepsToGoal > reach {
+                        // 착지 평가: 사용 중인 카드를 뺀
+                        // 손패, 기존 편향, 지력 지원·고정
+                        // 주사위, 워프·전진·랜덤 연쇄까지
+                        // 본다(53·55·57·58·60·61·63회차).
+                        let handAfter: Int = max(
+                            0, players[player].cards.count - 1)
                         func landingPenalty(
-                            _ ref: NodeRef
+                            _ ref: NodeRef, chain: Int = 0
                         ) -> Int {
+                            if chain > 3 { return 0 }
                             var penalty = 0
                             switch tile(at: ref) {
-                            case .jail, .doa: penalty += 12
+                            case .jail: penalty += 16
+                            case .doa: penalty += 12
                             case .curse:
-                                penalty += players[player]
-                                    .cards.count >= 3 ? 10 : 6
-                            case .misfortune: penalty += 4
+                                penalty += handAfter == 0 ? 0
+                                    : handAfter >= 3 ? 10 : 6
+                            case .misfortune:
+                                penalty += unitState
+                                    .nextRollBias < 0 ? 0
+                                    : unitState.nextRollBias > 0
+                                        ? 6 : 4
                             case .arena: penalty += 3
-                            case .box, .blessing:
-                                if players[player].cards.count
-                                    < Self.maxCards {
+                            case .box:
+                                if handAfter < Self.maxCards {
                                     penalty -= 3
                                 }
+                            case .blessing:
+                                if handAfter < Self.maxCards {
+                                    penalty -= min(
+                                        6, (Self.maxCards
+                                            - handAfter) * 2)
+                                }
                             case .soulPool, .ability:
-                                if players[player].units[unit]
-                                    .members.contains(where: {
+                                if unitState.members.contains(
+                                    where: {
                                         !players[player]
                                             .gaugeFull(member: $0)
                                     }) {
                                     penalty -= 3
                                 }
-                            case .clover: penalty -= 2
+                            case .clover:
+                                penalty += unitState
+                                    .nextRollBias > 0 ? 0
+                                    : unitState.nextRollBias < 0
+                                        ? -5 : -2
+                            case .warp1, .warp3, .warp4:
+                                // 워프 도착 칸 연쇄 평가.
+                                if graph.node(ref).linkType
+                                    == 10 {
+                                    let target: NodeRef =
+                                        graph.linkTarget(
+                                            graph.node(ref))
+                                    if graph.contains(target) {
+                                        penalty += landingPenalty(
+                                            target,
+                                            chain: chain + 1)
+                                    }
+                                }
+                            case .forward3, .forward4:
+                                let forwardSteps: Int =
+                                    tile(at: ref) == .forward3
+                                    ? 3 : 4
+                                let cells: [NodeRef] = landings(
+                                    from: ref,
+                                    steps: forwardSteps)
+                                if let best = cells.map({
+                                    landingPenalty(
+                                        $0, chain: chain + 1)
+                                }).min() {
+                                    penalty += best - 3
+                                }
+                            case .randomOnce, .randomEvery:
+                                // 변환 후보 평균 근사.
+                                penalty += 2
                             default: break
                             }
                             if keepers.contains(where: {
@@ -3921,16 +4943,34 @@ struct GameEngine {
                                     && keeperIsHostile(
                                         $0, to: player)
                             }) { penalty += 14 }
-                            // 아군 다른 말이 설치한 폭탄도
-                            // 이 말에게는 발동한다(50회차).
                             if bombs.contains(where: {
                                 graph.sameCell($0.position, ref)
                                     && bombTriggersUnit($0)
                             }) { penalty += 100 }
-                            let ownUnit = players[player]
-                                .units[unit]
                             if tile(at: ref) == .arena
-                                || !ownUnit.hasPeace {
+                                || !unitState.hasPeace {
+                                // 내 공격 기대값(고정·지원 포함)
+                                let ownDice: Int =
+                                    effectiveAttackDice(
+                                        player: player,
+                                        unit: unitState)
+                                var own: Double
+                                if let fixed = fixedDiceCount(
+                                    unit: unitState,
+                                    attacking: true,
+                                    current: ownDice,
+                                    player: player) {
+                                    own = Double(fixed) * 6.0
+                                } else {
+                                    own = Double(ownDice) * 3.5
+                                }
+                                own += Double(unitState
+                                    .intellectSupport(
+                                        attacking: true,
+                                        mapAttribute: mapAttribute))
+                                own += Double(unitState
+                                    .wisdomRingBonus(
+                                        attacking: true))
                                 for other in players.indices
                                 where other != player
                                     && !sameTeam(other, player) {
@@ -3939,14 +4979,35 @@ struct GameEngine {
                                         foe.position, ref)
                                         && (tile(at: ref) == .arena
                                             || !foe.hasPeace) {
-                                        let diff = Double(
-                                            foe.defenseDiceCount
-                                            - ownUnit
-                                                .attackDiceCount)
-                                            * 3.5
+                                        let foeDice: Int =
+                                            effectiveDefenseDice(
+                                                player: other,
+                                                unit: foe)
+                                        var foeTotal: Double
+                                        if let fixed =
+                                            fixedDiceCount(
+                                                unit: foe,
+                                                attacking: false,
+                                                current: foeDice,
+                                                player: other) {
+                                            foeTotal =
+                                                Double(fixed) * 6.0
+                                        } else {
+                                            foeTotal =
+                                                Double(foeDice) * 3.5
+                                        }
+                                        foeTotal += Double(foe
+                                            .intellectSupport(
+                                                attacking: false,
+                                                mapAttribute:
+                                                    mapAttribute))
+                                        foeTotal += Double(foe
+                                            .wisdomRingBonus(
+                                                attacking: false))
                                         penalty += max(
                                             1, min(12,
-                                                   4 + Int(diff / 2)))
+                                                4 + Int((foeTotal
+                                                    - own) / 2)))
                                     }
                                 }
                             }
@@ -3956,13 +5017,17 @@ struct GameEngine {
                         var bestScore = Int.max
                         for steps in 1...reach {
                             let cells = landings(
-                                from: players[player]
-                                    .units[unit].position,
+                                from: unitState.position,
                                 steps: steps)
-                            guard let best = cells.map(
-                                landingPenalty).min()
+                            guard let best = cells.map({
+                                landingPenalty($0)
+                                    + (goalDistances[$0]
+                                        ?? unitDistance)
+                            }).min()
                             else { continue }
-                            let score = best - steps
+                            // 목표 거리 + 벌점이 가장 작은
+                            // 착지. 워프 지름길도 반영된다.
+                            let score = best
                             if score < bestScore
                                 || (score == bestScore
                                     && steps > bestSteps) {
@@ -3971,32 +5036,6 @@ struct GameEngine {
                             }
                         }
                         parameter = bestSteps
-                    } else if stepsToGoal > reach {
-                        // 실제 착지 칸이 전부 위험 칸(키퍼/
-                        // 폭탄)이면 한 칸 덜 가서 그 앞에
-                        // 선다(50회차). 다른 분기 같은 거리
-                        // 위험에 오탐하지 않는다.
-                        while parameter > 1 {
-                            let cells = landings(
-                                from: players[player]
-                                    .units[unit].position,
-                                steps: parameter)
-                            let hazardAtLanding = !cells.isEmpty
-                                && cells.allSatisfy { cell in
-                                    keepers.contains {
-                                        keeperIsHostile(
-                                            $0, to: player)
-                                            && graph.sameCell(
-                                                $0.position, cell)
-                                    } || bombs.contains {
-                                        bombTriggersUnit($0)
-                                            && graph.sameCell(
-                                                $0.position, cell)
-                                    }
-                                }
-                            if !hazardAtLanding { break }
-                            parameter -= 1
-                        }
                     }
                     return .useCard(cardID: card.id, unit: unit,
                                     parameter: parameter)
@@ -4008,10 +5047,16 @@ struct GameEngine {
                         .contains { $0.effect == .gaugeMinus25 }
                     let hasMinus50 = players[player].cards
                         .contains { $0.effect == .gaugeMinus50 }
+                    // 다인전 합산 위협도 본다(61회차).
+                    let threat: Int =
+                        opponentGaugeThreat(player: player)
                     let useThis = effect == .gaugeMinus50
                         ? (opponentGauge >= 100
-                            || (opponentGauge >= 75 && !hasMinus25))
-                        : (opponentGauge >= 75
+                            || threat >= 200
+                            || ((opponentGauge >= 75
+                                    || threat >= 100)
+                                && !hasMinus25))
+                        : ((opponentGauge >= 75 || threat >= 100)
                             && (opponentGauge < 100 || !hasMinus50))
                     if useThis {
                         return .useCard(cardID: card.id, unit: unit,
@@ -4052,7 +5097,10 @@ struct GameEngine {
                     let opponentNearest = players.indices
                         .filter { $0 != player && !sameTeam($0, player) }
                         .flatMap { players[$0].units }
-                        .map { goalDistances[$0.position] ?? Int.max }
+                        .map {
+                            (goalDistances[$0.position] ?? Int.max)
+                                + $0.jailedTurns * 6
+                        }
                         .min() ?? Int.max
                     let ownMoveDice = players[player].units
                         .map(\.moveDiceCount).max() ?? 1
@@ -4060,7 +5108,11 @@ struct GameEngine {
                         .filter { $0 != player && !sameTeam($0, player) }
                         .flatMap { players[$0].units }
                         .map(\.moveDiceCount).max() ?? 1
-                    let margin = ownMoveDice > opponentMoveDice
+                    // 팀플레이에서는 사용자 팀이 반감에서
+                    // 제외돼 어빌리티와 같은 마진 3이다
+                    // (52회차).
+                    let margin = players[player].team == nil
+                        && ownMoveDice > opponentMoveDice
                         ? 8 : 3
                     let opponentAhead =
                         opponentNearest < nearestDistance - margin
@@ -4069,17 +5121,31 @@ struct GameEngine {
                                         parameter: 0)
                     }
                 case .dove:
-                    // 이미 Peace가 걸린 말에 겹쳐 쓰지 않는다.
-                    if players[player].units[unit].hasPeace {
+                    // Peace 잔여 1턴이면 비둘기로 갱신한다
+                    // (60회차). 그 이상 남았으면 겹치지 않는다.
+                    let doveUnit = players[player].units[unit]
+                    let peaceRemaining: Int = doveUnit.effects
+                        .filter { $0.kind == .peace }
+                        .map(\.remainingTurns).max() ?? 0
+                    if peaceRemaining > 1 {
                         continue
                     }
-                    // 상대가 가까이 있을 때만 비둘기를 쓴다.
+                    // 강제 전투 상대만 가까이 있으면 쓰지
+                    // 않는다(63회차).
                     let opponentNear = players.indices.contains {
                         $0 != player && !sameTeam($0, player)
                             && players[$0].units.contains {
                                 abs((goalDistances[$0.position]
                                         ?? Int.max)
                                     - unitDistance) <= 8
+                                    && !doveUnit.hasEffect(
+                                        .raiderAura)
+                                    && !$0.keeperAuraActive(
+                                        graph: graph)
+                                    && tile(at: $0.position)
+                                        != .arena
+                                    && tile(at: doveUnit.position)
+                                        != .arena
                             }
                     }
                     if opponentNear {
@@ -4093,33 +5159,72 @@ struct GameEngine {
                     // 같은 팀에게 적대적이지 않아 아군이
                     // 먼저 지나가도 손해가 없으므로 제외한다
                     // (47회차).
-                    let opponentBehindDistance = players.indices
-                        .filter { $0 != player && !sameTeam($0, player) }
-                        .flatMap { players[$0].units }
-                        .map { goalDistances[$0.position] ?? Int.max }
-                        .filter {
-                            $0 > unitDistance
-                                && $0 <= unitDistance + 15
-                        }.min()
-                    let allyBehindDistance = players.indices
-                        .filter { sameTeam($0, player) || $0 == player }
-                        .flatMap { owner in
-                            players[owner].units.indices
-                                .filter {
-                                    !(owner == player && $0 == unit)
+                    // 영구 설치물은 15칸 상한 없이 뒤 상대를
+                    // 보고, 감옥 지연·턴 순서를 반영한다
+                    // (53·58·63회차).
+                    func behindInfo(
+                        owners: [Int], excludeUnit: Bool
+                    ) -> (distance: Int, owner: Int)? {
+                        var best: (distance: Int, owner: Int)?
+                        for owner in owners {
+                            for (unitIndex, candidate)
+                                in players[owner].units.enumerated()
+                            where !(excludeUnit
+                                && owner == player
+                                && unitIndex == unit) {
+                                let raw: Int =
+                                    goalDistances[candidate.position]
+                                        ?? Int.max
+                                guard raw > unitDistance else {
+                                    continue
                                 }
-                                .map { players[owner].units[$0] }
+                                let effective: Int = raw
+                                    + candidate.jailedTurns * 6
+                                if best == nil
+                                    || effective < best!.distance {
+                                    best = (effective, owner)
+                                }
+                            }
                         }
-                        .map { goalDistances[$0.position] ?? Int.max }
-                        .filter {
-                            $0 > unitDistance
-                                && $0 <= unitDistance + 15
-                        }.min()
+                        return best
+                    }
+                    let opponentBehindInfo = behindInfo(
+                        owners: players.indices.filter {
+                            $0 != player && !sameTeam($0, player)
+                        }, excludeUnit: false)
+                    let allyBehindInfo = behindInfo(
+                        owners: players.indices.filter {
+                            sameTeam($0, player) || $0 == player
+                        }, excludeUnit: true)
+                    let opponentBehindDistance: Int? =
+                        opponentBehindInfo?.distance
                     if effect == .kingBomb
                         || effect == .curseTile,
-                       let allyBehindDistance,
-                       let opponentBehindDistance,
-                       allyBehindDistance < opponentBehindDistance {
+                       let allyBehindInfo,
+                       let opponentBehindInfo {
+                        let allyFirst: Bool = {
+                            if allyBehindInfo.distance
+                                != opponentBehindInfo.distance {
+                                return allyBehindInfo.distance
+                                    < opponentBehindInfo.distance
+                            }
+                            let count: Int = players.count
+                            return (allyBehindInfo.owner - player
+                                        + count) % count
+                                <= (opponentBehindInfo.owner
+                                        - player + count) % count
+                        }()
+                        if allyFirst { continue }
+                    }
+                    // 저주는 가치 있는 현재 타일을 덮지
+                    // 않는다(64회차).
+                    if effect == .curseTile,
+                       [.jail, .doa, .blessing, .box,
+                        .soulPool, .ability, .clover,
+                        .forward3, .forward4, .arena]
+                        .contains(tile(
+                            at: players[player]
+                                .units[unit].position)) {
                         continue
                     }
                     // 희귀한 키퍼 A(가중치1)는 약하거나 먼
@@ -4144,25 +5249,13 @@ struct GameEngine {
                                 let other = goalDistances[
                                     $0.position] ?? Int.max
                                 return other > unitDistance
-                                    && other
-                                        <= unitDistance + 15
                             }
                             .map(\.attackDiceCount).max() ?? 0
                         if gap > 6 || opponentAttack <= 2 {
                             continue
                         }
                     }
-                    // 뒤에서 쫓아오는 상대가 있을 때만 설치한다.
-                    let opponentBehind = players.indices.contains {
-                        $0 != player && !sameTeam($0, player)
-                            && players[$0].units.contains {
-                                let other = goalDistances[$0.position]
-                                    ?? Int.max
-                                return other > unitDistance
-                                    && other <= unitDistance + 15
-                            }
-                    }
-                    if opponentBehind {
+                    if opponentBehindDistance != nil {
                         return .useCard(cardID: card.id, unit: unit,
                                         parameter: 0)
                     }
@@ -4182,7 +5275,9 @@ struct GameEngine {
         let mine = isAttacker ? context.attackTotal : context.defenseTotal
         let theirs = isAttacker ? context.defenseTotal : context.attackTotal
         switch context.stage {
-        case .preRoll:
+        case .preRoll, .defenderRoll:
+            // 방어 측 CPU도 후공 ROLL 단계에서 카드를 고르고
+            // 바로 굴린다. 사람 방어 측과 같은 규칙이다.
             let myUnit = players[player].units.first {
                 $0.id == (isAttacker ? context.attackerUnitID
                                      : context.defenderUnitID)
@@ -4310,6 +5405,16 @@ struct GameEngine {
             if opponentSubmitted == .wisdomRing {
                 expectedTheirs += 1
             }
+            // 방어 측 후공 결정에서는 왼쪽 공개 총합이
+            // 확정값이다. 기대값으로 카드를 고르지 않는다
+            // (57회차).
+            let revealedTheirs: Bool = !isAttacker
+                && context.stage == .defenderRoll
+            if revealedTheirs {
+                expectedTheirs = Double(context.attackTotal)
+                    + (opponentSubmitted == .wisdomRing
+                        ? 1.0 : 0.0)
+            }
             // 홀짝 저주(제출/무장)는 마지막 주사위 파괴 기대값.
             // 홀짝 저주 파괴 기대값(43회차). 비고정 주사위
             // 총합 홀짝은 사실상 반반이라 기대 파괴량은
@@ -4336,6 +5441,27 @@ struct GameEngine {
                     parities.insert(0)
                 }
                 guard !parities.isEmpty else { return 0 }
+                // 파괴는 지력 지원 하한 아래로 내려가지
+                // 않으므로 기대 손실을 그만큼으로 자른다
+                // (54회차).
+                var supportFloor: Double = 0
+                if let targetUnit {
+                    var support: Int = targetUnit
+                        .intellectSupport(
+                            attacking: targetAttacking,
+                            mapAttribute: mapAttribute)
+                        + targetUnit.wisdomRingBonus(
+                            attacking: targetAttacking)
+                    if targetUnit.members.count == 1 {
+                        support = min(
+                            support,
+                            max(0, 9 - targetUnit
+                                .members[0].intellect))
+                    }
+                    supportFloor = Double(support)
+                }
+                let maxLoss: Double = max(
+                    0, targetTotal - supportFloor)
                 if let targetUnit, let targetOwner,
                    context.fixedDiceCancelled != true,
                    fixedDiceCount(
@@ -4344,11 +5470,13 @@ struct GameEngine {
                        current: targetDice,
                        player: targetOwner) != nil {
                     let parity = Int(targetTotal.rounded()) % 2
-                    return parities.contains(parity) ? 6.0 : 0
+                    return parities.contains(parity)
+                        ? min(6.0, maxLoss) : 0
                 }
                 // 양쪽 홀짝이면 마지막 주사위 기대값 3.5가
                 // 확정 파괴되고, 한쪽이면 반반이라 1.75다.
-                return parities.count > 1 ? 3.5 : 1.75
+                return min(
+                    parities.count > 1 ? 3.5 : 1.75, maxLoss)
             }
             expectedMine -= curseExpectedLoss(
                 submitted: opponentSubmitted,
@@ -4404,11 +5532,21 @@ struct GameEngine {
                 || (opponentArmedSelfDestruct
                     && !selfDestructBenefitsMe)
             // 자폭: 기대값으로 hopeless하고 위치 손해가
-            // 감수할 만할 때만. 키퍼전도 포함한다.
+            // 감수할 만할 때만. 상대가 이미 자폭을 냈으면
+            // 중복 제출하지 않고, 발키리로 역전 가능하면
+            // 자폭보다 발키리를 쓴다(58·60회차).
+            let valkyrieGain: Double = cards.contains {
+                $0.effect == .valkyrie
+            } ? Double(min(6, myDice
+                    + max(1, theirBaseDice / 2)) - myDice) * 3.5
+                : 0
             if let card = cards.first(where: {
                 $0.effect == .selfDestruct
             }), !armedDuck, !armedChange,
-               expectedMine < expectedTheirs - 6 {
+               opponentSubmitted != .selfDestruct,
+               !opponentArmedSelfDestruct,
+               expectedMine + valkyrieGain
+                   < expectedTheirs - 6 {
                 let myDistance = myUnit.map {
                     goalDistances[$0.position] ?? Int.max
                 } ?? Int.max
@@ -4416,7 +5554,11 @@ struct GameEngine {
                     goalDistances[$0.position] ?? Int.max
                 } ?? Int.max
                 if opponentPlayer == nil {
-                    if myDistance >= 20 {
+                    // 차이 7 이상이면 어차피 시작 귀환이라
+                    // 거리와 무관하게 키퍼 제거 이득이 있다
+                    // (55회차).
+                    if myDistance >= 20
+                        || expectedTheirs - expectedMine >= 7 {
                         return .battleCard(cardID: card.id)
                     }
                 } else if myDistance >= opponentDistance + 4 {
@@ -4429,9 +5571,31 @@ struct GameEngine {
             // (44회차). 자폭 무장은 기대값에도 반영한다.
             let armedSelfDestruct = armedActive(
                 myUnit, .selfDestruct, player)
+            // 발키리·반지로도 역전이 안 되면 체인지·
+            // 오리발을 먼저 제출한다. 슬롯 소모로 역전
+            // 카드를 놓치지 않는다(52회차).
+            if !opponentEndsBattle,
+               expectedMine < expectedTheirs - 0.5,
+               expectedMine + valkyrieGain + 1
+                   < expectedTheirs - 0.5 {
+                if !armedChange,
+                   let card = cards.first(where: {
+                       $0.effect == .change
+                   }) {
+                    return .battleCard(cardID: card.id)
+                }
+                if !armedDuck,
+                   let card = cards.first(where: {
+                       $0.effect == .duckFeet
+                   }) {
+                    return .battleCard(cardID: card.id)
+                }
+            }
+            // 이미 크게 앞선 상황에서는 발키리를 아낀다
+            // (54회차).
             if !opponentEndsBattle, !armedDuck, !armedChange,
                !armedSelfDestruct,
-               expectedMine < expectedTheirs + 8,
+               expectedMine < expectedTheirs + 2,
                let card = cards.first(where: {
                    $0.effect == .valkyrie
                }) {
@@ -4478,8 +5642,8 @@ struct GameEngine {
             // 체인지가 오리발보다 먼저: 교환으로 역전할 수
             // 있으면 무효화보다 이득이다.
             if expectedMine < expectedTheirs - 0.5,
-               opponentCurseThreat
-                || (!armedDuck && !armedChange),
+               !armedChange,
+               opponentCurseThreat || !armedDuck,
                let card = cards.first(where: { $0.effect == .change }) {
                 return .battleCard(cardID: card.id)
             }
@@ -4493,7 +5657,10 @@ struct GameEngine {
                expectedMine > expectedTheirs - 7,
                opponentSubmitted != .duckFeet {
                 var fixedParity: Int? = nil
-                if let theirUnit, let opponentPlayer,
+                if revealedTheirs {
+                    // 공개 총합 홀짝에 맞는 저주만 낸다.
+                    fixedParity = Int(expectedTheirs) % 2
+                } else if let theirUnit, let opponentPlayer,
                    context.fixedDiceCancelled != true,
                    let fixed = fixedDiceCount(
                        unit: theirUnit, attacking: !isAttacker,
@@ -4531,8 +5698,6 @@ struct GameEngine {
                     return .battleCard(cardID: card.id)
                 }
             }
-            return .passBattle
-        case .defenderRoll:
             return .passBattle
         case .response:
             if mine < theirs {
@@ -4662,11 +5827,72 @@ struct GameEngine {
         }
         for unit in [active, candidate] {
             for member in unit.members
-            where players[player].gaugeFull(member: member)
-                && roleUsable(member: member,
-                              members: unit.members)
+            where roleUsable(member: member,
+                             members: unit.members)
                 && !roleUsable(member: member,
                                members: joined.members) {
+                // 만충뿐 아니라 만충 직전(90% 이상)도
+                // 합류 뒤 역할 차단으로 영원히 못 쓴다
+                // (62회차).
+                if players[player].gaugePercent(member: member)
+                    >= 90 {
+                    return false
+                }
+            }
+        }
+        // 반대 편향 상쇄: 활성 말 높은 눈 편향이 후보
+        // 낮은 눈 편향과 합쳐 사라지는 손실을 본다
+        // (58회차).
+        if active.nextRollBias > 0,
+           candidate.nextRollBias < 0,
+           battleExpectation(joined)
+               <= max(battleExpectation(active),
+                      battleExpectation(candidate)) + 3.5 {
+            return false
+        }
+        // 같은 칸 상대/키퍼와 즉시 전투하면 합류 뒤
+        // 공격 기대값이 이길 전투를 지게 만들 수 있다
+        // (63회차).
+        var foeDefense: Double = 0
+        for other in players.indices
+        where other != player && !sameTeam(other, player) {
+            for foe in players[other].units
+            where graph.sameCell(foe.position, active.position)
+                && !foe.hasPeace && !active.hasPeace {
+                foeDefense = max(
+                    foeDefense,
+                    Double(foe.defenseDiceCount) * 3.5
+                        + Double(foe.intellectSupport(
+                            attacking: false,
+                            mapAttribute: mapAttribute)))
+            }
+        }
+        for keeper in keepers
+        where graph.sameCell(keeper.position, active.position)
+            && keeperIsHostile(keeper, to: player) {
+            foeDefense = max(
+                foeDefense, Double(keeper.defenseDice) * 3.5)
+        }
+        if foeDefense > 0 {
+            func attackExpectation(_ unit: UnitState) -> Double {
+                let dice: Int = effectiveAttackDice(
+                    player: player, unit: unit)
+                var total: Double
+                if let fixed = fixedDiceCount(
+                    unit: unit, attacking: true,
+                    current: dice, player: player) {
+                    total = Double(fixed) * 6.0
+                } else {
+                    total = Double(dice) * 3.5
+                }
+                total += Double(unit.intellectSupport(
+                    attacking: true,
+                    mapAttribute: mapAttribute))
+                return total
+            }
+            if attackExpectation(joined) < foeDefense,
+               max(attackExpectation(active),
+                   attackExpectation(candidate)) >= foeDefense {
                 return false
             }
         }
@@ -6094,47 +7320,23 @@ struct GameEngine {
         }
     }
 
-    // 결정 순서를 넘긴다. 굴리기 전 양쪽 카드 제출 ->
-    // 왼쪽(덮친 쪽) 굴림 공개 -> 오른쪽(방어 측) ROLL ->
+    // 결정 순서를 넘긴다. 공격 측 카드+선공 ROLL ->
+    // 왼쪽(덮친 쪽) 굴림 공개 -> 방어 측 카드+후공 ROLL ->
     // 오른쪽 굴림 공개 -> 판정. 원본 영상(video4)도 왼쪽
     // 주사위·합계가 먼저 확정된 뒤 오른쪽이 이어진다.
-    // 방어 측이 낼 전투 카드가 없으면 카드 결정을 건너뛰어
-    // 덮쳐진 사람이 먼저 ROLL을 누르게 하지 않는다
-    // (2026-12-22 실기기 로그: 컴퓨터가 덮쳤는데 방어 측
-    // ROLL 프롬프트가 먼저 떠 선공처럼 보였다).
-    // 키퍼 방어 측은 카드 결정을 건너뛴다.
+    // 방어 측 카드 결정은 후공 ROLL 단계에 붙어 있어,
+    // CPU가 덮치면 플레이어 확인 없이 CPU가 알아서
+    // 선공한다(2026-12-22 실기기: "카드 없이 확인"에서
+    // 멈춰 선공 CPU가 공격하지 않았다).
     private mutating func advanceBattle(context: inout BattleContext) {
-        let attacker = context.attacker
-        let defender = context.defenderPlayer
         switch context.stage {
         case .preRoll:
-            if context.decisionPlayer == attacker, let defender {
-                if hasUsableBattleCard(player: defender,
-                                       context: context) {
-                    context.decisionPlayer = defender
-                    phase = .awaitingBattle(player: defender,
-                                            context: context)
-                } else {
-                    rollBattle(context: &context)
-                }
-            } else {
-                rollBattle(context: &context)
-            }
+            rollBattle(context: &context)
         case .defenderRoll:
             revealDefenderRoll(context: &context)
         case .response:
             advanceBattleResponse(context: &context)
         }
-    }
-
-    private func hasUsableBattleCard(
-        player: Int, context: BattleContext
-    ) -> Bool {
-        !context.usedCardPlayers.contains(player)
-            && players[player].cards.contains {
-                battleCardUsable(player: player, card: $0,
-                                 context: context)
-            }
     }
 
     private func effectiveAttackDice(player: Int, unit: UnitState) -> Int {
@@ -6205,6 +7407,7 @@ struct GameEngine {
         if context.defenderValkyrie || armedDefenseValkyrie {
             defenseDice = min(6, defenseDice + max(1, baseAttackDice / 2))
             context.defenderValkyrie = true
+            context.defenderValkyrieDiceApplied = true
             if let defender = context.defenderPlayer {
                 context.triggeredEffects.insert("valkyrie-\(defender)")
                 if armedDefenseValkyrie {
@@ -6396,40 +7599,10 @@ struct GameEngine {
                 presentation: present(.ability, player: attacker,
                                       label: "재굴림"))
         }
-        if let defender = context.defenderPlayer, let defenseUnit,
-           (adjustedTotal(isAttackerSide: false)
-            < adjustedTotal(isAttackerSide: true)
-            || (attackerRerolled
-                && adjustedTotal(isAttackerSide: false)
-                    == adjustedTotal(isAttackerSide: true))),
-           max(0, defenseDice * 6 + defenseBonus) + defenseSupport
-            + (submitted(defender) == .wisdomRing ? 1 : 0)
-            >= adjustedTotal(isAttackerSide: true),
-           context.defenderFixedDice != true,
-           !rerollBlocked(player: defender, unit: defenseUnit) {
-            let participant = defenseUnit.members.count > 1
-                ? defenseUnit.members[1] : defenseUnit.members[0]
-            if rerollArmed(unit: defenseUnit,
-                           participant: participant,
-                           player: defender,
-                           triggered: context.triggeredEffects) {
-                context.triggeredEffects.insert("reroll-\(defender)")
-                let before = context.defenseRolls
-                context.defenseRolls = (0..<defenseDice).map {
-                    _ in rng.die(sides: 6)
-                }
-                context.defenseTotal = max(
-                    0, context.defenseRolls.reduce(0, +)
-                        + defenseBonus)
-                    + defenseSupport
-                log("\(name(defender)) 재굴림 어빌리티 발동: "
-                    + "\(before) -> \(context.defenseRolls) "
-                    + "합 \(context.defenseTotal)",
-                    sound: .ability,
-                    presentation: present(.ability, player: defender,
-                                          label: "재굴림"))
-            }
-        }
+        // 방어 측 재굴림은 후공 카드 결정 뒤 오른쪽 공개
+        // 시점에 발동한다. 카드 결정 전에 결과까지 로그로
+        // 공개하지 않는다(57회차). revealDefenderRoll 참고.
+        _ = attackerRerolled
         // 전투 게이지: 총합 절반만큼 팀 전원 충전(0x10950).
         // 자폭이 확정되면 충전하지 않으려고, 금액만 기록해
         // 판정 단계로 미룬다. 동점 재대결에서는 중복
@@ -6444,10 +7617,10 @@ struct GameEngine {
             }
             context.pendingGaugeCharges = pending
         }
-        // 양쪽 주사위는 카드 제출이 끝난 시점에 함께 확정하되
+        // 양쪽 주사위는 공격 측 선공 시점에 함께 확정하되
         // 공개는 왼쪽(덮친 쪽) 먼저, 오른쪽(방어 측)은 그쪽
-        // ROLL 뒤에 한다. 왼쪽 공개 이벤트 문구에 오른쪽
-        // 주사위·합계를 싣지 않는다.
+        // 카드+ROLL 뒤에 한다. 왼쪽 공개 이벤트 문구에
+        // 오른쪽 주사위·합계를 싣지 않는다.
         logBattleRoll(context: context, side: 0)
         if let defender = context.defenderPlayer {
             context.stage = .defenderRoll
@@ -6509,6 +7682,150 @@ struct GameEngine {
     private mutating func revealDefenderRoll(
         context: inout BattleContext
     ) {
+        // 방어 측이 후공 ROLL 단계에서 발키리의창을 냈으면
+        // 추가 주사위를 지금 굴린다. 왼쪽 공개 시점에는
+        // 아직 제출 전이라 주사위 수에 반영되지 않았다.
+        if context.defenderValkyrie,
+           context.defenderValkyrieDiceApplied != true,
+           let defender = context.defenderPlayer,
+           let unitID = context.defenderUnitID,
+           let defenseUnit = players[defender].units.first(
+               where: { $0.id == unitID }) {
+            // GS(전부 6)는 발키리로 늘린 개수까지 6이 돼
+            // 추가 주사위가 생긴다. Destroy/Block(4개
+            // 고정)은 증가분이 고정 개수로 교체돼 없다
+            // (57회차).
+            let hasGS: Bool = context.fixedDiceCancelled != true
+                && defenseUnit.effects.contains {
+                    $0.kind == .fixedDefense && $0.magnitude == 0
+                }
+            let fixedFour: Bool =
+                context.defenderFixedDice == true && !hasGS
+            if !fixedFour {
+            let attackUnit = players[context.attacker].units.first {
+                $0.id == context.attackerUnitID
+            } ?? players[context.attacker].activeUnit
+            let baseAttackDice = effectiveAttackDice(
+                player: context.attacker, unit: attackUnit)
+            let target = min(
+                6, context.defenseRolls.count
+                    + max(1, baseAttackDice / 2))
+            while context.defenseRolls.count < target {
+                context.defenseRolls.append(
+                    hasGS ? 6 : rng.die(sides: 6))
+            }
+            if hasGS {
+                context.defenderFixedDice = true
+                context.defenderFixedDiceCount = target
+            }
+            let participant = defenseUnit.members.count > 1
+                ? defenseUnit.members[1] : defenseUnit.members[0]
+            let bonus = Self.attributeBonus(
+                    member: participant, role: .wand,
+                    mapAttribute: mapAttribute)
+                + defenseUnit.effectMagnitude(.defenseFinal)
+            context.defenseTotal = max(
+                0, context.defenseRolls.reduce(0, +) + bonus)
+                + (context.defenseSupportTotal ?? 0)
+            context.defenderValkyrieDiceApplied = true
+            refreshPendingBattleGauge(context: &context)
+            } else {
+                context.defenderValkyrieDiceApplied = true
+            }
+        }
+        // 방어 측 재굴림(나야트레이): 후공 카드 결정이
+        // 끝난 뒤, 발키리 추가 주사위까지 포함해 굴리고
+        // 오른쪽 공개 로그에 함께 싣는다(57회차).
+        if let defender = context.defenderPlayer,
+           let unitID = context.defenderUnitID,
+           let defenseUnit = players[defender].units.first(
+               where: { $0.id == unitID }),
+           context.defenderFixedDice != true,
+           context.selfDestructBy == nil {
+            let participant = defenseUnit.members.count > 1
+                ? defenseUnit.members[1] : defenseUnit.members[0]
+            func submittedEffect(
+                _ owner: Int
+            ) -> CardKind.Effect? {
+                context.submittedEffects?[owner]
+                    .flatMap(CardKind.Effect.init(rawValue:))
+            }
+            func armedKind(_ unit: UnitState,
+                           _ kind: TimedEffect.Kind,
+                           _ owner: Int) -> Bool {
+                unit.hasEffect(kind)
+                    && !context.triggeredEffects.contains(
+                        "\(kind)-\(owner)")
+            }
+            let blocked: Bool =
+                submittedEffect(defender) == .change
+                || submittedEffect(defender) == .duckFeet
+                || armedKind(defenseUnit, .change, defender)
+                || armedKind(defenseUnit, .duckFeet, defender)
+                || armedKind(defenseUnit, .selfDestruct,
+                             defender)
+            func adjusted(isAttackerSide: Bool) -> Int {
+                var total: Int = isAttackerSide
+                    ? context.attackTotal : context.defenseTotal
+                let owner: Int = isAttackerSide
+                    ? context.attacker : defender
+                let opponent: Int = isAttackerSide
+                    ? defender : context.attacker
+                if submittedEffect(owner) == .wisdomRing {
+                    total += 1
+                }
+                if let curse = submittedEffect(opponent),
+                   curse == .oddCurse || curse == .evenCurse,
+                   (curse == .oddCurse) == (total % 2 == 1) {
+                    let rolls: [Int] = isAttackerSide
+                        ? context.attackRolls
+                        : context.defenseRolls
+                    let floor: Int = (isAttackerSide
+                        ? context.attackSupportTotal
+                        : context.defenseSupportTotal) ?? 0
+                    total = max(floor, total - (rolls.last ?? 0))
+                }
+                return total
+            }
+            let bonus: Int = Self.attributeBonus(
+                    member: participant, role: .wand,
+                    mapAttribute: mapAttribute)
+                + defenseUnit.effectMagnitude(.defenseFinal)
+            let maxTotal: Int =
+                max(0, context.defenseRolls.count * 6 + bonus)
+                + (context.defenseSupportTotal ?? 0)
+                + (submittedEffect(defender) == .wisdomRing
+                    ? 1 : 0)
+            if !blocked,
+               adjusted(isAttackerSide: false)
+                   < adjusted(isAttackerSide: true),
+               maxTotal >= adjusted(isAttackerSide: true),
+               defenseUnit.effects.contains(where: {
+                   $0.kind == .reroll
+                       && $0.sourceMemberID == participant.id
+               }),
+               !context.triggeredEffects.contains(
+                   "reroll-\(defender)") {
+                context.triggeredEffects.insert("reroll-\(defender)")
+                let before: [Int] = context.defenseRolls
+                context.defenseRolls =
+                    (0..<context.defenseRolls.count).map {
+                        _ in rng.die(sides: 6)
+                    }
+                context.defenseTotal = max(
+                    0, context.defenseRolls.reduce(0, +)
+                        + bonus)
+                    + (context.defenseSupportTotal ?? 0)
+                log("\(name(defender)) 재굴림 어빌리티 발동: "
+                    + "\(before) -> \(context.defenseRolls) "
+                    + "합 \(context.defenseTotal)",
+                    sound: .ability,
+                    presentation: present(
+                        .ability, player: defender,
+                        label: "재굴림"))
+                refreshPendingBattleGauge(context: &context)
+            }
+        }
         logBattleRoll(context: context, side: 1)
         // 제출 카드/무장 어빌리티 발동 순서는 판정 단계에서
         // 분류 8 반지 -> 어빌리티 -> 9 홀짝 -> 11 오리발/체인지로
@@ -6936,6 +8253,7 @@ struct GameEngine {
             context.defenseTotal = 0
             context.attackSupportTotal = nil
             context.defenseSupportTotal = nil
+            context.defenderValkyrieDiceApplied = nil
             battleContinuation = continuation
             battleResumeMovement = resume
             phase = .awaitingBattle(player: attacker,
@@ -8030,7 +9348,7 @@ struct GameSaveSnapshot: Codable {
               players.dropFirst(humanCount)
                   .allSatisfy({ $0.kind == .computer })
         else { return "플레이어 종류가 깨졌어" }
-        guard (1...1_000_000).contains(engine.turn) else {
+        guard (1...100_000_000).contains(engine.turn) else {
             return "턴 정보가 깨졌어"
         }
         guard PartyRules.budgets.contains(budget) else {
@@ -8044,8 +9362,8 @@ struct GameSaveSnapshot: Codable {
         else { return "저장 정보가 깨졌어" }
         guard engine.events.count <= GameEngine.maxRetainedEvents,
               engine.actionLog.count <= GameEngine.maxRetainedActions,
-              (0...10_000_000).contains(engine.totalActionCount),
-              (0...10_000_000).contains(engine.nextEventID),
+              (0...2_000_000_000).contains(engine.totalActionCount),
+              (0...2_000_000_000).contains(engine.nextEventID),
               engine.events.allSatisfy({
                   $0.id >= 0 && $0.id < engine.nextEventID
               }),
@@ -8123,7 +9441,7 @@ struct GameSaveSnapshot: Codable {
                           (-50...200).contains($0)
                       } ?? true),
                       (presentation.unitID.map {
-                          (0...1000).contains($0)
+                          (0...1_000_000).contains($0)
                       } ?? true),
                       (presentation.primaryFixedDiceCount.map {
                           (0...6).contains($0)
@@ -8135,7 +9453,7 @@ struct GameSaveSnapshot: Codable {
                           players.indices.contains($0)
                       } ?? true),
                       (presentation.battleDefenderUnitID.map {
-                          (0...1000).contains($0)
+                          (0...1_000_000).contains($0)
                       } ?? true),
                       (presentation.battleKeeperID.map {
                           (0...1_000_000).contains($0)
@@ -8210,12 +9528,22 @@ struct GameSaveSnapshot: Codable {
             else { return "타일 정보가 깨졌어" }
             let node = currentGraph.node(ref)
             if tile == .curse {
+                // 워프·더미 칸 저주는 착지에서 워프 대신
+                // 손패 상실이 돼 정상 경로에 없다(54회차).
                 guard node.tile != .start, node.tile != .goal,
-                      node.tile != .curse
+                      node.tile != .curse, !node.tile.isWarp,
+                      node.tile != .dummy,
+                      !currentGraph.isDummyConnector(ref)
                 else { return "타일 정보가 깨졌어" }
             } else {
+                // 변환 풀은 그 맵 타일에 있는 종류뿐이다
+                // (62회차).
+                let mapPool: Set<TileKind> = Set(
+                    currentGraph.routes.flatMap { $0 }
+                        .map(\.tile))
                 guard node.tile == .randomOnce,
-                      randomOnceKinds.contains(tile)
+                      randomOnceKinds.contains(tile),
+                      mapPool.contains(tile)
                 else { return "타일 정보가 깨졌어" }
             }
             guard overrideCells.insert("\(node.x),\(node.y)").inserted
@@ -8315,6 +9643,39 @@ struct GameSaveSnapshot: Codable {
               !continuationError(
                 engine.battleLoserContinuation ?? [], depth: 0)
         else { return "진행 정보가 깨졌어" }
+        // 전투 후속 처리의 이동/조우 프레임은 공격 측
+        // 것이어야 한다. 상대 이동 프레임을 끼워 넣으면
+        // 공격 측 턴 중 상대가 이동한다(59회차).
+        if case .awaitingBattle(_, let battleContext) =
+                engine.phase {
+            func framesBelong(
+                _ stack: [GameEngine.Continuation]
+            ) -> Bool {
+                for item in stack {
+                    switch item {
+                    case .movement(let framePlayer, _, _),
+                         .teleportMovement(let framePlayer, _),
+                         .afterWarp(let framePlayer),
+                         .afterLandMerge(let framePlayer),
+                         .battleAndEnd(let framePlayer),
+                         .retreat(let framePlayer, _):
+                        if framePlayer != battleContext.attacker {
+                            return false
+                        }
+                    case .encounter(let framePlayer, let rest, _):
+                        if framePlayer != battleContext.attacker
+                            || !framesBelong(rest) {
+                            return false
+                        }
+                    case .endTurn:
+                        break
+                    }
+                }
+                return true
+            }
+            guard framesBelong(engine.battleContinuation)
+            else { return "진행 정보가 깨졌어" }
+        }
         // 후속 처리 스택은 해당 단계에서만 살아 있어야 한다.
         if !engine.pendingContinuation.isEmpty {
             let firstPlayer: Int? = {
@@ -8373,10 +9734,17 @@ struct GameSaveSnapshot: Codable {
         if case .finished = engine.phase {
         } else {
             for player in players {
-                for unit in player.units
-                where currentGraph.node(unit.position).tile
-                    == .goal {
-                    return "말 위치가 맵 범위를 벗어났어"
+                for unit in player.units {
+                    // 범위 검사 전에 인덱싱하면 조작 세이브
+                    // 검증 자체가 크래시한다(52회차).
+                    guard currentGraph.contains(unit.position)
+                    else {
+                        return "말 위치가 맵 범위를 벗어났어"
+                    }
+                    if currentGraph.node(unit.position).tile
+                        == .goal {
+                        return "말 위치가 맵 범위를 벗어났어"
+                    }
                 }
             }
         }
@@ -8451,6 +9819,26 @@ struct GameSaveSnapshot: Codable {
                               && (0...100).contains(penalty.value)
                       })
                 else { return "말 위치가 맵 범위를 벗어났어" }
+                // 이동 이력 인접성: 연속 칸은 후계 칸,
+                // 같은 좌표, 워프 도착 중 하나여야 한다.
+                // [종료 칸, 현재 칸] 이력으로 후퇴해 종료
+                // 칸에 닿는 조작을 막는다(54회차).
+                for (from, to) in zip(unit.history,
+                                      unit.history.dropFirst()) {
+                    let adjacent: Bool =
+                        currentGraph.sameCell(from, to)
+                        || currentGraph.successors(of: from)
+                            .contains(to)
+                        || (currentGraph.node(from).tile.isWarp
+                            && currentGraph.node(from).linkType
+                                == 10
+                            && currentGraph.sameCell(
+                                currentGraph.linkTarget(
+                                    currentGraph.node(from)), to))
+                    guard adjacent else {
+                        return "말 위치가 맵 범위를 벗어났어"
+                    }
+                }
                 // 종류별 출처·크기·지속 사양 대조(48회차).
                 guard GameEngine.timedEffectCountsAreValid(unit)
                 else { return "지속효과 정보가 깨졌어" }
@@ -8521,8 +9909,8 @@ struct GameSaveSnapshot: Codable {
               Set(engine.keepers.map(\.id)).count
                 == engine.keepers.count,
               Set(engine.bombs.map(\.id)).count == engine.bombs.count,
-              engine.nextKeeperID >= 0,
-              engine.nextBombID >= 0,
+              (0...100_000_000).contains(engine.nextKeeperID),
+              (0...100_000_000).contains(engine.nextBombID),
               engine.nextKeeperID
                 > (engine.keepers.map(\.id).max() ?? -1),
               engine.nextBombID
@@ -8556,10 +9944,19 @@ struct GameSaveSnapshot: Codable {
                     && (keeper.attributeRaw == nil
                         || keeper.attributeRaw == attribute)
             }()
-            guard keeper.id >= 0, summonOK,
+            guard (0...100_000_000).contains(keeper.id), summonOK,
                   keeper.owner == -1
                     || players.indices.contains(keeper.owner),
                   currentGraph.contains(keeper.position),
+                  keeper.owner == -1
+                    || (currentGraph.node(keeper.position).tile
+                            != .start
+                        && currentGraph.node(keeper.position).tile
+                            != .goal
+                        && currentGraph.node(keeper.position).tile
+                            != .dummy
+                        && !currentGraph.isDummyConnector(
+                            keeper.position)),
                   (0...6).contains(keeper.defenseDice),
                   !keeper.name.isEmpty, keeper.name.count <= 100,
                   keeper.objectID.map({ (0...10000).contains($0) })
@@ -8580,6 +9977,8 @@ struct GameSaveSnapshot: Codable {
             else { return "키퍼/왕폭탄 정보가 깨졌어" }
         }
         for bomb in engine.bombs {
+            guard currentGraph.contains(bomb.position)
+            else { return "왕폭탄 정보가 깨졌어" }
             let node = currentGraph.node(bomb.position)
             guard occupiedCells.insert(
                 "\(node.x),\(node.y)").inserted
@@ -8592,7 +9991,8 @@ struct GameSaveSnapshot: Codable {
                 guard let by = bomb.justInstalledBy else {
                     return bomb.justInstalledUnitID == nil
                 }
-                guard by == bomb.owner,
+                guard players.indices.contains(by),
+                      by == bomb.owner,
                       let unitID = bomb.justInstalledUnitID,
                       let unit = players[by].units.first(
                         where: { $0.id == unitID })
@@ -8600,9 +10000,14 @@ struct GameSaveSnapshot: Codable {
                 return currentGraph.sameCell(
                     unit.position, bomb.position)
             }()
-            guard bomb.id >= 0, justInstalledOK,
+            guard (0...100_000_000).contains(bomb.id),
+                  justInstalledOK,
                   players.indices.contains(bomb.owner),
-                  currentGraph.contains(bomb.position)
+                  currentGraph.contains(bomb.position),
+                  currentGraph.node(bomb.position).tile != .start,
+                  currentGraph.node(bomb.position).tile != .goal,
+                  currentGraph.node(bomb.position).tile != .dummy,
+                  !currentGraph.isDummyConnector(bomb.position)
             else { return "왕폭탄 정보가 깨졌어" }
         }
         // 합류 거절/조우 건너뛰기 키 형식과 참조 검사.
@@ -8686,6 +10091,11 @@ struct GameSaveSnapshot: Codable {
                 if let defender = context.defenderPlayer {
                     guard players.indices.contains(defender),
                           defender != context.attacker,
+                          !engine.sameTeam(context.attacker,
+                                           defender),
+                          !currentGraph.sameCell(
+                              attackerUnit.position,
+                              currentGraph.start),
                           context.keeperID == nil,
                           let defenderUnit = players[defender]
                             .units.first(where: {
@@ -8696,7 +10106,14 @@ struct GameSaveSnapshot: Codable {
                         attackerUnit.position, defenderUnit.position)
                 }
                 guard let keeper = engine.keepers.first(
-                        where: { $0.id == context.keeperID })
+                        where: { $0.id == context.keeperID }),
+                      keeper.owner != context.attacker,
+                      !(keeper.owner >= 0
+                          && engine.sameTeam(keeper.owner,
+                                             context.attacker)),
+                      !currentGraph.sameCell(
+                          attackerUnit.position,
+                          currentGraph.start)
                 else { return false }
                 return context.keeperObjectID
                         == keeper.resolvedObjectID
@@ -8790,6 +10207,230 @@ struct GameSaveSnapshot: Codable {
                     .union(appliedCardIDs.keys)
                     .isSubset(of: context.usedCardPlayers)
             else { return "전투 정보가 깨졌어" }
+            // 단계·결정자·제출 순서 대조(52·57·59회차).
+            // 새 순서는 공격 preRoll -> 방어 defenderRoll
+            // -> response다. 구버전 preRoll 방어 결정 상태
+            // (방어 측 미제출)만 예외로 허용한다.
+            let stageOK: Bool = {
+                switch context.stage {
+                case .preRoll:
+                    guard context.attackRolls.isEmpty,
+                          context.defenseRolls.isEmpty,
+                          context.attackTotal == 0,
+                          context.defenseTotal == 0,
+                          context.gaugeCharged != true,
+                          context.pendingGaugeCharges == nil
+                              || context.gaugePendingLocked
+                                  == true
+                    else { return false }
+                    if context.decisionPlayer
+                        == context.attacker {
+                        return context.usedCardPlayers.isEmpty
+                            && submittedEffects.isEmpty
+                            && appliedCardIDs.isEmpty
+                            && context.selfDestructBy == nil
+                    }
+                    guard let defender = context.defenderPlayer,
+                          context.decisionPlayer == defender
+                    else { return false }
+                    return !context.usedCardPlayers
+                            .contains(defender)
+                        && submittedEffects[defender] == nil
+                        && appliedCardIDs[defender] == nil
+                        && (context.selfDestructBy == nil
+                            || context.selfDestructBy
+                                == context.attacker)
+                case .defenderRoll:
+                    guard let defender = context.defenderPlayer,
+                          context.decisionPlayer == defender
+                    else { return false }
+                    return !context.usedCardPlayers
+                            .contains(defender)
+                        && submittedEffects[defender] == nil
+                        && appliedCardIDs[defender] == nil
+                        && (context.selfDestructBy == nil
+                            || context.selfDestructBy
+                                == context.attacker)
+                case .response:
+                    return true
+                }
+            }()
+            guard stageOK else { return "전투 정보가 깨졌어" }
+            // 게이지 예정량 잠금은 동점 재대결에서만 생기고
+            // 금액은 총합 절반 상한 안이다(54회차).
+            if context.gaugePendingLocked == true {
+                guard (context.pendingGaugeCharges ?? [:])
+                    .values.allSatisfy({ $0 <= 30 })
+                else { return "전투 정보가 깨졌어" }
+            }
+            // 손패+제출/적용 카드 합산 상한(61회차).
+            for owner in [context.attacker,
+                          context.defenderPlayer ?? -1]
+            where owner >= 0 {
+                let inBattle: Int =
+                    (submittedEffects[owner] != nil ? 1 : 0)
+                    + (appliedCardIDs[owner] != nil ? 1 : 0)
+                guard players[owner].cards.count + inBattle
+                        <= GameEngine.maxCards
+                else { return "전투 정보가 깨졌어" }
+            }
+            // 주사위 개수·고정 플래그를 실제 구성과 대조
+            // 한다(55·56·59회차).
+            if let attackUnit {
+                func baseDice(unit: UnitState,
+                              attacking: Bool,
+                              owner: Int) -> Int {
+                    let raw: Int = (attacking
+                        ? unit.attackDiceCount
+                        : unit.defenseDiceCount)
+                        + unit.effectMagnitude(
+                            attacking ? .attackDice
+                                : .defenseDice)
+                    let capped: Int = max(0, min(6, raw))
+                    return engine.armageddonAffects(
+                        player: owner)
+                        ? (capped + 1) / 2 : capped
+                }
+                func fixedCount(unit: UnitState,
+                                attacking: Bool,
+                                current: Int,
+                                owner: Int) -> Int? {
+                    if context.fixedDiceCancelled == true {
+                        return nil
+                    }
+                    let participant: Chessman =
+                        attacking || unit.members.count == 1
+                        ? unit.members[0] : unit.members[1]
+                    let kind: TimedEffect.Kind = attacking
+                        ? .fixedAttack : .fixedDefense
+                    let values: [Int] = unit.effects.filter {
+                        effect in
+                        guard effect.kind == kind else {
+                            return false
+                        }
+                        if effect.magnitude == 0 {
+                            return true
+                        }
+                        if effect.sourceMemberID
+                            == participant.id {
+                            return true
+                        }
+                        return unit.members.contains {
+                            $0.id == effect.sourceMemberID
+                                && $0.ability == .destroyBlock
+                        }
+                    }.map(\.magnitude)
+                    guard !values.isEmpty else { return nil }
+                    return values.map { value in
+                        value <= 0 ? current
+                            : (engine.armageddonAffects(
+                                player: owner)
+                                ? (value + 1) / 2 : value)
+                    }.max()
+                }
+                let attackBase: Int = baseDice(
+                    unit: attackUnit, attacking: true,
+                    owner: context.attacker)
+                let defenderUnit: UnitState? =
+                    context.defenderPlayer.flatMap { defender in
+                        players[defender].units.first {
+                            $0.id == context.defenderUnitID
+                        }
+                    }
+                let defenseBase: Int = defenderUnit.map {
+                    baseDice(unit: $0, attacking: false,
+                             owner: context.defenderPlayer
+                                 ?? context.attacker)
+                } ?? (context.effectiveKeeperDefenseDice
+                    ?? context.keeperDefenseDice)
+                let attackWithValkyrie: Int =
+                    context.attackerValkyrie
+                    ? min(6, attackBase
+                        + max(1, defenseBase / 2))
+                    : attackBase
+                let attackFixed: Int? = fixedCount(
+                    unit: attackUnit, attacking: true,
+                    current: attackWithValkyrie,
+                    owner: context.attacker)
+                let defenseValkyrieApplied: Bool =
+                    context.defenderValkyrie
+                    && (context.stage == .response
+                        || context.defenderValkyrieDiceApplied
+                            == true)
+                let defenseWithValkyrie: Int =
+                    defenseValkyrieApplied
+                    ? min(6, defenseBase
+                        + max(1, attackBase / 2))
+                    : defenseBase
+                let defenseFixed: Int? = defenderUnit.flatMap {
+                    fixedCount(
+                        unit: $0, attacking: false,
+                        current: defenseWithValkyrie,
+                        owner: context.defenderPlayer
+                            ?? context.attacker)
+                }
+                if context.stage != .preRoll {
+                    guard context.attackRolls.count
+                            == (attackFixed
+                                ?? attackWithValkyrie),
+                          context.defenseRolls.count
+                            == (defenseFixed
+                                ?? defenseWithValkyrie)
+                    else { return "전투 정보가 깨졌어" }
+                }
+                // 고정 플래그·개수 대조. 구버전 nil은 허용.
+                let attackHasFixedEffect: Bool =
+                    attackUnit.effects.contains {
+                        $0.kind == .fixedAttack
+                    }
+                if let flag = context.attackerFixedDice {
+                    guard flag == attackHasFixedEffect
+                            || context.fixedDiceCancelled == true
+                    else { return "전투 정보가 깨졌어" }
+                }
+                if context.stage != .preRoll,
+                   let count = context.attackerFixedDiceCount {
+                    guard count == attackFixed
+                    else { return "전투 정보가 깨졌어" }
+                }
+                if let defenderUnit {
+                    let defenseHasFixedEffect: Bool =
+                        defenderUnit.effects.contains {
+                            $0.kind == .fixedDefense
+                        }
+                    if let flag = context.defenderFixedDice {
+                        guard flag == defenseHasFixedEffect
+                                || context.fixedDiceCancelled
+                                    == true
+                        else { return "전투 정보가 깨졌어" }
+                    }
+                    if context.stage != .preRoll,
+                       let count =
+                           context.defenderFixedDiceCount {
+                        guard count == defenseFixed
+                        else { return "전투 정보가 깨졌어" }
+                    }
+                } else {
+                    guard context.defenderFixedDice != true,
+                          context.defenderFixedDiceCount == nil
+                    else { return "전투 정보가 깨졌어" }
+                }
+                // 방어 발키리 적용 플래그 대조(59회차).
+                if context.stage == .response,
+                   context.defenderValkyrie {
+                    guard context.defenderValkyrieDiceApplied
+                            != false
+                    else { return "전투 정보가 깨졌어" }
+                }
+                if context.stage == .defenderRoll,
+                   context.defenderValkyrieDiceApplied == true {
+                    guard context.defenderValkyrie,
+                          let defender = context.defenderPlayer,
+                          context.triggeredEffects.contains(
+                              "valkyrie-\(defender)")
+                    else { return "전투 정보가 깨졌어" }
+                }
+            }
             for (owner, rawEffect) in submittedEffects {
                 guard let effect = CardKind.Effect(
                         rawValue: rawEffect),
@@ -8970,8 +10611,12 @@ struct GameSaveSnapshot: Codable {
             guard players.indices.contains(player),
                   players[player].units.indices.contains(unit),
                   unit == players[player].activeUnitIndex,
+                  players[player].units[unit].jailedTurns == 0,
                   options.count >= 2,
-                  (1...32).contains(remaining),
+                  // 텔레포트 잔여는 순간이동 최대 15,
+                  // 일반 이동은 주사위 최대 30이다(58회차).
+                  (1...(engine.branchTeleport == true
+                      ? 15 : 30)).contains(remaining),
                   options.count == currentGraph.successors(
                     of: players[player].units[unit].position).count,
                   Set(options) == Set(currentGraph.successors(
