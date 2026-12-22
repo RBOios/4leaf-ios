@@ -30,6 +30,11 @@ def test_project_config():
     assert "_fourleaf-room._tcp" in plist and "_fourleaf-room._udp" in plist
     assert "NSLocalNetworkUsageDescription" in plist
     assert "NSBonjourServices" in plist
+    # RBOFFios처럼 파일앱에 앱 폴더가 생기고 로그를 볼 수 있게
+    # Documents 공유를 켠다. 없으면 Documents/logs/4leaf-log.txt가
+    # 있어도 파일앱에 폴더 자체가 안 뜬다(실기기 확인).
+    assert "<key>UIFileSharingEnabled</key><true/>" in plist
+    assert "<key>LSSupportsOpeningDocumentsInPlace</key><true/>" in plist
     assert "INFOPLIST_FILE: Info.plist" in yml
     assert 'GENERATE_INFOPLIST_FILE: "NO"' in yml
     # -72008이면 설정 열기·다시 시도를 보여준다.
@@ -387,13 +392,33 @@ def test_no_chessman_panel_before_entering_room():
     assert "foundRoomsContent" not in chessman
     assert "ChessmanTableHeader()" in chessman
     # 방 안 체스맨 패널에도 사용량 표시와 오른쪽 선택 버튼은
-    # 두지 않는다. 파티 선택은 체스맨 행을 눌러 열고, 준비
-    # 토글은 그대로 남는다.
+    # 두지 않는다. 파티 선택은 체스맨 행을 눌러 열고, 준비는
+    # 원본 READY 버튼으로 남는다.
     assert 'Text("사용량")' not in chessman
     assert 'Text("선택")' not in chessman
     assert "totalSummonPoint(myRoster)" not in chessman
     assert "showingPartySelection = true" in chessman
-    assert "readyBinding" in chessman
+    assert "Gif/D1BtnReady.gif" in chessman
+    assert "readyBlockReason" in chessman
+
+
+def test_hello_retry_and_ready_reason():
+    swift = read("Multiplayer.swift")
+    # 연결 직후 hello가 슬롯 배정 전에 도착해 버려지면 지문
+    # 확인이 안 끝나 준비가 잠긴다(빌드 #106 실기기: 접속·
+    # 파티 표시는 되는데 준비와 START가 안 켜짐). hello는
+    # ack 재전송 대상이고 로비 heartbeat에서도 다시 보낸다.
+    needs_ack = swift.split("var needsAck", 1)[1].split("}", 1)[0]
+    assert ".hello" in needs_ack
+    heartbeat = swift.split("private func startHeartbeat()", 1)[1]
+    heartbeat = heartbeat.split("private func sendHello(toSlot", 1)[0]
+    assert "sendHello()" in heartbeat
+    assert "!self.inGame" in heartbeat
+    # 준비가 왜 안 켜지는지 사유를 화면에 적는다.
+    for marker in ("readyBlockReason", "상대 dice.pak 확인 중이야",
+                   "READY를 눌러 준비해줘",
+                   "상대 준비를 기다리는 중이야"):
+        assert marker in swift, marker
 
 
 def main():
@@ -409,6 +434,7 @@ def main():
     test_audit_hardening_surface()
     test_room_info_rows_fit_panel()
     test_no_chessman_panel_before_entering_room()
+    test_hello_retry_and_ready_reason()
     print("방 대전 프로토콜/설정 검증 통과")
 
 

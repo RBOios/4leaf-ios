@@ -14,6 +14,8 @@
   <key>UIRequiresFullScreen</key><true/>
   <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
   <key>UISupportedInterfaceOrientations~ipad</key><array><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
+  <key>UIFileSharingEnabled</key><true/>
+  <key>LSSupportsOpeningDocumentsInPlace</key><true/>
   <key>NSLocalNetworkUsageDescription</key><string>같은 와이파이에서 기기끼리 방을 만들어 대전하는 데 써.</string>
   <key>NSBonjourServices</key><array><string>_fourleaf-room._tcp</string><string>_fourleaf-room._udp</string></array>
 </dict></plist>

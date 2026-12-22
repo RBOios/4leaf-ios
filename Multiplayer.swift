@@ -635,7 +635,10 @@ enum RoomMessage: Codable {
 
     var needsAck: Bool {
         switch self {
-        case .start, .actionRequest, .actionRequestFrom,
+        // hello도 ack를 받아야 한다. 연결 직후 슬롯 배정
+        // 전에 도착해 버려지면 ack가 없어 재전송되고,
+        // 지문 확인이 끝나 준비가 잠기지 않는다.
+        case .hello, .start, .actionRequest, .actionRequestFrom,
              .actionApplied, .snapshot, .slotAssigned,
              .snapshotRequest:
             return true
@@ -3731,6 +3734,16 @@ final class RoomSession: NSObject, ObservableObject {
                 if nonce % 3 == 0 {
                     self.send(.ping(nonce: nonce))
                 }
+                // 연결 직후 hello가 슬롯 배정보다 먼저 도착하면
+                // 버려지고, 재전송이 없으면 dice.pak 지문
+                // 확인이 영원히 안 끝나 준비가 잠긴다
+                // (빌드 #106 실기기: 파티는 서로 보이는데
+                // 준비와 START가 안 켜짐). 로비에서는 ping과
+                // 함께 hello를 다시 보내 어느 방향으로
+                // 버려졌든 지문 확인이 끝나게 한다.
+                if nonce % 3 == 0, !self.inGame {
+                    self.sendHello()
+                }
                 self.retryOverdueSends()
                 guard self.sceneActive else { continue }
                 let now = Date()
@@ -5210,6 +5223,25 @@ struct RoomLobbyView: View {
         }
         return true
     }
+    // 준비 버튼이 왜 안 켜지는지 화면에 그대로 적는다.
+    private var readyBlockReason: String {
+        if session.fingerprintMismatch {
+            return "dice.pak이 서로 달라 준비할 수 없어."
+        }
+        if !session.fingerprintKnown {
+            return "상대 dice.pak 확인 중이야. 잠시만 기다려줘."
+        }
+        if myRoster.isEmpty {
+            return "파티를 먼저 골라줘."
+        }
+        if !rosterValid {
+            return "파티가 소환수치 제한을 넘었어."
+        }
+        if !overlapIDs.isEmpty {
+            return "상대와 겹치는 체스맨이 있어 바꿔줘."
+        }
+        return "연결을 확인해줘."
+    }
     private var peerRoster: [Chessman] {
         let byID = Dictionary(uniqueKeysWithValues:
             store.chessmen().map { ($0.id, $0) })
@@ -5654,17 +5686,51 @@ struct RoomLobbyView: View {
             // 남기고 높이는 유지해 아래 파티 행이 흔들리지 않게 한다.
             HStack(spacing: 10) {
                 if session.role != .none, session.isConnected {
-                    Toggle(isOn: readyBinding) {
-                        Text("준비")
-                            .font(.system(size: 13, weight: .bold))
+                    // 원본 대기실 READY 버튼(D1BtnReady 상태
+                    // 4개: 0 어두움/1 분홍 테두리/2 흰 글자)을
+                    // 그대로 쓴다. 작은 토글은 켜졌는지와
+                    // 왜 안 켜지는지가 안 보였다(빌드 #106).
+                    Button {
+                        session.setReady(!session.myReady)
+                    } label: {
+                        ZStack {
+                            DiceResourceImage(
+                                entry: "Gif/D1BtnReady.gif",
+                                crop: CGRect(
+                                    x: session.myReady ? 380
+                                        : (canReady ? 190 : 0),
+                                    y: 0, width: 190, height: 36),
+                                upscale2x: true)
+                                .scaledToFit()
+                                .frame(width: 150, height: 30)
+                            if store.uiImage(
+                                entry: "Gif/D1BtnReady.gif") == nil {
+                                Text(session.myReady
+                                     ? "READY 완료" : "READY")
+                                    .font(.system(
+                                        size: 16, weight: .heavy,
+                                        design: .rounded).italic())
+                                    .foregroundStyle(
+                                        session.myReady
+                                            ? .white : DiceTheme.pink)
+                            }
+                        }
+                        .frame(width: 160, height: 34)
                     }
-                    .fixedSize()
-                    .controlSize(.small)
+                    .buttonStyle(.plain)
                     .disabled(!canReady && !session.myReady)
+                    .accessibilityLabel(
+                        session.myReady ? "준비 취소" : "준비 완료")
+                    if !canReady, !session.myReady {
+                        Text(readyBlockReason)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.orange)
+                            .lineLimit(2)
+                    }
                 }
                 Spacer()
             }
-            .frame(height: 30)
+            .frame(height: 34)
             SelectedPartyRows(roster: myRoster)
             if session.fingerprintMismatch {
                 Text("dice.pak이 서로 달라. 같은 파일로 맞추고 다시 들어와줘.")
@@ -5820,14 +5886,25 @@ struct RoomLobbyView: View {
                 return "사람 \(settings.humanCount)명 전원 준비됐어. START를 눌러줘."
             }
             if session.isConnected {
+                if !session.myReady {
+                    return canReady
+                        ? "READY를 눌러 준비해줘. 상대도 준비하면 START가 켜져."
+                        : readyBlockReason
+                }
+                if !session.allHumansReady {
+                    return "상대 준비를 기다리는 중이야."
+                }
                 return "사람 \(settings.humanCount)명이 다 들어와 파티를 고르고 준비를 누르면 시작할 수 있어."
             }
             return "상대가 들어오길 기다리는 중이야."
         }
         if session.isConnected {
-            return session.myReady
-                ? "호스트가 START를 누르길 기다리는 중이야."
-                : "파티를 고르고 준비를 눌러줘."
+            if session.myReady {
+                return "호스트가 START를 누르길 기다리는 중이야."
+            }
+            return canReady
+                ? "READY를 눌러 준비해줘."
+                : readyBlockReason
         }
         return session.connection == .connecting
             ? "방에 들어가는 중이야."
@@ -6138,10 +6215,6 @@ struct RoomLobbyView: View {
             newSettings.budget = value
             session.updateSettings(newSettings)
         })
-    }
-
-    private var readyBinding: Binding<Bool> {
-        Binding(get: { session.myReady }, set: { session.setReady($0) })
     }
 
     private var styleBinding: Binding<RoomGameStyle> {

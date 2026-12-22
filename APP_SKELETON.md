@@ -2585,3 +2585,17 @@ MD5 `cb63aa54874674d8d7dfae5aa21a9348` 그대로다.
 - 원인: -72008은 NSNetServicesMissingRequiredConfigurationError로, Info.plist 선언이 없거나 로컬 네트워크 권한이 꺼져 있을 때 난다. 선언은 #105에 있으므로 남은 쪽은 기기 권한이 꺼진 경우이며, 앱이 임의로 켤 수는 없다. 기존 안내는 권한 확인만 말하고 설정으로 가는 길과 재시도가 없었다.
 - 수정: RBOFFios처럼 명시 `Info.plist`로 바꾸고 `project.yml`에서 그 파일을 쓰게 했다. 빌드 워크플로에서 완성 앱 Info.plist의 Bonjour 선언을 검증해 어긋나면 빌드가 실패하게 했다. -72008이면 설정 경로를 구체적으로 안내하고 채팅 패널에 설정 열기·다시 시도 버튼을 띄우며, 다시 시도는 방번호를 바꾸지 않고 광고/탐색만 재시작한다. 방 시작 로그에 실제 Bonjour 선언을 남긴다.
 - `test_room_multiplayer.py`에 명시 Info.plist·-72008 안내·설정 버튼 회귀 검증을 넣었다. dice.pak 재포장은 없다. 업로드·빌드는 하지 않았다.
+
+## 방 접속 후 준비·START 안 켜짐 수정 (2026-12-22, 로컬)
+
+- 사용자 지적: 태블릿(4:3, 호스트)과 폰(16:9, 게스트) 접속 성공했고 준비 완료인데 START가 안 된다. 사진 두 장 모두 파티는 서로 보이고(호스트 베라모드(각성)+살라딘2 370, 게스트 살라딘+데미안 408, 예산 500, 겹침 없음) 상대 파티 문구는 "준비 중"이며 준비 토글은 꺼진 상태다. 이 단계는 원본 주사위의 잔영 대기실(D1WaitRoom) READY/START 부분이다. 새로 그린 그림은 없고 원본 `Gif/D1BtnReady.gif`를 쓴다.
+- 원인: 연결 직후 보내는 hello가 상대의 슬롯 배정(handleConnected)보다 먼저 도착하면 수신 쪽이 슬롯 없는 피어 메시지로 버리는데, hello에는 ack·재전송이 없어 dice.pak 지문 확인(fingerprintKnown)이 영원히 안 끝난다. 준비 가능 조건(canReady)이 지문 확인을 요구하므로 준비 토글이 잠긴 채 켜지지 않고, START도 켜지지 않으며, 왜 안 켜지는지 화면에 사유가 없었다. 파티 메시지는 나중에 보내 도착하므로 파티만 서로 보이는 상태가 된다.
+- 수정: hello를 ack 재전송 대상(needsAck)에 넣고, 로비 heartbeat(6초)에서 ping과 함께 hello를 다시 보내 어느 방향으로 버려졌든 지문 확인이 끝나게 했다. 준비 토글은 원본 READY 버튼(D1BtnReady 상태 0 어두움/1 분홍 테두리/2 흰 글자)으로 바꾸고, 준비가 안 켜지는 사유(지문 확인 중·파티 미선택·예산 초과·겹침·지문 불일치)를 버튼 옆과 START 안내에 그대로 적었다.
+- `test_room_multiplayer.py`에 hello ack·heartbeat 재전송·READY 버튼·사유 표시 회귀 검증을 넣었다. dice.pak 재포장은 없다. 업로드·빌드는 하지 않았다.
+
+## 파일앱 폴더·로그 노출 수정 (2026-12-22, 로컬)
+
+- 사용자 지적: 라그나로크 배틀 오프라인(RBOFFios)은 사이드스토어 설치 후 실행하면 파일앱에 RBO 폴더가 생기고 거기에 로그 파일이 남는데, 4LEAF는 폴더가 생기지 않아 로그 파일을 볼 수 없다. 이 단계는 원본 게임에 없는 iOS 진단 로그 부분이다. 새로 그린 그림은 없다.
+- 대조: RBOFFios 명시 `Info.plist`에는 `UIFileSharingEnabled`와 `LSSupportsOpeningDocumentsInPlace`가 둘 다 true로 들어 있다. 4LEAF 로그는 이미 앱 시작 시 `Documents/logs/4leaf-log.txt` 하나로 자동 생성되고 있었지만, 이 두 선언이 없어 파일앱에 앱 폴더 자체가 뜨지 않았다.
+- 수정: 4LEAF `Info.plist`에 같은 두 키를 true로 넣었다. 다음 빌드를 사이드스토어로 설치해 실행하면 파일앱 > 나의 iPhone/iPad에 4LEAF 폴더가 생기고, 그 안 `logs/4leaf-log.txt`를 바로 볼 수 있다. 설정의 로그 파일 공유도 그대로 된다.
+- `test_room_multiplayer.py`에 파일 공유 선언 회귀 검증을 넣었다. dice.pak 재포장은 없다. 업로드·빌드는 하지 않았다.

@@ -50,7 +50,7 @@ SPR 프레임 확인은 `tools/sprite_decode.py`로 디코딩해 눈으로 대�
 | `Gif/D1Lobby.gif` | 800x540 | 로비 배경(ROOM SELECT/ROOM INFO/CREATE/JOIN/CHAT) | 맵 목록 헤더 |
 | `Gif/D1WaitRoom.gif` | 800x540 | 대기실 완성 화면(PLAYER/CHESSMAN INFO/ROOM INFO/START/CHAT 표가 찍혀 있음) | 배경으로 쓰지 않음(잔상, 빌드 #81) |
 | `Gif/D1BtnStart.gif` | 760x36 | START 버튼 상태 4개(190씩) | 로비 START 버튼(잘라 씀) |
-| `Gif/D1BtnReady.gif` | 760x36 | READY 버튼 상태 4개 | (미사용, Swift 참조 없음) |
+| `Gif/D1BtnReady.gif` | 760x36 | READY 버튼 상태 4개 | 방 대기실 준비 버튼(상태 0 어두움/1 분홍 테두리/2 준비 완료) |
 | `Gif/D1CmbBtn.gif` | 64x17 | 콤보박스 화살표 상태 셀 4개(16px씩) | 방 로비 MAP Picker 화살표 첫 셀 |
 | `Gif/D1CreateBtn.gif`, `D1JoinBtn.gif`, `D1ExitBtn.gif` 등 | - | CREATE/JOIN/EXIT 버튼 시트 | (미사용) |
 | `Room/roomback.gif` | 794x404 | 방 화면 배경(PLAYER/CHESSMAN INFO/ROOM INFO 표) | (미사용, Swift 참조 없음) |
