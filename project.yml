@@ -16,30 +16,6 @@ targets:
         buildPhase: resources
     dependencies:
       - sdk: MultipeerConnectivity.framework
-    info:
-      path: Info.plist
-      properties:
-        NSLocalNetworkUsageDescription: 같은 와이파이에서 기기끼리 방을 만들어 대전하는 데 써.
-        NSBonjourServices:
-          - _fourleaf-room._tcp
-          - _fourleaf-room._udp
-        CFBundleDisplayName: 4LEAF
-        CFBundleIcons:
-          CFBundlePrimaryIcon:
-            CFBundleIconFiles:
-              - AppIcon
-        CFBundleIcons~ipad:
-          CFBundlePrimaryIcon:
-            CFBundleIconFiles:
-              - AppIcon
-        UILaunchScreen: {}
-        UIRequiresFullScreen: true
-        UISupportedInterfaceOrientations:
-          - UIInterfaceOrientationLandscapeLeft
-          - UIInterfaceOrientationLandscapeRight
-        UISupportedInterfaceOrientations~ipad:
-          - UIInterfaceOrientationLandscapeLeft
-          - UIInterfaceOrientationLandscapeRight
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.fourleafios
@@ -47,3 +23,5 @@ targets:
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "5.0"
+        INFOPLIST_FILE: Info.plist
+        GENERATE_INFOPLIST_FILE: "NO"

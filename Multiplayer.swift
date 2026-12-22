@@ -2476,6 +2476,8 @@ final class RoomSession: NSObject, ObservableObject {
     @Published var role: Role = .none
     @Published var connection: Connection = .idle
     @Published var statusMessage = ""
+    // -72008(필수 설정/로컬 네트워크 권한) 실패 시 설정 열기·다시 시도 표시.
+    @Published var localNetworkError = false
     @Published var foundHosts: [FoundHost] = []
     @Published var peerName = ""
     @Published var peerFingerprint: String?
@@ -2757,12 +2759,39 @@ final class RoomSession: NSObject, ObservableObject {
         advertiser.startAdvertisingPeer()
     }
 
+    // 라그나로크 배틀 오프라인(RBOFFios)과 같은
+    // MultipeerConnectivity 방식이다. -72008은
+    // NSNetServicesMissingRequiredConfigurationError로,
+    // Info.plist 선언이 없거나 로컬 네트워크 권한이
+    // 꺼져 있을 때 난다. 선언은 빌드에서 검증하고,
+    // 권한이 꺼진 경우 설정으로 보내고 다시 시도한다.
+    func retryRoomNetwork() {
+        localNetworkError = false
+        if isHost {
+            guard session != nil else { startHosting(); return }
+            startAdvertiser()
+            connection = .waiting
+            statusMessage = "방번호 \(roomNumber). 상대가 들어오길 기다리는 중이야. 같은 와이파이에 붙어 있어야 해."
+        } else if role == .guest {
+            startBrowsing()
+        }
+        GameLogStore.record("방 네트워크 다시 시도: 역할 \(role)")
+    }
+
+    private func logBonjourConfig() {
+        let services = Bundle.main.object(
+            forInfoDictionaryKey: "NSBonjourServices") as? [String] ?? []
+        GameLogStore.record(
+            "Bonjour 선언: \(services.joined(separator: ",")) 서비스 \(Self.serviceType)")
+    }
+
     func startHosting() {
         if settings.visibility == .private, hostPassword.isEmpty {
             statusMessage = "비공개 방은 패스워드를 입력해줘."
             return
         }
         stopAll()
+        localNetworkError = false
         clearPersistedRejoin()
         role = .host
         assignedSlot = 0
@@ -2776,6 +2805,7 @@ final class RoomSession: NSObject, ObservableObject {
         settings.roomNumber = roomNumber
         settings.hasPassword = !hostPassword.isEmpty
         _ = makeSession()
+        logBonjourConfig()
         startAdvertiser()
         GameLogStore.record(
             "방 만들기 시작: 서비스 \(Self.serviceType) 방번호 \(roomNumber)")
@@ -2787,6 +2817,7 @@ final class RoomSession: NSObject, ObservableObject {
     func startBrowsing() {
         let rejoining = inGame && setup != nil
         stopAll()
+        localNetworkError = false
         role = .guest
         if !rejoining {
             assignedSlot = 1
@@ -2798,6 +2829,7 @@ final class RoomSession: NSObject, ObservableObject {
             peer: peerID, serviceType: Self.serviceType)
         browser.delegate = self
         self.browser = browser
+        logBonjourConfig()
         browser.startBrowsingForPeers()
         GameLogStore.record(
             "방 찾기 시작: 서비스 \(Self.serviceType)")
@@ -5007,7 +5039,10 @@ extension RoomSession: MCNearbyServiceAdvertiserDelegate {
             let nsError = error as NSError
             GameLogStore.record(
                 "방 광고 시작 실패: \(nsError.domain) \(nsError.code) \(nsError.localizedDescription)")
-            self.statusMessage = "방을 열 수 없어. 로컬 네트워크 권한과 와이파이를 확인해줘. (오류 \(nsError.code))"
+            self.localNetworkError = nsError.code == -72008
+            self.statusMessage = nsError.code == -72008
+                ? "로컬 네트워크 권한이 꺼져 있어 방을 열 수 없어. 설정 > 개인정보 보호 및 보안 > 로컬 네트워크에서 4LEAF를 켜고 다시 시도해줘. (오류 -72008)"
+                : "방을 열 수 없어. 로컬 네트워크 권한과 와이파이를 확인해줘. (오류 \(nsError.code))"
         }
     }
 }
@@ -5081,7 +5116,10 @@ extension RoomSession: MCNearbyServiceBrowserDelegate {
             let nsError = error as NSError
             GameLogStore.record(
                 "방 탐색 시작 실패: \(nsError.domain) \(nsError.code) \(nsError.localizedDescription)")
-            self.statusMessage = "방을 찾을 수 없어. 로컬 네트워크 권한과 와이파이를 확인해줘. (오류 \(nsError.code))"
+            self.localNetworkError = nsError.code == -72008
+            self.statusMessage = nsError.code == -72008
+                ? "로컬 네트워크 권한이 꺼져 있어 방을 찾을 수 없어. 설정 > 개인정보 보호 및 보안 > 로컬 네트워크에서 4LEAF를 켜고 다시 시도해줘. (오류 -72008)"
+                : "방을 찾을 수 없어. 로컬 네트워크 권한과 와이파이를 확인해줘. (오류 \(nsError.code))"
         }
     }
 }
@@ -5827,6 +5865,19 @@ struct RoomLobbyView: View {
                                 .foregroundStyle(
                                     session.fingerprintMismatch
                                         ? .orange : .black.opacity(0.75))
+                        }
+                        if session.localNetworkError {
+                            HStack(spacing: 8) {
+                                Button("설정 열기") {
+                                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                                        UIApplication.shared.open(url)
+                                    }
+                                }
+                                Button("다시 시도") {
+                                    session.retryRoomNetwork()
+                                }
+                            }
+                            .font(.system(size: 13, weight: .bold))
                         }
                         if session.chatEntries.isEmpty,
                            session.statusMessage.isEmpty {

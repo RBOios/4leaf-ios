@@ -2577,3 +2577,11 @@ MD5 `cb63aa54874674d8d7dfae5aa21a9348` 그대로다.
 - 원인: 앱 공격 대기 시간이 부모 총 틱과 효과 레코드 끝(18+90=108틱, 3.6초) 중 큰 쪽이라, 모션·효과가 끝난 뒤에도 60틱(2초)을 더 기다린 뒤에야 주사위가 돌았다. 효과 그림도 레코드 길이까지 마지막 프레임이 얼어붙어 남았다.
 - 수정: 효과 그림 길이를 레코드 길이와 효과 변이 총 틱 중 짧은 쪽으로 제한하는 `battleEffectVisualDuration`을 넣고 공격 대기와 효과 표시 구간에 모두 적용했다. 이제 이 전투는 슬롯 12 총 48틱 뒤 바로 주사위가 돈다. 슬롯 12 효과 레코드 141건 전수 대조에서 레코드 끝이 부모를 넘는 21건 중 9건이 이런 소리 길이 포함 경우였고, 그림 끝도 부모보다 늦은 12건은 연장이 그대로 유지된다.
 - `test_battle_walk.py`에 공격 대기 시각 틱 회귀 검증을 넣었다. dice.pak 재포장은 없다. 업로드·빌드는 하지 않았다.
+
+## 방 만들기 오류 -72008 수정 (2026-12-22, 로컬)
+
+- 사용자 지적: 방 만들고 나니 로컬 네트워크 권한과 와이파이를 확인해달라는 오류 -72008이 떴다. 이어서 라그나로크 배틀 오프라인(RBOFFios)도 방 만들기가 되는데 이런 식 아니냐며 소스 zip을 줬다. 이 단계는 원본 주사위의 잔영 로비 ROOM INFO/ROOM SELECT 부분이다. 새로 그린 그림은 없다.
+- 대조: RBOFFios도 같은 MultipeerConnectivity 방식이다. 서비스 타입 `rbo-battle`, 명시 `Info.plist`에 `NSLocalNetworkUsageDescription`과 `NSBonjourServices`(`_rbo-battle._tcp`/`_udp`), `INFOPLIST_FILE` + `GENERATE_INFOPLIST_FILE: NO`다. 4LEAF 빌드 #105 IPA의 Info.plist에도 `_fourleaf-room._tcp`/`_udp`와 로컬 네트워크 설명이 들어 있음을 직접 확인했다.
+- 원인: -72008은 NSNetServicesMissingRequiredConfigurationError로, Info.plist 선언이 없거나 로컬 네트워크 권한이 꺼져 있을 때 난다. 선언은 #105에 있으므로 남은 쪽은 기기 권한이 꺼진 경우이며, 앱이 임의로 켤 수는 없다. 기존 안내는 권한 확인만 말하고 설정으로 가는 길과 재시도가 없었다.
+- 수정: RBOFFios처럼 명시 `Info.plist`로 바꾸고 `project.yml`에서 그 파일을 쓰게 했다. 빌드 워크플로에서 완성 앱 Info.plist의 Bonjour 선언을 검증해 어긋나면 빌드가 실패하게 했다. -72008이면 설정 경로를 구체적으로 안내하고 채팅 패널에 설정 열기·다시 시도 버튼을 띄우며, 다시 시도는 방번호를 바꾸지 않고 광고/탐색만 재시작한다. 방 시작 로그에 실제 Bonjour 선언을 남긴다.
+- `test_room_multiplayer.py`에 명시 Info.plist·-72008 안내·설정 버튼 회귀 검증을 넣었다. dice.pak 재포장은 없다. 업로드·빌드는 하지 않았다.

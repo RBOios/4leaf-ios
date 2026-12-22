@@ -25,9 +25,19 @@ def test_project_config():
     yml = read("project.yml")
     swift = read("Multiplayer.swift")
     assert 'serviceType = "fourleaf-room"' in swift
-    assert "_fourleaf-room._tcp" in yml and "_fourleaf-room._udp" in yml
-    assert "NSLocalNetworkUsageDescription" in yml
-    assert "NSBonjourServices" in yml
+    # 라그나로크 배틀 오프라인(RBOFFios)처럼 명시 Info.plist를 쓴다.
+    plist = read("Info.plist")
+    assert "_fourleaf-room._tcp" in plist and "_fourleaf-room._udp" in plist
+    assert "NSLocalNetworkUsageDescription" in plist
+    assert "NSBonjourServices" in plist
+    assert "INFOPLIST_FILE: Info.plist" in yml
+    assert 'GENERATE_INFOPLIST_FILE: "NO"' in yml
+    # -72008이면 설정 열기·다시 시도를 보여준다.
+    for marker in ("localNetworkError", "retryRoomNetwork",
+                   "UIApplication.openSettingsURLString",
+                   "설정 열기", "다시 시도", "-72008",
+                   "Bonjour 선언"):
+        assert marker in swift, marker
     assert "path: Multiplayer.swift" in yml
     assert "MultipeerConnectivity.framework" in yml
     # 서비스 타입 규칙: 1~15자, 소문자/숫자/하이픈, 첫 글자는
