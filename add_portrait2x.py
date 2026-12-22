@@ -17,14 +17,28 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from pack_dice import (pack, prune_prefix, read_4lpk,
-                       read_zip_entry,
-                       replacement_summary, validate_png)  # noqa: E402
+from pack_dice import (check_zip_limits, pack, prune_prefix,
+                       read_4lpk, read_zip_entry,
+                       replacement_summary, validate_gif,
+                       validate_png)  # noqa: E402
 
 EXPECTED = (set(range(1, 64)) | set(range(101, 124))
             | set(range(125, 136)) | {507, 509})
 
 
+
+
+def parse_portrait2x_name(name):
+    """초상 2x 파일명에서 체스맨 번호를 뽑는다.
+
+    치수 토큰이 여럿이면 모호한 이름으로 거부한다(93회차).
+    """
+    base = name.rsplit("/", 1)[-1]
+    dims = re.findall(r"_(\d+)x(\d+)_", base)
+    assert len(dims) == 1, f"치수 토큰 {len(dims)}개: {name}"
+    m = re.match(r"chm_(\d+)_[^/]*_56x69_", base)
+    assert m, name
+    return int(m.group(1))
 
 
 def main():
@@ -44,22 +58,22 @@ def main():
     added = 0
     seen = set()
     with zipfile.ZipFile(zip_path) as z:
+        check_zip_limits(z)
         for name in z.namelist():
             if not name.lower().endswith(".png") \
                     or "__MACOSX" in name \
                     or Path(name).name.startswith("._"):
                 continue
-            m = re.match(
-                r"(?:.*/)?chm_(\d+)_[^/]*_56x69_", name)
-            assert m, name
-            number = int(m.group(1))
+            number = parse_portrait2x_name(name)
             assert number in EXPECTED, f"초상풀 밖 번호: {name}"
             assert number not in seen, name
             data = read_zip_entry(z, name)
             # 기대 치수는 pak 안 원본 초상 gif의 2배다.
             gif = items[f"CardData/chm_{number}.gif"]
-            assert gif[:6] in (b"GIF87a", b"GIF89a"), number
-            gw, gh = struct.unpack("<HH", gif[6:10])
+            # 논리 화면 크기만이 아니라 이미지 디스크립터가
+            # 전체 화면인지 본다(90회차).
+            gw, gh = validate_gif(
+                gif, expected_size=(56, 69), full_frame=True)
             # 원본 초상은 전부 56x69다. GIF 헤더가 바뀐
             # pak의 엉뚱한 치수를 기대값으로 삼지 않는다
             # (74회차).

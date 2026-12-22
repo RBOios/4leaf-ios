@@ -41,7 +41,7 @@ def main():
     assert "max(0, 9 - member.intellect)" in engine
     assert "max(0, 9 - participant.intellect)" in engine
     # 4. AI 조우 범위 실제 이동 최대치
-    assert "let perTurn = max(" in engine
+    assert "let perTurn = ownReach(turn: 0)" in engine  # 88회차 턴별 계산
     assert "turns == 1 ? 12" not in engine
     # 5. 전역 어빌리티 선평가
     assert "전역 어빌리티(어빌-50%/아마게돈)는 가까운 말" in engine
@@ -49,7 +49,7 @@ def main():
     assert "mapAttribute != tileAttribute" in engine
     # 7. 게이지 충전 순간이동 막힘
     # 골 거리 대신 워프 반영 텔레포트 칸수로 본다.
-    assert "teleportSteps(of: unit) > 10" in engine
+    assert "teleportThreshold(unit: unitState)" in engine  # 83·88회차 6/10/14 기준
     # 8. 자동 잠금 복원
     assert "onChange(of: scenePhase)" in app
     assert app.count("isIdleTimerDisabled = true") >= 2
@@ -119,11 +119,11 @@ def main():
     # 16. 오프라인 행동 기록 범위
     assert "행동 기록 항목 범위도 방 검증과 같게" in engine
     # 17. DICE_DATA 현재본
-    assert "1,030항목, 30,116,308바이트" in read("DICE_DATA.md")
+    assert "1,030항목, 30,116,231바이트" in read("DICE_DATA.md")
     # 18. SoundManager 머리 주석
     assert "MP3를 먼저 재생" in sound
     # 19. card2x 폴더 접두
-    assert "(?:.*/)?" in read("add_card2x.py")
+    assert "frame 토큰은 파일명에서만 센다" in read("add_card2x.py")  # 96회차
     # 20. extract_pak .PAK·같은 stem 분리
     extract = read("extract_pak.py")
     assert 'suffix.lower() == ".pak"' in extract
@@ -133,8 +133,8 @@ def main():
 
     # 51회차
     # 1. 서스테인 중 All Sound/Notes Off
-    assert "case 120, 123:" in sound
-    assert "sustained = sustained.filter {" in sound
+    assert "case 120:" in sound and "case 123:" in sound  # 90회차 분리
+    assert "endAllHeld(channel: channel, tick: tick)" in sound  # 90회차 CC120
     # 2. RULES 사운드 표
     rules = read("RULES.md")
     assert "| 주사위 | SND/3000.snd |" in rules
@@ -204,9 +204,9 @@ def main():
     if pak_path is not None:
         items = read_4lpk(pak_path)
         assert len(items) == 1030
-        assert pak_path.stat().st_size == 30_116_308
+        assert pak_path.stat().st_size == 30_116_231
         digest = hashlib.md5(pak_path.read_bytes()).hexdigest()
-        assert digest == "3201d7cf0af5fdc2a047f91615850784", digest
+        assert digest == "d19313058c9d52a0bd8cdf0d2d6f39a5", digest
     print("test_audit_49_51: 전부 통과")
 
 

@@ -2710,3 +2710,28 @@ MD5 `cb63aa54874674d8d7dfae5aa21a9348` 그대로다.
 - 테스트 17개 repo·ios-port/tools 양쪽 통과. dice.pak 재포장 없음(1,030항목, 30,116,308바이트, MD5 3201d7cf0af5fdc2a047f91615850784).
 - 빌드 #110 실패 수정(로컬): `compression_stream`의 `dst_ptr`/`src_ptr`는 non-optional 포인터라 nil 초기화가 컴파일되지 않았다. 실제 입출력 버퍼의 `withUnsafeBufferPointer` 안에서 그 포인터로 스트림을 만들어 초기화·처리·파괴하도록 바꿨다. 업로드·빌드는 하지 않았다.
 - 빌드 #111 `MapList.d1` 압축 해제 실패 수정(로컬): 원본 `Dice/MapList.d1`와 dice.pak 항목은 26,204바이트로 완전히 같고(MD5 `52684179cf5fc19aa98ae04e6d136f0d`) Python `read_4lpk`로도 정상 해제됐다. 원인은 `compression_stream_init`이 구조체를 초기화하는데 입출력 포인터·크기를 생성자에서만 넣어 init이 지운 것이었다. init 성공 뒤 `dst_ptr`/`dst_size`/`src_ptr`/`src_size`를 다시 넣고, `COMPRESSION_STATUS_OK`인 동안 진전이 있을 때만 FINALIZE 처리를 반복하도록 바꿨다. dice.pak 재포장은 없고 업로드·빌드는 하지 않았다.
+
+## 검수 83~96회차 자원/사운드 영역 적용 (2026-12-23, 로컬)
+
+- FourLeafApp: 필수 접두사를 실제로 읽는 것만으로 줄이고
+  전 항목 CRC를 확인한다. CRD/CHR/MapList/DMP/MVE 파서
+  검증을 Python과 맞추고, 이미지·애니메이션·실패 키 캐시에
+  개수 상한을 뒀다. 커스텀 체스맨 507·509 이름 조회와
+  실패 음성 캐시를 넣었다.
+- SoundManager: 오디오 중단 시 BGM 위치를 지키고
+  shouldResume이 없어도 중단 전 재생 중이면 잇는다.
+  세션 설정 실패 시 재생을 시도하지 않는다. WAV는 float/
+  EXTENSIBLE/a-law/mu-law를 PCM16으로 바꾸고 ADPCM delta
+  상한·byteRate·fact를 본다.
+- MidiSynth(폴백 전용): 채널 상태 구조로 정리해 GM/GS/XG
+  리셋, 하이햇 초크, 소스테누토, RPN 튜닝, 포르타멘토/
+  레가토/소프트 페달, 사운드 컨트롤러, 드럼 킷·맵,
+  14비트 CC, 모드 메시지, SMPTE 오프셋, 코러스 LFO 등을
+  반영했다. 현재 pak은 MP3 7곡·mid 0이라 재생 경로는
+  그대로다.
+- dice.pak 재포장: 1,030항목, 30,116,231바이트,
+  MD5 `d19313058c9d52a0bd8cdf0d2d6f39a5`. 달라진 항목은
+  SND/312.snd뿐이다. 업로드·빌드는 하지 않았다.
+
+## 검수 83~96회차 규칙/AI/세이브 영역 적용 (2026-12-23, 로컬)
+규칙/AI/세이브 103건 중 100건 적용, 3건 부분(85-5 순간이동 패널티 참가자 기준, 90-8 세이브 이동 이력 중간 조작 한계, 94-8 전투 게이지 충전 예정량 상한 — 원본 기준 미확정). Dijkstra 경로 탐색 통일, 순간이동 임계값 6/10/14 헬퍼 공유, 고정 취소 재대결 정상 세이브 거부 버그 수정 포함. 방 대전 전용 건 제외, Multiplayer.swift 무변경. 테스트 19개 양쪽 배치 통과, dice.pak은 자원 영역 재포장본(1,030항목, 30,116,231바이트, MD5 d19313058c9d52a0bd8cdf0d2d6f39a5).

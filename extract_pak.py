@@ -16,9 +16,54 @@ end는 포함(inclusive)이다.
 """
 import argparse
 import json
+import os
 import struct
 import sys
+import unicodedata
 from pathlib import Path
+
+
+def is_same_file(a, b):
+    """두 경로가 같은 파일인지 본다(하드링크 포함, 87회차).
+
+    resolve() 문자열 비교는 하드링크를 못 잡아 출력이
+    입력 원본을 덮었다. 둘 다 존재할 때만 samefile로 본다.
+    """
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+# Windows 예약 이름·금지 문자·양방향 제어 문자는 추출
+# 파일명으로 쓸 수 없다(85·89·92회차). 원본 PAK 56개
+# 엔트리 1,306개는 전부 ASCII라 무영향이다.
+_WINDOWS_RESERVED = (
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)})
+_BIDI_OR_ZERO_WIDTH = (
+    set(range(0x200B, 0x2010)) | set(range(0x202A, 0x202F))
+    | set(range(0x2060, 0x2065)) | set(range(0x2066, 0x2070))
+    | {0xFEFF, 0x00AD})
+
+
+def _validate_entry_name(path, name):
+    if not name or name in (".", "..") \
+            or "/" in name or "\\" in name \
+            or name.startswith(".") or name != name.strip() \
+            or name.endswith(".") \
+            or any(ord(ch) < 32 or ord(ch) == 127
+                   or ord(ch) in _BIDI_OR_ZERO_WIDTH
+                   or ch in '<>:"|?*'
+                   for ch in name) \
+            or name.split(".")[0].upper() in _WINDOWS_RESERVED:
+        raise ValueError(f"{path}:{name!r}: unsafe entry name")
+
+
+def _folded_name(name):
+    # NFC 정규화로 같아지는 이름 쌍도 중복이다(93회차).
+    return unicodedata.normalize("NFC", name).casefold()
 
 
 def read_pak(path: Path):
@@ -36,25 +81,30 @@ def read_pak(path: Path):
     ranges = []
     for i in range(count):
         off = 4 + i * 28
-        raw_name = header[off:off + 20].split(b"\0")[0]
+        name_field = header[off:off + 20]
+        # 이름은 NUL로 끝나고 뒤 패딩은 전부 0이어야 한다.
+        # 무종단 20바이트 이름과 NUL 뒤 쓰레기를 수용하지
+        # 않는다(86회차). 원본 이름 최대 19바이트다.
+        if b"\0" not in name_field:
+            raise ValueError(
+                f"{path}: 무종단 20바이트 엔트리 이름")
+        raw_name, _, padding = name_field.partition(b"\0")
+        if any(padding):
+            raise ValueError(
+                f"{path}: 엔트리 이름 패딩이 0이 아님 {raw_name!r}")
         try:
             name = raw_name.decode("cp949")
         except UnicodeDecodeError as exc:
             raise ValueError(
                 f"{path}: 깨진 CP949 엔트리 이름 {raw_name!r}") from exc
         start, end = struct.unpack_from("<II", header, off + 20)
-        if not name or name in (".", "..") \
-                or "/" in name or "\\" in name \
-                or name.startswith(".") or name != name.strip() \
-                or any(ord(ch) < 32 or ord(ch) == 127
-                       for ch in name):
-            raise ValueError(f"{path}:{name!r}: unsafe entry name")
+        _validate_entry_name(path, name)
         if end < start:
             raise ValueError(f"{path}:{name}: end<start ({start}>{end})")
         data = raw[header_end + start:header_end + end + 1]
         if len(data) != end - start + 1:
             raise ValueError(f"{path}:{name}: truncated entry")
-        if any(existing.casefold() == name.casefold()
+        if any(_folded_name(existing) == _folded_name(name)
                for existing, _ in entries):
             raise ValueError(f"{path}:{name}: duplicate entry")
         entries.append((name, data))
@@ -85,9 +135,10 @@ def _validate_extract_names(path, entries):
         if not base_name or base_name in (".", "..") \
                 or base_name != name:
             raise ValueError(f"{path}:{name}: unsafe entry name")
-        if base_name.casefold() in seen:
+        _validate_entry_name(path, base_name)
+        if _folded_name(base_name) in seen:
             raise ValueError(f"{path}:{name}: duplicate entry")
-        seen.add(base_name.casefold())
+        seen.add(_folded_name(base_name))
 
 
 def main():
@@ -101,10 +152,22 @@ def main():
     for item in args.pak:
         p = Path(item)
         if p.is_dir():
-            # 대문자 .PAK도 찾는다(50회차).
-            paks.extend(sorted(
+            # 대문자 .PAK도 찾는다(50회차). 숨김·심링크
+            # PAK은 폴더 수집에서 조용히 넣지 않는다
+            # (91회차). 직접 파일로 지정하면 허용한다.
+            found = sorted(
                 q for q in p.rglob("*")
-                if q.is_file() and q.suffix.lower() == ".pak"))
+                if q.suffix.lower() == ".pak"
+                and (q.is_file() or q.is_symlink()))
+            for q in found:
+                rel_parts = q.relative_to(p).parts
+                if q.is_symlink() or any(
+                        part.startswith(".")
+                        for part in rel_parts):
+                    raise ValueError(
+                        f"{q}: 숨김/심링크 PAK은 폴더에서 "
+                        "수집하지 않음")
+            paks.extend(found)
         else:
             paks.append(p)
     # 같은 PAK를 두 번 주면 catalog가 덮어써지지 않게
@@ -145,16 +208,18 @@ def main():
                     or pak.stem != pak.stem.strip():
                 raise ValueError(
                     f"{pak}: 출력 폴더명으로 쓸 수 없는 stem")
+            # 대소문자·NFC만 다른 stem도 같은 출력 폴더로
+            # 섞이지 않게 접은 이름으로 충돌을 본다(88회차).
             dest_dir = Path(args.out) / pak.stem
-            if dest_dir in used:
+            if _folded_name(dest_dir.name) in used:
                 dest_dir = Path(args.out) / (
                     f"{pak.parent.name}-{pak.stem}")
             suffix = 2
             base_dest = dest_dir
-            while dest_dir in used:
+            while _folded_name(dest_dir.name) in used:
                 dest_dir = Path(f"{base_dest}-{suffix}")
                 suffix += 1
-            used.add(dest_dir)
+            used.add(_folded_name(dest_dir.name))
             # 출력 폴더 안 심링크를 따라가 --out 밖으로
             # 쓰지 않는다(70회차). --out 자체를 사용자가
             # 심링크로 지정한 경우는 그 경로가 의도다.
@@ -190,7 +255,8 @@ def main():
             raise ValueError(
                 f"{catalog_path}: catalog 부모 폴더 없음")
         for pak in paks:
-            if resolved_catalog == pak.resolve():
+            if resolved_catalog == pak.resolve() \
+                    or is_same_file(catalog_path, pak):
                 raise ValueError(
                     f"{catalog_path}: 입력 PAK를 덮을 수 없음")
         if args.out:
@@ -205,7 +271,8 @@ def main():
                         f"{catalog_path}: 추출 폴더 안 catalog")
                 for name, _ in entries:
                     dest = dest_dirs[pak] / name
-                    if resolved_catalog == dest.resolve():
+                    if resolved_catalog == dest.resolve() \
+                            or is_same_file(catalog_path, dest):
                         raise ValueError(
                             f"{catalog_path}: 추출물을 덮을 수 없음")
 

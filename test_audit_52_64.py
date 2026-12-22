@@ -78,7 +78,7 @@ def main():
     assert "private func opponentUsableGauges(player: Int) -> [Int]" in engine
     # 게이지 충전 가치: 순간이동은 워프 반영 칸수, 아마게돈
     # 활성 중에는 만충 가치로 세지 않는다.
-    assert "teleportSteps(of: unit) > 10" in engine
+    assert "teleportThreshold(unit: unitState)" in engine  # 83·88회차 6/10/14 기준
     assert "return !armageddonActive" in engine
     # 신의저주는 아군이 먼저 밟거나 가치 있는 타일이면 안 깐다.
     assert "let allyFirst: Bool = {\n                        guard ability == .curseTile," in engine
@@ -181,9 +181,9 @@ def main():
     assert pak_path is not None, f"dice.pak 없음: {pak_candidates}"
     items = read_4lpk(pak_path)
     assert len(items) == 1030, len(items)
-    assert pak_path.stat().st_size == 30_116_308
+    assert pak_path.stat().st_size == 30_116_231
     digest = hashlib.md5(pak_path.read_bytes()).hexdigest()
-    assert digest == "3201d7cf0af5fdc2a047f91615850784", digest
+    assert digest == "d19313058c9d52a0bd8cdf0d2d6f39a5", digest
     print("test_audit_52_64: 전부 통과")
 
 

@@ -129,7 +129,8 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from pack_dice import pack, read_4lpk, read_zip_entry  # noqa: E402
+from pack_dice import (check_zip_limits, is_same_file, pack,
+                       read_4lpk, read_zip_entry)  # noqa: E402
 from sprite_decode import decode_frame, parse_animations, parse_sprites  # noqa: E402
 
 try:
@@ -336,6 +337,7 @@ def load_frames(zip_path):
     이름도 거부한다(74·75회차).
     """
     with zipfile.ZipFile(zip_path) as archive:
+        check_zip_limits(archive)
         names = archive.namelist()
         assert len(names) == len(set(names)), \
             f"zip 중복 항목: {zip_path}"
@@ -366,6 +368,10 @@ def load_frames(zip_path):
                 and entry["height"] <= 1024 \
                 and entry["width"] * entry["height"] \
                 <= 1_000_000, entry
+            # 오프셋 상한이 없으면 합성 캔버스가 폭증한다
+            # (94회차). 실제 앵커는 수십 px 범위다.
+            assert abs(entry["offset_x"]) <= 1024 \
+                and abs(entry["offset_y"]) <= 1024, entry
             assert entry["id"] not in meta, \
                 f"frames.json 중복 id: {entry['id']}"
             meta[entry["id"]] = entry
@@ -438,6 +444,9 @@ def composite(char_frame, aura_frame, bob_dy=0):
                 aura_x + aura_image.width)
     max_y = max(char_y + char_image.height,
                 aura_y + aura_image.height)
+    assert max_x - min_x <= 2048 and max_y - min_y <= 2048 \
+        and (max_x - min_x) * (max_y - min_y) <= 4_000_000, \
+        (min_x, min_y, max_x, max_y)
     canvas = Image.new("RGBA", (max_x - min_x, max_y - min_y),
                        (0, 0, 0, 0))
     canvas.alpha_composite(aura_image,
@@ -689,6 +698,18 @@ def encode_obs(frames, slot_steps, slots=SLOTS):
             assert 0 <= start < total and duration > 0, \
                 (slot, start, duration, total)
             assert sound >= 0, (slot, sound)
+        # 레코드 필드는 i16이다. 상한을 넘으면 struct.error로
+        # 죽지 않고 여기서 거부한다(94회차).
+        assert total <= 32767, (slot, total)
+        i16_fields = []
+        for tick, duration, frame in steps:
+            i16_fields += [tick, duration, frame]
+        for start, duration, effect, variant, dx, dy in effects:
+            i16_fields += [start, duration, effect, variant, dx, dy]
+        for start, duration, sound in sounds:
+            i16_fields += [start, duration, sound]
+        assert all(-32768 <= value <= 32767
+                   for value in i16_fields), (slot, i16_fields)
     colors = sorted({pixel[:3]
                      for image, _, _ in frames
                      for pixel in image.getdata() if pixel[3]})
@@ -953,13 +974,10 @@ def build_fire_obs(fire_frames):
         assert (frame.anchor_x, frame.anchor_y) == \
             (anchor_x, anchor_y)
         rgba = decode_frame(frame, sprites[0].palette)
-        decoded = {(i % frame.width, i // frame.width)
-                   for i in range(frame.width * frame.height)
-                   if rgba[i * 4 + 3]}
-        source = {(x, y) for y in range(image.height)
-                  for x in range(image.width)
-                  if image.getpixel((x, y))[3]}
-        assert decoded == source, frame_id
+        # 소환 프레임은 밝기를 낮춘 본이 정본이다(93회차
+        # 색 비교). 원본과 비교하면 밝기 단계가 걸린다.
+        assert_frame_pixels_equal(
+            rgba, frames[index][0], frame_id)
     return obs, color_count
 
 
@@ -1015,6 +1033,24 @@ def build_abl(items):
     struct.pack_into("<H", data, 330, 0)
     struct.pack_into("<I", data, 332, 0)
     return bytes(data)
+
+
+def assert_frame_pixels_equal(rgba, image, label):
+    """디코딩 RGBA가 원본 이미지와 색상까지 같은지 본다.
+
+    알파 위치만 비교하면 팔레트 색상 교체 오류를 못 잡는다
+    (93회차). 투명 픽셀의 RGB는 의미가 없어 알파만 본다.
+    """
+    assert len(rgba) == image.width * image.height * 4, label
+    pixels = image.load()
+    for y in range(image.height):
+        for x in range(image.width):
+            offset = (y * image.width + x) * 4
+            source = pixels[x, y]
+            assert rgba[offset + 3] == source[3], (label, x, y)
+            if source[3]:
+                assert tuple(rgba[offset:offset + 3]) \
+                    == source[:3], (label, x, y)
 
 
 def verify(obs, source_frames=None, char_frames=None):
@@ -1076,17 +1112,11 @@ def verify(obs, source_frames=None, char_frames=None):
     for index, frame in enumerate(sprites[0].frames):
         rgba = decode_frame(frame, sprites[0].palette)
         if source_frames is not None:
-            # 디코딩한 불투명 픽셀 위치가 합성본과 같아야
-            # 한다. 초기 커서가 틀리면 여기서 어긋난다.
+            # 디코딩 픽셀이 합성본과 색상까지 같아야 한다
+            # (93회차). 초기 커서가 틀리면 여기서 어긋난다.
             image = source_frames[index][0]
             assert (frame.width, frame.height) == image.size
-            decoded = {(i % frame.width, i // frame.width)
-                       for i in range(frame.width * frame.height)
-                       if rgba[i * 4 + 3]}
-            source = {(x, y) for y in range(image.height)
-                      for x in range(image.width)
-                      if image.getpixel((x, y))[3]}
-            assert decoded == source, index
+            assert_frame_pixels_equal(rgba, image, index)
     return len(sprites[0].frames)
 
 
@@ -1127,14 +1157,18 @@ def main():
             continue
         resolved = Path(output).resolve()
         for input_path in input_paths:
-            assert resolved != input_path.resolve(), \
+            # 하드링크 미리보기도 원본을 덮는다(94회차).
+            assert resolved != input_path.resolve() \
+                and not is_same_file(output, input_path), \
                 f"출력 경로가 입력 원본과 같음: {output}"
     if args.preview:
         assert Path(args.preview).resolve() != \
-            Path(args.pak).resolve(), \
+            Path(args.pak).resolve() \
+            and not is_same_file(args.preview, args.pak), \
             "미리보기 경로가 pak과 같음"
         assert Path(args.preview).resolve() != \
-            Path(args.out).resolve(), \
+            Path(args.out).resolve() \
+            and not is_same_file(args.preview, args.out), \
             "미리보기 경로가 출력 pak과 같음"
     char_frames = load_frames(args.char_zip)
     aura_frames = recolor_aura_frames(load_frames(args.aura_zip))

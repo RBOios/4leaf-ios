@@ -14,12 +14,26 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from pack_dice import (pack, prune_prefix, read_4lpk,
-                       read_zip_entry,
+from pack_dice import (check_zip_limits, pack, prune_prefix,
+                       read_4lpk, read_zip_entry,
                        replacement_summary, validate_png)  # noqa: E402
 from sprite_decode import parse_sprites  # noqa: E402
 
 
+
+
+def parse_avatar2x_name(name):
+    """아바타 2x 파일명에서 (프레임, 너비, 높이)를 뽑는다.
+
+    치수 토큰이 여럿이면 첫 토큰만 잡지 않고 모호한
+    이름으로 거부한다(93회차).
+    """
+    base = name.rsplit("/", 1)[-1]
+    dims = re.findall(r"_(\d+)x(\d+)_", base)
+    assert len(dims) == 1, f"치수 토큰 {len(dims)}개: {name}"
+    m = re.match(r"OBS1187_frame(\d{2})_(\d+)x(\d+)_", base)
+    assert m, name
+    return int(m.group(1)), int(m.group(2)), int(m.group(3))
 
 
 def main():
@@ -45,21 +59,19 @@ def main():
     added = 0
     seen = set()
     with zipfile.ZipFile(zip_path) as z:
+        check_zip_limits(z)
         for name in z.namelist():
             if not name.lower().endswith(".png") \
                     or "__MACOSX" in name \
                     or Path(name).name.startswith("._"):
                 continue
-            m = re.match(
-                r"(?:.*/)?OBS1187_frame(\d{2})_(\d+)x(\d+)_", name)
-            assert m, name
-            frame = int(m.group(1))
+            frame, name_w, name_h = parse_avatar2x_name(name)
             assert 0 <= frame < len(original_sizes), \
                 f"아바타풀 밖 프레임: {name}"
             assert frame not in seen, name
             ow, oh = original_sizes[frame]
             # 파일명 치수도 원본과 맞아야 한다.
-            assert (int(m.group(2)), int(m.group(3))) == (ow, oh), name
+            assert (name_w, name_h) == (ow, oh), name
             expected = (ow * 2, oh * 2)
             data = read_zip_entry(z, name)
             validate_png(data, expected)

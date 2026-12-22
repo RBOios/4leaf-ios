@@ -24,7 +24,13 @@ def read_pak(path: Path):
 
 
 def cstr(buf: bytes) -> str:
-    return buf.split(b"\0")[0].decode("cp949", "replace")
+    # 깨진 CP949를 대체 문자로 수용하지 않는다(87회차).
+    # Swift cString도 실패하면 빈 문자열이라 이름 검사에서
+    # 걸린다. 원본 문자열은 전부 CP949로 디코딩된다.
+    try:
+        return buf.split(b"\0")[0].decode("cp949")
+    except UnicodeDecodeError as exc:
+        raise AssertionError(f"깨진 CP949 문자열: {exc}") from exc
 
 
 def parse_maplist(data: bytes):
@@ -37,19 +43,30 @@ def parse_maplist(data: bytes):
     assert len(data) == count * 1048 + 4, len(data)
     maps = []
     seen_ids = set()
+    seen_names = set()
     for i in range(count):
         rec = data[i * 1048:(i + 1) * 1048]
         map_id, category = struct.unpack_from("<II", rec)
         # 중복 맵 ID·범위 밖 분류는 손상 목록이다(71회차).
         # 원본 25맵은 중복 없고 분류 0/1/2뿐이다.
+        # 빈 이름·중복 이름·ID 0/거대값·빈 설명도 거부한다
+        # (85·95회차). 원본 ID 149~221, 이름·설명 전부 있다.
+        assert 1 <= map_id <= 9999, f"맵 ID {map_id}"
         assert map_id not in seen_ids, f"중복 맵 ID {map_id}"
         seen_ids.add(map_id)
         assert category in (0, 1, 2), f"맵 분류 {category}"
+        name = cstr(rec[8:24])
+        description = [cstr(rec[24 + j * 256:24 + (j + 1) * 256])
+                       for j in range(4)]
+        assert name, f"빈 맵 이름 ID {map_id}"
+        assert name not in seen_names, f"중복 맵 이름 {name}"
+        seen_names.add(name)
+        assert all(description), f"빈 맵 설명 ID {map_id}"
         maps.append({
             "id": map_id,
             "category": category,
-            "name": cstr(rec[8:24]),
-            "description": [cstr(rec[24 + j * 256:24 + (j + 1) * 256]) for j in range(4)],
+            "name": name,
+            "description": description,
         })
     return maps
 
@@ -75,6 +92,16 @@ def parse_dmp(data: bytes):
     for i in range(n):
         rec = data[272 + i * 128:272 + (i + 1) * 128]
         tiles.append({"file": cstr(rec[4:20]), "name": cstr(rec[68:84])})
+    # 중복 타일 이름/파일·빈 파일명은 거부한다(85회차).
+    # 원본 타일 17~24종은 이름·파일 중복이 없고 전부
+    # NNNN.tis다. Swift tiles.first 조회에서 뒤 항목이
+    # 도달 불가가 되는 것도 막는다.
+    tile_names_list = [t["name"] for t in tiles]
+    tile_files = [t["file"] for t in tiles]
+    assert len(set(tile_names_list)) == len(tile_names_list), tiles
+    assert len(set(tile_files)) == len(tile_files), tiles
+    assert all(f.endswith(".tis") and len(f) > 4
+               for f in tile_files), tiles
     cells = [cstr(data[grid_off + i * 16:grid_off + (i + 1) * 16]) for i in range(w * h)]
     tile_names = {t["name"] for t in tiles}
     assert "" not in tile_names, tiles
@@ -83,7 +110,7 @@ def parse_dmp(data: bytes):
     return {"width": w, "height": h, "tiles": tiles, "cells": cells}
 
 
-def parse_dmo(data: bytes):
+def parse_dmo(data: bytes, width=None, height=None):
     """u32 개수 + 16바이트 레코드(i32 x, y, 오브젝트ID, 보조값)."""
     assert len(data) >= 4, len(data)
     count = struct.unpack_from("<I", data)[0]
@@ -95,8 +122,14 @@ def parse_dmo(data: bytes):
     objects = [dict(zip(("x", "y", "object_id", "value"),
                          struct.unpack_from("<iiii", data, 4 + i * 16)))
                for i in range(count)]
+    # 지도 밖 좌표는 거부한다(92회차). 지도 크기를 주면
+    # 그 안인지 보고, 안 주면 원본 최대 지도(40x30) 안에
+    # 드는지 본다. 원본 배치 x 최대 38·y 최대 28이다.
+    max_x = width if width is not None else 40
+    max_y = height if height is not None else 30
     for obj in objects:
-        assert 0 <= obj["x"] <= 512 and 0 <= obj["y"] <= 512, obj
+        assert 0 <= obj["x"] < max_x \
+            and 0 <= obj["y"] < max_y, obj
         assert 1 <= obj["object_id"] <= 10000, obj
         assert 0 <= obj["value"] <= 10000, obj
     return objects
@@ -131,6 +164,11 @@ def parse_mve(data: bytes):
             # (76회차). dir {0-5,12,13}, link {0,10,11,12,14}.
             assert d in (0, 1, 2, 3, 4, 5, 12, 13), d
             assert link_type in (0, 10, 11, 12, 14), link_type
+            # 연결 없음(0)·더미(12)는 연결경로·노드가 전부
+            # 0이다(85회차, 원본 전수).
+            if link_type in (0, 12):
+                assert link_route == 0 and link_node == 0, \
+                    (link_type, link_route, link_node)
             # 분기 경로는 공유 시작 노드를 빼고 저장되지만
             # 워프(10)/합류(14) 연결노드는 공유 시작 포함
             # 전체 번호라 저장 배열 인덱스로 -1 한다.
@@ -145,6 +183,10 @@ def parse_mve(data: bytes):
         return nodes
 
     routes = [{"id": 0, "start_node": 0, "nodes": take_nodes(main_count)}]
+    # 본경로 첫 노드 방향은 원본 25맵 전부 13(시작)이다
+    # (85회차).
+    assert routes[0]["nodes"][0]["dir"] == 13, \
+        routes[0]["nodes"][0]
     for _ in range(1, route_count):
         assert pos + 8 <= len(ints), (pos, len(ints))
         hdr = ints[pos:pos + 8]
@@ -155,6 +197,8 @@ def parse_mve(data: bytes):
         route_index = len(routes)
         assert hdr[0] == route_index, hdr
         assert hdr[1] >= 3, hdr
+        # 분기 헤더[5]는 원본 전부 15다(85회차).
+        assert hdr[5] == 15, hdr
         assert hdr[7] < main_count, hdr
         routes.append({"id": hdr[0], "start_node": hdr[7],
                        "header": list(hdr), "nodes": take_nodes(hdr[1] - 1)})
@@ -169,7 +213,15 @@ def parse_mve(data: bytes):
                     assert nd["link_route"] > 0, nd
                     assert routes[nd["link_route"]]["nodes"], nd
                 else:
-                    assert nd["raw_link_node"] <= len(
+                    # 본경로 끝 다음 노드를 가리키는 워프를
+                    # 통과시키지 않는다(86회차). Swift
+                    # parseRoutes와 같은 저장 인덱스 변환으로
+                    # 실제 노드 범위인지 본다.
+                    index = (nd["raw_link_node"] - 1
+                             if nd["link_route"] > 0
+                             and nd["raw_link_node"] > 0
+                             else nd["raw_link_node"])
+                    assert index < len(
                         routes[nd["link_route"]]["nodes"]), nd
     return routes
 
@@ -212,7 +264,7 @@ def parse_chr(data: bytes):
     char[64] 이름@196, char[64] OBS ID 문자열@260, char[64] 별자리@324,
     u32 플래그 7개@388, char[32]@416('NULL'), u16 능력치 12개@448."""
     assert len(data) == 472
-    return {
+    result = {
         "author": cstr(data[0:64]), "date": cstr(data[64:128]),
         "version": cstr(data[128:192]),
         "name": cstr(data[196:260]), "obs_id": cstr(data[260:324]),
@@ -221,6 +273,25 @@ def parse_chr(data: bytes):
         "field416": cstr(data[416:448]),
         "stats": list(struct.unpack_from("<12H", data, 448)),
     }
+    # 수치·이름 범위를 본다(84회차). 원본 CHR 119개와
+    # 커스텀 507·509 전수 분포이며 Swift parseChessman과
+    # 같은 기준이다. stat0/1/11은 전부 0, stat5 0~5,
+    # stat10 0~2, 플래그[0] 분류 0~4, 나머지는 성공 눈
+    # 마스크 0/1이다.
+    stats = result["stats"]
+    assert result["name"], "CHR 이름 없음"
+    assert result["obs_id"].isascii() \
+        and result["obs_id"].isdigit(), result["obs_id"]
+    assert stats[0] == 0 and stats[1] == 0 and stats[11] == 0, stats
+    assert 0 <= stats[2] <= 6 and 0 <= stats[3] <= 4, stats
+    assert stats[4] <= 1000 and 0 <= stats[5] <= 5, stats
+    assert 0 <= stats[6] <= 6 and 0 <= stats[7] <= 3, stats
+    assert 0 <= stats[8] <= 221 and 0 <= stats[9] <= 5, stats
+    assert 0 <= stats[10] <= 2, stats
+    assert 0 <= result["flags"][0] <= 4, result["flags"]
+    assert all(flag in (0, 1) for flag in result["flags"][1:]), \
+        result["flags"]
+    return result
 
 
 def parse_abl(data: bytes):
@@ -245,6 +316,10 @@ def parse_abl(data: bytes):
     # 원본 최대 duration 16390·trigger 96·effect 16407이다.
     assert duration <= 20000 and trigger <= 1000 \
         and effect_type <= 20000, (duration, trigger, effect_type)
+    # @328 미확인 필드는 원본 34개에서 0(29개)/2(5개)뿐이다
+    # (95회차). 커스텀 900·901도 0이다.
+    assert struct.unpack_from("<H", data, 328)[0] in (0, 2), \
+        struct.unpack_from("<H", data, 328)[0]
     return {
         "size": len(data), "author": cstr(data[0:64]),
         "gauge_cap": struct.unpack_from("<I", data, 252)[0],
@@ -273,6 +348,9 @@ def parse_crd(data: bytes):
         struct.unpack_from("<3I", data, 324)
     # 원본 분류 {1,4,8,9,11}·효과 1~24·가중치 1~4다.
     assert result["name"] and result["sprite"], result
+    # 스프라이트 파일명은 원본 22장 전부 .spr로 끝난다
+    # (95회차).
+    assert result["sprite"].endswith(".spr"), result
     assert result["category"] in (1, 4, 8, 9, 11), result
     assert 1 <= result["effect_id"] <= 24, result
     assert 1 <= result["weight"] <= 4, result
@@ -311,37 +389,55 @@ def main():
     if args.maplist_json:
         # 입력 6개만 막으면 같은 폴더 OBS.pak 등을 JSON으로
         # 덮을 수 있어 입력 폴더 안 출력을 전부 막는다
-        # (76회차).
+        # (76회차). 하드링크 출력도 막는다(89회차).
         out_resolved = Path(args.maplist_json).resolve()
         dice_resolved = dice.resolve()
         assert out_resolved != dice_resolved \
             and dice_resolved not in out_resolved.parents, \
             f"출력 경로가 입력 폴더 안임: {args.maplist_json}"
+        sys.path.insert(0, str(Path(__file__).parent))
+        from extract_pak import is_same_file
+        for input_file in dice.iterdir():
+            if input_file.is_file():
+                assert not is_same_file(
+                    args.maplist_json, input_file), \
+                    f"출력 경로가 입력 파일의 하드링크임: {input_file}"
     maps = parse_maplist((dice / "MapList.d1").read_bytes())
     print(f"MapList: {len(maps)} maps")
 
     dmp_pak = read_pak(dice / "DMP.pak")
     map_ids = {m["id"] for m in maps}
+    # 고아 DMP/DMO와 복제 .mve를 조용히 넘기지 않는다
+    # (93회차). 항목명은 NNNN.dmp/dmo/mve 정규형만 받고,
+    # MapList 맵은 세 자원이 다 있어야 하며, mve 없는
+    # dmp/dmo는 오류다. 원본 0170.mve 같은 고아 mve는
+    # 보고만 하고 파싱은 한다.
+    import re as _re
+    stems = {}
+    for name in dmp_pak:
+        match = _re.fullmatch(r"(\d{4})\.(dmp|dmo|mve)", name)
+        assert match, f"DMP.pak 비정규 항목: {name}"
+        stems.setdefault(int(match.group(1)), set()).add(
+            match.group(2))
+    for map_id in sorted(map_ids):
+        assert stems.get(map_id) == {"dmp", "dmo", "mve"}, \
+            f"맵 {map_id} 자원 누락: {stems.get(map_id)}"
+    for stem, kinds in sorted(stems.items()):
+        if stem not in map_ids:
+            assert kinds == {"mve"}, \
+                f"고아 맵 자원 {stem}: {sorted(kinds)}"
     for name in sorted(dmp_pak):
         if not name.endswith(".mve"):
-            continue
-        # isdigit은 유니코드 숫자(², 아랍-인도 숫자)도
-        # 통과시켜 int() 크래시·맵 ID 오인이 된다(77회차).
-        if not (len(name) >= 4 and name[:4].isascii()
-                and name[:4].isdigit()):
-            print(f"{name}: 파일명 앞 4자가 숫자가 아니라 건너뜀")
             continue
         map_id = int(name[:4])
         routes = parse_mve(dmp_pak[name])
         node_total = sum(len(r["nodes"]) for r in routes)
-        if f"{map_id:04d}.dmp" not in dmp_pak:
-            print(f"{name}: routes={len(routes)} nodes={node_total} (대응 DMP 없음)")
+        if map_id not in map_ids:
+            print(f"{name}: routes={len(routes)} nodes={node_total} (MapList에 없는 고아 mve)")
             continue
         dmp = parse_dmp(dmp_pak[f"{map_id:04d}.dmp"])
-        if f"{map_id:04d}.dmo" not in dmp_pak:
-            print(f"{name}: 대응 DMO 없음, 건너뜀")
-            continue
-        dmo = parse_dmo(dmp_pak[f"{map_id:04d}.dmo"])
+        dmo = parse_dmo(dmp_pak[f"{map_id:04d}.dmo"],
+                        dmp["width"], dmp["height"])
         w, cells = dmp["width"], dmp["cells"]
         coord_ok = sum(1 for r in routes for nd in r["nodes"]
                        if nd["x"] < w and nd["y"] < dmp["height"]
@@ -357,8 +453,12 @@ def main():
     for pak_name, parser in [("CHR.pak", parse_chr), ("ABL.pak", parse_abl),
                              ("CRD.pak", parse_crd), ("TIS.pak", parse_tis)]:
         entries = read_pak(dice / pak_name)
+        ext = "." + pak_name.split(".")[0].lower()
         parsed = {k: parser(v) for k, v in entries.items()
-                  if k.lower().endswith((".chr", ".abl", ".crd", ".tis"))}
+                  if k.lower().endswith(ext)}
+        # 파싱 0개면 성공 종료하지 않는다(94회차).
+        # 자원 누락·확장자 오타를 성공으로 오인하지 않게.
+        assert parsed, f"{pak_name}: 파싱된 항목 0개"
         print(f"{pak_name}: {len(entries)} entries, parsed {len(parsed)}")
         for k in sorted(parsed)[:3]:
             print(f"  {k}: {parsed[k]}")

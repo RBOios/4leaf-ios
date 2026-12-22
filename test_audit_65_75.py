@@ -45,7 +45,7 @@ def main():
     has("!destructUnit\n                                                .hasPeace",
         "foePeaceRemaining <= 1",
         "foePeaceRemaining <= 2",
-        "canReachCell(\n                                            from: foe.position,",
+        "canReachCell(\n                                                    from: foe.position,",
         "valkyrieBenefits(",
         "func sideExpectation(owner: Int, unit: UnitState,",
         "card.name == original.name",
@@ -70,7 +70,7 @@ def main():
     # 워프 없는 거리, 재발동 가능 게이지, 상대 게이지 실제 조건,
     # 설치 경로 도달.
     has("if armageddonAffects(player: owner) {",
-        "+ raiderFinal * 2)",
+        "raiderTurnReach(turn: 0)",  # 93회차 턴별 도달 범위
         "ownExpected >= foeExpected + 7",
         "&& !(foeDistance > distance\n                                        && foe.jailedTurns > 0)",
         "plainDistance <= minSteps",
@@ -142,7 +142,7 @@ def main():
     # 75회차: 공격 측 오리발 반격, 후방 착지 후보 평가,
     # 무장 발키리 분기 벌점, Destroy 만료 긴급도,
     # 건너뛰기 키 단계·칸, 영구 패널티 출처, 재굴림 양쪽 고정.
-    has("공격 측도 무장 체인지 교환 뒤 뒤지면",
+    has("let armedChange = armedActive(myUnit, .change, player)",
         "let allyCandidates = candidates",
         "무장 발키리 추가 주사위도 기대값에 넣는다",
         "effect.magnitude == 0\n                            || effect.sourceMemberID",

@@ -83,16 +83,20 @@ def goal_distances(routes, tiles):
             target = warp_target(routes, (ri, i))
             if target is not None:
                 warp_reverse.setdefault(target, []).append((ri, i))
+    # 0-1 BFS는 방문한 노드도 더 짧은 경로가 오면 다시
+    # 완화해야 한다(89회차). 예전에는 먼저 방문한 값이
+    # 고정돼 뒤에 오는 워프 간선이 거리를 줄이지 못해
+    # 원본 5개 맵 38노드가 실제보다 1 크게 계산됐다.
     dist = {g: 0 for g in goals}
     queue = deque(goals)
     while queue:
         cur = queue.popleft()
         for prev in warp_reverse.get(cur, []):
-            if prev not in dist:
+            if dist[cur] < dist.get(prev, 10 ** 9):
                 dist[prev] = dist[cur]
                 queue.appendleft(prev)
         for prev in reverse.get(cur, []):
-            if prev not in dist:
+            if dist[cur] + 1 < dist.get(prev, 10 ** 9):
                 dist[prev] = dist[cur] + 1
                 queue.append(prev)
     return dist

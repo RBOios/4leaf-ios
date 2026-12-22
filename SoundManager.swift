@@ -121,6 +121,9 @@ final class SoundManager: NSObject, ObservableObject {
     private var bgmRenderToken = 0
     private var queuedCueGeneration = 0
     private var sessionConfigured = false
+    // 오디오 중단 상태(86·89·92회차).
+    private var isInterrupted = false
+    private var bgmWasPlayingBeforeInterruption = false
 
     override init() {
         let defaults = UserDefaults.standard
@@ -162,16 +165,21 @@ final class SoundManager: NSObject, ObservableObject {
     }
 
     // 무음 스위치에서도 소리가 나도록 .playback 카테고리를 쓴다.
-    private func configureSession() {
-        guard !sessionConfigured else { return }
+    // 설정 실패를 호출 쪽에 알려 재생을 시도하지 않는다
+    // (93회차).
+    @discardableResult
+    private func configureSession() -> Bool {
+        guard !sessionConfigured else { return true }
         let session = AVAudioSession.sharedInstance()
         do {
             try session.setCategory(.playback, mode: .default)
             try session.setActive(true)
             sessionConfigured = true
+            return true
         } catch {
             // 실패하면 래치하지 않고 다음 재생에서 다시 시도한다.
             sessionConfigured = false
+            return false
         }
     }
 
@@ -306,10 +314,12 @@ final class SoundManager: NSObject, ObservableObject {
     @discardableResult
     private func playEntry(_ entry: String, volume: Float) -> Bool {
         let safeVolume = Self.sanitizedEffectVolume(volume)
-        guard soundEnabled,
+        // 중단 중에는 멈춘 플레이어를 정리하거나 새 재생을
+        // 시작하지 않는다(89회차).
+        guard soundEnabled, !isInterrupted,
               !failedEffectEntries.contains(entry),
               let data = effectData(entry) else { return false }
-        configureSession()
+        guard configureSession() else { return false }
         effectPlayers.removeAll { !$0.isPlaying }
         effectBaseVolumes = effectBaseVolumes.filter { key, _ in
             effectPlayers.contains { ObjectIdentifier($0) == key }
@@ -491,11 +501,14 @@ final class SoundManager: NSObject, ObservableObject {
         currentBGM = entry
         guard bgmEnabled, let archive else { return }
         if bgmPlayer?.isPlaying == true, playingBGMEntry == entry { return }
+        // 중단 중 재호출은 위치를 잃고 처음부터 틀지 않고
+        // 중단 종료 때 잇는다(89회차).
+        if isInterrupted { return }
         if failedBGMEntries.contains(entry) {
             currentBGM = playingBGMEntry
             return
         }
-        configureSession()
+        guard configureSession() else { return }
         if let cached = bgmDataCache[entry] {
             bgmCacheOrder.removeAll { $0 == entry }
             bgmCacheOrder.append(entry)
@@ -629,7 +642,7 @@ final class SoundManager: NSObject, ObservableObject {
             try? await Task.sleep(
                 nanoseconds: UInt64(remaining * 1_000_000_000))
             guard let self, !Task.isCancelled,
-                  self.bgmEnabled,
+                  self.bgmEnabled, !self.isInterrupted,
                   let current = self.bgmPlayer,
                   ObjectIdentifier(current) == playerID,
                   self.playingBGMEntry == entry else { return }
@@ -671,24 +684,44 @@ final class SoundManager: NSObject, ObservableObject {
             // 중단 중 예약 큐가 발화해 소실되지 않게 취소.
             cancelQueuedCues()
             sessionConfigured = false
+            isInterrupted = true
+            bgmWasPlayingBeforeInterruption =
+                bgmPlayer?.isPlaying == true
+            if let player = bgmPlayer {
+                bgmResumeEntry = playingBGMEntry
+                bgmResumePosition = player.currentTime
+            }
+            // 패배곡 반복 예약이 중단 중 재예약을 반복하지
+            // 않게 끊는다(92회차). 종료 때 다시 예약한다.
+            bgmLoopTask?.cancel()
+            bgmLoopTask = nil
             return
         }
         if type == .ended {
             sessionConfigured = false
-            configureSession()
+            isInterrupted = false
             let optionsRaw = notification.userInfo?[
                 AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
             let options = AVAudioSession.InterruptionOptions(
                 rawValue: optionsRaw)
-            if options.contains(.shouldResume),
-               bgmEnabled, let currentBGM {
-                if let player = bgmPlayer {
+            // shouldResume이 없어도 중단 전 재생 중이었으면
+            // 멈춘 위치에서 잇는다(86회차). 무기한 무음으로
+            // 남기지 않는다.
+            if bgmEnabled, let currentBGM,
+               options.contains(.shouldResume)
+                || bgmWasPlayingBeforeInterruption {
+                if let player = bgmPlayer,
+                   playingBGMEntry == currentBGM {
                     bgmResumeEntry = playingBGMEntry
                     bgmResumePosition = player.currentTime
                 }
                 playingBGMEntry = nil
                 playBGM(entry: currentBGM)
+            } else if let player = bgmPlayer,
+                      let entry = playingBGMEntry {
+                scheduleLoseBGMLoop(player: player, entry: entry)
             }
+            bgmWasPlayingBeforeInterruption = false
         }
     }
 
@@ -779,6 +812,20 @@ enum WavConverter {
                 // numCoef, 계수 쌍들. 확장이 중간에 잘리거나
                 // 계수가 7쌍 미만이면 조용히 오디코딩하지
                 // 않고 거부한다(61회차).
+                // WAVE_FORMAT_EXTENSIBLE은 SubFormat GUID의
+                // 첫 u16이 실제 포맷이다(88회차). 표준 GUID
+                // 꼬리가 아니면 거부한다.
+                if format?.code == 0xFFFE {
+                    guard size >= 40 else { return nil }
+                    let tail: [UInt8] = [
+                        0x00, 0x00, 0x10, 0x00, 0x80, 0x00,
+                        0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71,
+                    ]
+                    guard (0..<tail.count).allSatisfy({
+                        data[body + 28 + $0] == tail[$0]
+                    }) else { return nil }
+                    format?.code = data.u16(at: body + 24)
+                }
                 if format?.code == 2 {
                     guard size >= 22 else { return nil }
                     samplesPerBlock = data.u16(at: body + 18)
@@ -826,10 +873,70 @@ enum WavConverter {
                   format.byteRate == format.rate * format.blockAlign,
                   pcmData.count % format.blockAlign == 0
             else { return nil }
+            // PCM fact 샘플 수도 data 프레임 수와 맞아야
+            // 한다(91회차).
+            if let factSamples,
+               factSamples != pcmData.count / format.blockAlign {
+                return nil
+            }
             return data
         }
+        // IEEE float(3)·a-law(6)·mu-law(7)는 PCM16 WAV로
+        // 바꿔 돌려준다(88회차).
+        if format.code == 3 || format.code == 6
+            || format.code == 7 {
+            let expectedBits = format.code == 3 ? [32, 64] : [8]
+            guard expectedBits.contains(format.bits),
+                  format.blockAlign
+                    == format.channels * format.bits / 8,
+                  format.byteRate == format.rate * format.blockAlign,
+                  pcmData.count % format.blockAlign == 0
+            else { return nil }
+            let frames = pcmData.count / format.blockAlign
+            if let factSamples, factSamples != frames {
+                return nil
+            }
+            guard frames * format.channels * 2
+                    <= 64_000_000 else { return nil }
+            var samples: [Int16] = []
+            samples.reserveCapacity(frames * format.channels)
+            let bytes = [UInt8](pcmData)
+            for index in 0..<(frames * format.channels) {
+                let value: Double
+                if format.code == 3, format.bits == 32 {
+                    let bits = UInt32(bytes[index * 4])
+                        | UInt32(bytes[index * 4 + 1]) << 8
+                        | UInt32(bytes[index * 4 + 2]) << 16
+                        | UInt32(bytes[index * 4 + 3]) << 24
+                    value = Double(Float(bitPattern: bits))
+                } else if format.code == 3 {
+                    var bits: UInt64 = 0
+                    for i in 0..<8 {
+                        bits |= UInt64(bytes[index * 8 + i])
+                            << (8 * i)
+                    }
+                    value = Double(bitPattern: bits)
+                } else if format.code == 6 {
+                    value = Double(decodeALaw(bytes[index]))
+                        / 32768
+                } else {
+                    value = Double(decodeMuLaw(bytes[index]))
+                        / 32768
+                }
+                guard value.isFinite else { return nil }
+                samples.append(Int16(max(
+                    -32768, min(32767,
+                                Int((value * 32767).rounded())))))
+            }
+            return makeWav(samples: samples,
+                           channels: format.channels,
+                           sampleRate: format.rate)
+        }
+        // ADPCM byteRate는 해제 PCM16 기준이다(90회차).
+        // 현재 ADPCM 7종 전부 rate*채널*2와 같다.
         guard format.code == 2, format.bits == 4,
-              format.blockAlign >= format.channels * 7
+              format.blockAlign >= format.channels * 7,
+              format.byteRate == format.rate * format.channels * 2
         else { return nil }
         // samplesPerBlock이 선언됐으면 블록 크기와 맞아야
         // 한다. fact 샘플 수와 함께 패딩 꼬리를 자른다
@@ -861,6 +968,31 @@ enum WavConverter {
         else { return nil }
         return makeWav(samples: samples, channels: format.channels,
                        sampleRate: format.rate)
+    }
+
+    private static func decodeALaw(_ byte: UInt8) -> Int {
+        var value = Int(byte) ^ 0x55
+        let sign = value & 0x80
+        let exponent = (value >> 4) & 7
+        var mantissa = value & 0x0F
+        if exponent == 0 {
+            mantissa = (mantissa << 4) + 8
+        } else {
+            mantissa = ((mantissa << 4) + 0x108)
+                << (exponent - 1)
+        }
+        value = mantissa
+        return sign != 0 ? value : -value
+    }
+
+    private static func decodeMuLaw(_ byte: UInt8) -> Int {
+        let value = Int(~byte)
+        let sign = value & 0x80
+        let exponent = (value >> 4) & 7
+        let mantissa = value & 0x0F
+        let magnitude = (((mantissa << 3) + 0x84)
+                         << exponent) - 0x84
+        return sign != 0 ? -magnitude : magnitude
     }
 
     private static let adaptation: [Int] = [
@@ -935,7 +1067,12 @@ enum WavConverter {
                 channelSamples[channel].append(value)
                 sample2[channel] = sample1[channel]
                 sample1[channel] = value
-                delta[channel] = max(16, (adaptation[nibble] * delta[channel]) >> 8)
+                // delta가 무한히 커져 Int 오버플로로 죽지
+                // 않게 상한을 둔다(87회차).
+                delta[channel] = min(
+                    1 << 20,
+                    max(16, (adaptation[nibble]
+                             * delta[channel]) >> 8))
             }
             while pos < block.count {
                 let byte = block[pos]
@@ -1032,6 +1169,25 @@ enum MidiSynth {
         // CC91 리버브도 변경 시점을 따라간다(78회차).
         // 예전에는 노트 생애 최대값으로 고정됐다.
         var reverb: Double = 0
+        // 검수 83~96회차 채널 상태 확장. 소프트 페달·
+        // 트레몰로·디튠·페이저·사운드 컨트롤러(CC70~79)·
+        // 밸런스·브레스/풋·RPN 튜닝을 스냅샷에 싣는다.
+        var softPedalFactor: Double = 1
+        var tremolo: Double = 0
+        var detuneCents: Double = 0
+        var phaser: Double = 0
+        var brightness: Double = 0.5
+        var resonance: Double = 0.5
+        var variation: Double = 0
+        var vibratoRate: Double = 5
+        var vibratoDepth: Double = 0
+        var vibratoDelay: Double = 0
+        var balance: Double = 0
+        var breathFootFactor: Double = 1
+        var tuningSemitones: Double = 0
+        var attackScale: Double = 1
+        var releaseScale: Double = 1
+        var decayScale: Double = 1
     }
 
     private struct Note {
@@ -1042,6 +1198,12 @@ enum MidiSynth {
         var pitch: Int
         var velocity: Int
         var controls: [ControlPoint]
+        var bank: Int = 0
+        var releaseVelocity: Int = 64
+        var glideFromPitch: Double? = nil
+        var glideTime: Double = 0
+        var legato: Bool = false
+        var order: Int = 0
     }
 
     static func renderWav(midi: Data) -> Data? {
@@ -1135,7 +1297,9 @@ enum MidiSynth {
                                wetBuffer: inout [Float],
                                sampleRate: Int, table: [Float]) {
         let isDrum = note.channel == 9
-        let release = isDrum ? 0.05 : 0.12
+        let release = (isDrum ? 0.05 : 0.12)
+            * (note.controls.first?.releaseScale ?? 1)
+            * (1.4 - Double(note.releaseVelocity) / 127 * 0.8)
         // 240초 상한 밖 먼 노트에서 Int 변환이 트랩하지
         // 않게 먼저 자른다(74회차).
         let clampedStart = min(max(note.start, 0), 300)
@@ -1163,7 +1327,7 @@ enum MidiSynth {
         let family = note.program / 8
         let harmonics: [(multiple: Int, level: Float)]
         let attack: Double
-        let decayTo: Float
+        var decayTo: Float
         switch family {
         case 0, 3, 13: // 피아노/기타/민속악기: 감쇠
             harmonics = [(1, 1), (2, 0.45), (3, 0.18)]
@@ -1187,8 +1351,21 @@ enum MidiSynth {
             harmonics = [(1, 1), (2, 0.3)]
             attack = 0.01; decayTo = 0.6
         }
-        let attackFrames = max(1, Int(attack * Double(sampleRate)))
-        let releaseFrames = max(1, Int(release * Double(sampleRate)))
+        if let first = note.controls.first {
+            decayTo = Float(min(0.98, max(
+                0.02, Double(decayTo) * first.decayScale)))
+        }
+        let initialControl = note.controls.first
+        let attackScale = (initialControl?.attackScale ?? 1)
+            * (note.legato ? 0.25 : 1)
+        let attackFrames = max(
+            1, Int(attack * attackScale * Double(sampleRate)))
+        // 노트오프 벨로시티가 클수록 릴리스가 짧다(90회차).
+        let releaseVelocityScale =
+            1.4 - Double(note.releaseVelocity) / 127 * 0.8
+        let releaseFrames = max(
+            1, Int(release * (initialControl?.releaseScale ?? 1)
+                   * releaseVelocityScale * Double(sampleRate)))
         // 채널 상태는 노트온 시점에 고정하지 않고 변경
         // 지점마다 따라간다(60회차). 위상은 벤드/비브라토
         // 변화에 맞춰 누적한다.
@@ -1199,6 +1376,8 @@ enum MidiSynth {
             pressure: 0)
         var phase = 0.0
         var chorusPhase = 0.0
+        var phaserBuffer = [Float](repeating: 0, count: 128)
+        var phaserIndex = 0
         for frame in first..<last {
             let local = frame - startFrame
             let time = note.start + Double(local) / Double(sampleRate)
@@ -1226,30 +1405,74 @@ enum MidiSynth {
             }
             // CC1 모듈레이션은 5Hz 비브라토(최대 50센트),
             // 애프터터치는 음량에 반영한다(62·64회차).
-            let vibrato = control.modulation * 0.5
-                * sin(2 * Double.pi * 5 * Double(local)
-                      / Double(sampleRate))
+            let localTime = Double(local) / Double(sampleRate)
+            let vibratoRamp = control.vibratoDelay > 0
+                ? min(1, localTime / control.vibratoDelay) : 1
+            let vibrato = (control.modulation * 0.5
+                + control.vibratoDepth * 0.5) * vibratoRamp
+                * sin(2 * Double.pi * control.vibratoRate
+                      * localTime)
+            var glideOffset = 0.0
+            if let glideFrom = note.glideFromPitch,
+               note.glideTime > 0 {
+                glideOffset = (glideFrom - Double(note.pitch))
+                    * exp(-localTime / note.glideTime)
+            }
             let frequency = 440 * pow(2, (Double(note.pitch) - 69
-                + control.bendSemitones + vibrato) / 12)
+                + control.bendSemitones + vibrato + glideOffset
+                + control.tuningSemitones
+                + control.detuneCents / 100
+                + control.variation * 0.05) / 12)
             phase += frequency / Double(sampleRate)
-            chorusPhase += frequency * pow(2, 0.15 / 12)
+            // 코러스는 고정 디튠이 아니라 LFO로 흔들린다
+            // (96회차).
+            let chorusDetune = 0.15 + 0.12 * sin(
+                2 * Double.pi * 0.8 * localTime)
+            chorusPhase += frequency
+                * pow(2, chorusDetune / 12)
                 / Double(sampleRate)
             if envelope <= 0 { continue }
             var value: Float = 0
             var chorusValue: Float = 0
             for harmonic in harmonics {
+                // 나이퀴스트 이상 배음은 앨리어싱 대신
+                // 버린다(92회차).
+                if frequency * Double(harmonic.multiple)
+                    >= Double(sampleRate) / 2 { continue }
+                var level = harmonic.level
+                if harmonic.multiple > 1 {
+                    level *= Float(0.4 + control.brightness)
+                    if note.bank > 0 { level *= 1.15 }
+                    if harmonic.multiple == 3 {
+                        level *= Float(0.6 + control.resonance)
+                    }
+                }
                 let index = Int(phase * Double(harmonic.multiple) * 4096) & 4095
-                value += table[index] * harmonic.level
+                value += table[index] * level
                 let chorusIndex = Int(
                     chorusPhase * Double(harmonic.multiple) * 4096) & 4095
-                chorusValue += table[chorusIndex] * harmonic.level
+                chorusValue += table[chorusIndex] * level
+            }
+            if control.phaser > 0 {
+                let delayed = phaserBuffer[phaserIndex]
+                phaserBuffer[phaserIndex] = value
+                phaserIndex = (phaserIndex + 1)
+                    % phaserBuffer.count
+                value = value * (1 - Float(control.phaser) * 0.3)
+                    + delayed * Float(control.phaser) * 0.3
             }
             // CC93 코러스는 살짝 디튠한 복제음을 섞는다.
             let chorusMix = Float(min(1, max(0, control.chorus))) * 0.3
             value = value * (1 - chorusMix) + chorusValue * chorusMix
+            let tremoloFactor = 1 - control.tremolo * 0.5
+                * (0.5 + 0.5 * sin(2 * Double.pi * 6
+                                   * localTime))
             let amp = Float(0.20 * velocity * control.volume
-                * (0.7 + 0.3 * control.pressure))
-            let pan = max(-1, min(1, control.pan))
+                * (0.7 + 0.3 * control.pressure)
+                * control.softPedalFactor
+                * control.breathFootFactor * tremoloFactor)
+            let pan = max(-1, min(1, control.pan
+                                      + control.balance * 0.5))
             let leftGain = Float(cos((pan + 1) * Double.pi / 4))
             let rightGain = Float(sin((pan + 1) * Double.pi / 4))
             let scaled = value * amp * envelope
@@ -1272,15 +1495,41 @@ enum MidiSynth {
         sampleRate: Int,
         first: Int, last: Int, velocity: Double, table: [Float]
     ) {
-        var seed = UInt32(truncatingIfNeeded: note.pitch &* 2_654_435_761
-            &+ Int(min(max(note.start, 0), 300) * 1000))
+        // 같은 시작·피치 중복 노트도 시드가 겹치지 않게
+        // 순서·벨로시티·킷·채널을 섞는다(95회차).
+        var seed = UInt32(truncatingIfNeeded:
+            note.pitch &* 2_654_435_761
+            &+ Int(min(max(note.start, 0), 300) * 1000)
+            &+ note.order &* 97_531
+            &+ note.velocity &* 131
+            &+ note.program &* 8191
+            &+ note.channel &* 4099)
         func noise() -> Float {
             seed = seed &* 1664525 &+ 1013904223
             return Float(Int32(bitPattern: seed)) / Float(Int32.max)
         }
         let startFrame = Int(
             min(max(note.start, 0), 300) * Double(sampleRate))
+        let noteEndFrame = Int(
+            min(max(note.end, 0), 300) * Double(sampleRate))
+        // 드럼 킷(채널 10 프로그램, 91회차): 룸/파워/전자/
+        // TR-808/재즈/브러시/오케스트라 계열로 감쇠와
+        // 킥 음정을 바꾼다.
+        let kitDecay: Double
+        let kitAmp: Float
+        let kickBase: Double
+        switch note.program {
+        case 8: kitDecay = 0.8; kitAmp = 1.05; kickBase = 110
+        case 16: kitDecay = 0.7; kitAmp = 1.2; kickBase = 100
+        case 24: kitDecay = 0.9; kitAmp = 1.0; kickBase = 130
+        case 25: kitDecay = 0.45; kitAmp = 1.1; kickBase = 65
+        case 32: kitDecay = 1.15; kitAmp = 0.9; kickBase = 125
+        case 40: kitDecay = 1.3; kitAmp = 0.8; kickBase = 115
+        case 48: kitDecay = 1.0; kitAmp = 1.0; kickBase = 90
+        default: kitDecay = 1; kitAmp = 1; kickBase = 120
+        }
         var previousNoise: Float = 0
+        var tonePhase = 0.0
         var controlIndex = 0
         var control = note.controls.first ?? ControlPoint(
             time: note.start, volume: 100.0 / 127, pan: 0,
@@ -1295,36 +1544,142 @@ enum MidiSynth {
                 control = note.controls[controlIndex]
             }
             let t = Double(local) / Double(sampleRate)
+            // 드럼에도 벤드/모듈레이션/튜닝을 반영한다
+            // (87회차).
+            let vibrato = control.modulation * 0.5 * sin(
+                2 * Double.pi * 5 * t)
+            let freqScale = pow(2, (control.bendSemitones
+                + vibrato + control.tuningSemitones
+                + control.detuneCents / 100) / 12)
+            func tone(_ frequency: Double) -> Float {
+                let scaled = frequency * freqScale
+                if scaled >= Double(sampleRate) / 2 { return 0 }
+                tonePhase += scaled / Double(sampleRate)
+                let index = Int(tonePhase * 4096) & 4095
+                return table[index]
+            }
+            func highNoise() -> Float {
+                let current = noise()
+                let high = current - previousNoise
+                previousNoise = current
+                return high
+            }
+            let decay = kitDecay
+                * (note.controls.first?.releaseScale ?? 1)
             let value: Float
             switch note.pitch {
-            case 35, 36: // 킥
-                let frequency = 120 - 75 * min(1, t / 0.12)
-                let index = Int(t * frequency * 4096) & 4095
-                value = table[index] * Float(exp(-t * 28))
+            case 35, 36: // 킥. 위상을 누적해 순간 주파수가
+                // 뒤집히지 않는다(90회차).
+                let frequency = kickBase
+                    - (kickBase - 45) * min(1, t / 0.12)
+                value = tone(frequency)
+                    * Float(exp(-t * 28 / decay))
+            case 37: // 사이드 스틱
+                value = (tone(800) * 0.5 + noise() * 0.3)
+                    * Float(exp(-t * 90 / decay))
             case 38, 40: // 스네어
-                let index = Int(t * 190 * 4096) & 4095
-                value = (noise() * 0.7 + table[index] * 0.4) * Float(exp(-t * 32))
-            case 42, 44, 46: // 하이햇
-                let current = noise()
-                let high = current - previousNoise
-                previousNoise = current
-                value = high * 0.5 * Float(exp(-t * (note.pitch == 46 ? 28 : 90)))
+                value = (noise() * 0.7 + tone(190) * 0.4)
+                    * Float(exp(-t * 32 / decay))
+            case 39: // 핸드 클랩
+                value = noise() * 0.6
+                    * Float(exp(-t * 25 / decay))
+            case 42, 44: // 클로즈드/페달 하이햇
+                value = highNoise() * 0.5
+                    * Float(exp(-t * 90 / decay))
+            case 46: // 오픈 하이햇
+                value = highNoise() * 0.5
+                    * Float(exp(-t * 28 / decay))
+            case 41, 43, 45, 47, 48, 50: // 탐
+                let frequency = 70 + Double(note.pitch - 41) * 18
+                value = (tone(frequency) * 0.8 + noise() * 0.1)
+                    * Float(exp(-t * 20 / decay))
             case 49, 57: // 크래시
-                let current = noise()
-                let high = current - previousNoise
-                previousNoise = current
-                value = high * 0.45 * Float(exp(-t * 7))
-            default: // 탐/기타
-                let frequency = 90 + Double(note.pitch) * 2
-                let index = Int(t * frequency * 4096) & 4095
-                value = (table[index] * 0.8 + noise() * 0.15) * Float(exp(-t * 20))
+                value = highNoise() * 0.45
+                    * Float(exp(-t * 7 / decay))
+            case 51, 59: // 라이드
+                value = (highNoise() * 0.3 + tone(620) * 0.15)
+                    * Float(exp(-t * 12 / decay))
+            case 52: // 차이나
+                value = highNoise() * 0.5
+                    * Float(exp(-t * 10 / decay))
+            case 53: // 라이드 벨
+                value = (tone(840) * 0.4 + highNoise() * 0.2)
+                    * Float(exp(-t * 14 / decay))
+            case 54: // 탬버린
+                value = highNoise() * 0.4
+                    * Float(exp(-t * 40 / decay))
+            case 55: // 스플래시
+                value = highNoise() * 0.45
+                    * Float(exp(-t * 22 / decay))
+            case 56: // 카우벨
+                value = (tone(560) * 0.4 + tone(845) * 0.25)
+                    * Float(exp(-t * 30 / decay))
+            case 58: // 비브라슬라프
+                value = (noise() * 0.3 + tone(1200) * 0.2)
+                    * Float(exp(-t * 18 / decay))
+            case 60, 61: // 봉고
+                value = tone(note.pitch == 60 ? 320 : 240)
+                    * 0.7 * Float(exp(-t * 35 / decay))
+            case 62, 63, 64: // 콩가
+                value = tone(200 + Double(note.pitch - 62) * 40)
+                    * 0.7 * Float(exp(-t * 28 / decay))
+            case 65, 66: // 팀발레
+                value = (tone(300 + Double(note.pitch - 65) * 80)
+                    * 0.6 + noise() * 0.2)
+                    * Float(exp(-t * 30 / decay))
+            case 67, 68: // 아고고
+                value = tone(note.pitch == 67 ? 880 : 660)
+                    * 0.5 * Float(exp(-t * 25 / decay))
+            case 69, 70: // 카바사/마라카스
+                value = highNoise() * 0.35
+                    * Float(exp(-t * 45 / decay))
+            case 71, 72: // 휘슬
+                value = tone(note.pitch == 71 ? 2200 : 1800)
+                    * 0.35 * Float(exp(-t * 8 / decay))
+            case 73, 74: // 기로
+                value = noise() * 0.3
+                    * Float(exp(-t * 35 / decay))
+            case 75: // 클라베스
+                value = tone(1700) * 0.5
+                    * Float(exp(-t * 70 / decay))
+            case 76, 77: // 우드블록
+                value = tone(note.pitch == 76 ? 1000 : 800)
+                    * 0.55 * Float(exp(-t * 60 / decay))
+            case 78, 79: // 쿠이카
+                value = tone(500 + 300 * min(1, t / 0.1))
+                    * 0.45 * Float(exp(-t * 15 / decay))
+            case 80, 81: // 트라이앵글
+                value = tone(5200) * 0.3
+                    * Float(exp(-t * (note.pitch == 80
+                                      ? 60 : 12) / decay))
+            default: // 맵 밖 노트는 탐으로 만들지 않고
+                // 짧은 타격음으로만 낸다(91회차).
+                value = noise() * 0.25
+                    * Float(exp(-t * 60 / decay))
+            }
+            // 코러스는 노이즈를 살짝 섞어 넓힌다(87회차).
+            var mixed = value
+            if control.chorus > 0 {
+                mixed += previousNoise * 0.2
+                    * Float(control.chorus)
+            }
+            // 릴리스 구간에서 0까지 페이드한다(88회차).
+            var fade: Float = 1
+            if frame >= noteEndFrame {
+                let releaseFrames = max(
+                    1, last - noteEndFrame)
+                fade = Float(max(0, last - frame))
+                    / Float(releaseFrames)
             }
             let amp = Float(0.20 * velocity * control.volume
-                * (0.7 + 0.3 * control.pressure))
-            let pan = max(-1, min(1, control.pan))
+                * (0.7 + 0.3 * control.pressure)
+                * control.softPedalFactor
+                * control.breathFootFactor)
+            let pan = max(-1, min(1, control.pan
+                                      + control.balance * 0.5))
             let leftGain = Float(cos((pan + 1) * Double.pi / 4))
             let rightGain = Float(sin((pan + 1) * Double.pi / 4))
-            let scaled = value * amp * 1.6
+            let scaled = mixed * amp * 1.6 * kitAmp * fade
             buffer[frame * 2] += scaled * leftGain
             buffer[frame * 2 + 1] += scaled * rightGain
             let wetAmount = Float(
@@ -1386,6 +1741,22 @@ enum MidiSynth {
             var chorus: Double
             var pressure: Double
             var reverb: Double
+            var softPedalFactor: Double = 1
+            var tremolo: Double = 0
+            var detuneCents: Double = 0
+            var phaser: Double = 0
+            var brightness: Double = 0.5
+            var resonance: Double = 0.5
+            var variation: Double = 0
+            var vibratoRate: Double = 5
+            var vibratoDepth: Double = 0
+            var vibratoDelay: Double = 0
+            var balance: Double = 0
+            var breathFootFactor: Double = 1
+            var tuningSemitones: Double = 0
+            var attackScale: Double = 1
+            var releaseScale: Double = 1
+            var decayScale: Double = 1
         }
         struct RawNote {
             var startTick: Int
@@ -1396,6 +1767,82 @@ enum MidiSynth {
             var pitch: Int
             var velocity: Int
             var initial: Snapshot
+            var bank: Int = 0
+            var releaseVelocity: Int = 64
+            var glideFromPitch: Double? = nil
+            var glideTime: Double = 0
+            var legato: Bool = false
+        }
+        // 채널 상태 구조(83~96회차 일괄 정리). 14비트 CC,
+        // 페달 3종, 포르타멘토/레가토, RPN 튜닝, 사운드
+        // 컨트롤러, 모드 메시지를 한곳에 모은다.
+        struct ChannelState {
+            var program = 0
+            var bankMSB = 0
+            var bankLSB = 0
+            var volumeMSB = 100
+            var volumeLSB = 0
+            var expressionMSB = 127
+            var expressionLSB = 0
+            var panMSB = 64
+            var panLSB = 0
+            var modulationMSB = 0
+            var modulationLSB = 0
+            var bendRaw = 0.0
+            var bendRange = 2.0
+            var chorus = 0.0
+            var reverb = 0.0
+            var pressure = 0.0
+            var sustain = false
+            var sostenuto = false
+            var softPedal = false
+            var legato = false
+            var portamentoOn = false
+            var portamentoTime = 0
+            var portamentoSource: Int? = nil
+            var lastPitch: Int? = nil
+            var rpnMSB = 127
+            var rpnLSB = 127
+            var parameterSelection = 0
+            var dataEntryMSB = 0
+            var dataEntryLSB = 0
+            var dataEntryMSBSet = false
+            var fineTuneCents = 0.0
+            var coarseTuneSemitones = 0.0
+            var breath = 1.0
+            var foot = 1.0
+            var balance = 0.0
+            var tremolo = 0.0
+            var detuneCents = 0.0
+            var phaser = 0.0
+            var variation = 0.0
+            var resonance = 0.5
+            var releaseScale = 1.0
+            var attackScale = 1.0
+            var brightness = 0.5
+            var decayScale = 1.0
+            var vibratoRate = 5.0
+            var vibratoDepth = 0.0
+            var vibratoDelay = 0.0
+            var mono = false
+            var omni = true
+            var localControl = true
+
+            var volume: Double {
+                Double((volumeMSB << 7) | volumeLSB) / 16383
+            }
+            var expression: Double {
+                Double((expressionMSB << 7)
+                       | expressionLSB) / 16383
+            }
+            var pan: Double {
+                max(-1, min(1, Double(
+                    ((panMSB << 7) | panLSB) - 8192) / 8192))
+            }
+            var modulation: Double {
+                Double((modulationMSB << 7)
+                       | modulationLSB) / 16383
+            }
         }
         // format 1은 트랙을 파일 순서대로 끝까지 처리하면
         // 앞 트랙 끝 상태가 뒤 트랙 틱 0 초기 상태가 된다.
@@ -1408,7 +1855,9 @@ enum MidiSynth {
             var data1: Int
             var data2: Int
             var tempo: Int
+            var isReset: Bool = false
         }
+        var smpteOffsetSeconds = 0.0
         var events: [MidiEvent] = []
         var maxTick = 0
         var pos = 8 + headerLength
@@ -1478,15 +1927,35 @@ enum MidiSynth {
                     }
                     if type == 0x51 {
                         // 템포 메타는 정확히 3바이트다(69회차).
+                        // 템포 0은 조용히 무시하지 않고
+                        // 거부한다(93회차).
                         guard size == 3 else { return nil }
                         let tempo = (Int(bytes[cursor]) << 16)
                             | (Int(bytes[cursor + 1]) << 8)
                             | Int(bytes[cursor + 2])
-                        if tempo > 0 {
-                            events.append(MidiEvent(
-                                tick: tick, order: events.count,
-                                status: 0xFF, data1: 0x51,
-                                data2: 0, tempo: tempo))
+                        guard tempo > 0 else { return nil }
+                        events.append(MidiEvent(
+                            tick: tick, order: events.count,
+                            status: 0xFF, data1: 0x51,
+                            data2: 0, tempo: tempo))
+                    }
+                    if type == 0x54 {
+                        // SMPTE 오프셋 메타(95회차). 5바이트:
+                        // 시(프레임레이트 비트 포함)·분·초·
+                        // 프레임·서브프레임.
+                        guard size == 5 else { return nil }
+                        let hourByte = Int(bytes[cursor])
+                        let rateCode = (hourByte >> 5) & 3
+                        let fps = [24.0, 25.0, 29.97, 30.0][rateCode]
+                        let offset = Double(
+                            ((hourByte & 0x1F) * 60
+                             + Int(bytes[cursor + 1])) * 60
+                            + Int(bytes[cursor + 2]))
+                            + Double(bytes[cursor + 3]) / fps
+                            + Double(bytes[cursor + 4])
+                                / (fps * 100)
+                        if smpteOffsetSeconds == 0 {
+                            smpteOffsetSeconds = offset
                         }
                     }
                     cursor += size
@@ -1495,6 +1964,36 @@ enum MidiSynth {
                 } else if status == 0xF0 || status == 0xF7 {
                     let size = readVLQ()
                     if failed || cursor + size > end { return nil }
+                    // GM/GS/XG 리셋 SysEx를 이벤트로 남긴다
+                    // (83회차).
+                    if status == 0xF0, size >= 4 {
+                        let payload = Array(
+                            bytes[cursor..<(cursor + size)])
+                        let isGMReset = payload[0] == 0x7E
+                            && payload[2] == 0x09
+                            && (payload[3] == 0x01
+                                || payload[3] == 0x03)
+                        let isGSReset = size >= 8
+                            && payload[0] == 0x41
+                            && payload[2] == 0x42
+                            && payload[3] == 0x12
+                            && payload[4] == 0x40
+                            && payload[5] == 0x00
+                            && payload[6] == 0x7F
+                        let isXGReset = size >= 7
+                            && payload[0] == 0x43
+                            && payload[2] == 0x4C
+                            && payload[3] == 0x00
+                            && payload[4] == 0x00
+                            && payload[5] == 0x7E
+                        if isGMReset || isGSReset || isXGReset {
+                            events.append(MidiEvent(
+                                tick: tick, order: events.count,
+                                status: 0xF0, data1: 0,
+                                data2: 0, tempo: 0,
+                                isReset: true))
+                        }
+                    }
                     cursor += size
                     status = 0
                 } else if status >= 0xF0 {
@@ -1520,9 +2019,17 @@ enum MidiSynth {
                 maxTick = max(maxTick, tick)
             }
         }
-        // 선언 트랙 뒤 쓰레기 바이트는 수용하지 않는다
-        // (69회차).
-        guard pos == bytes.count else { return nil }
+        // 선언 트랙 뒤 미지 청크는 건너뛰되(93회차),
+        // 선언보다 많은 MTrk와 잘린 청크는 거부한다.
+        while pos < bytes.count {
+            guard pos + 8 <= bytes.count else { return nil }
+            let chunkType = Array(bytes[pos..<(pos + 4)])
+            let length = u32be(pos + 4)
+            guard chunkType != Array("MTrk".utf8),
+                  pos + 8 + length <= bytes.count
+            else { return nil }
+            pos += 8 + length
+        }
         events.sort {
             ($0.tick, $0.order) < ($1.tick, $1.order)
         }
@@ -1532,66 +2039,151 @@ enum MidiSynth {
         // 채널 상태는 트랙마다 초기화하지 않는다. format 1에서
         // 같은 채널이 여러 트랙에 나뉘어도 프로그램/CC/활성
         // 노트가 이어진다(62회차).
-        var programs = [Int](repeating: 0, count: 16)
-        var bankMSB = [Int](repeating: 0, count: 16)
-        var bankLSB = [Int](repeating: 0, count: 16)
-        var volumes = [Double](repeating: 100.0 / 127, count: 16)
-        var expressions = [Double](repeating: 1, count: 16)
-        var pans = [Double](repeating: 0, count: 16)
-        var bendRaw = [Double](repeating: 0, count: 16)
-        var bendRanges = [Double](repeating: 2, count: 16)
-        var modulations = [Double](repeating: 0, count: 16)
-        var choruses = [Double](repeating: 0, count: 16)
-        var reverbs = [Double](repeating: 0, count: 16)
-        var pressures = [Double](repeating: 0, count: 16)
-        var sustain = [Bool](repeating: false, count: 16)
-        var rpnMSB = [Int](repeating: 127, count: 16)
-        var rpnLSB = [Int](repeating: 127, count: 16)
-        // 0 없음, 1 RPN, 2 NRPN. NRPN 선택 뒤 데이터
-        // 엔트리를 피치벤드 범위로 오적용하지 않는다
-        // (75회차).
-        var parameterSelection = [Int](repeating: 0, count: 16)
-        var dataEntryMSB = [Int](repeating: 0, count: 16)
-        // CC6 없이 CC38만 오면 벤드 범위를 0.xx로 덮지
-        // 않는다(77회차).
-        var dataEntryMSBSet = [Bool](repeating: false, count: 16)
+        var channels = [ChannelState](
+            repeating: ChannelState(), count: 16)
         var active: [Int: [Int]] = [:]
-        var sustained: Set<Int> = []
+        // 노트오프 뒤 페달로 붙잡힌 노트와 그 사유(84·90회차).
+        var held: Set<Int> = []
+        var holdSustain: Set<Int> = []
+        var holdSostenuto: Set<Int> = []
+        var sostenutoCaptured: Set<Int> = []
         var channelEvents: [[(tick: Int, order: Int,
                                snapshot: Snapshot)]] =
             Array(repeating: [], count: 16)
         var polyEvents: [Int: [(tick: Int, order: Int,
                                  pressure: Double)]] = [:]
+        // 폴리 애프터터치 리셋 지점(92회차). pitch -1은
+        // 채널 전체 리셋이다.
+        var polyResets: [(tick: Int, order: Int,
+                           channel: Int, pitch: Int)] = []
 
         func snapshot(_ channel: Int) -> Snapshot {
-            Snapshot(
-                volume: volumes[channel] * expressions[channel],
-                pan: pans[channel],
-                bendSemitones: bendRaw[channel] * bendRanges[channel],
-                modulation: modulations[channel],
-                chorus: choruses[channel],
-                pressure: pressures[channel],
-                reverb: reverbs[channel])
+            let state = channels[channel]
+            return Snapshot(
+                volume: state.volume * state.expression,
+                pan: state.pan,
+                bendSemitones: state.bendRaw * state.bendRange,
+                modulation: state.modulation,
+                chorus: state.chorus,
+                pressure: state.pressure,
+                reverb: state.reverb,
+                softPedalFactor: state.softPedal ? 0.6 : 1,
+                tremolo: state.tremolo,
+                detuneCents: state.detuneCents,
+                phaser: state.phaser,
+                brightness: state.brightness,
+                resonance: state.resonance,
+                variation: state.variation,
+                vibratoRate: state.vibratoRate,
+                vibratoDepth: state.vibratoDepth,
+                vibratoDelay: state.vibratoDelay,
+                balance: state.balance,
+                breathFootFactor: state.breath * state.foot,
+                tuningSemitones: state.coarseTuneSemitones
+                    + state.fineTuneCents / 100,
+                attackScale: state.attackScale,
+                releaseScale: state.releaseScale,
+                decayScale: state.decayScale)
         }
         func recordEvent(channel: Int, tick: Int, order: Int) {
             channelEvents[channel].append(
                 (tick: tick, order: order,
                  snapshot: snapshot(channel)))
         }
-        func endSustained(channel: Int, tick: Int) {
-            for index in sustained
+        func endHeld(channel: Int, tick: Int,
+                     sustainReason: Bool) {
+            let reasonSet = sustainReason
+                ? holdSustain : holdSostenuto
+            for index in reasonSet
+            where rawNotes[index].channel == channel {
+                if sustainReason {
+                    holdSustain.remove(index)
+                } else {
+                    holdSostenuto.remove(index)
+                }
+                if !holdSustain.contains(index),
+                   !holdSostenuto.contains(index) {
+                    rawNotes[index].endTick = tick
+                    held.remove(index)
+                }
+            }
+        }
+        func endAllHeld(channel: Int, tick: Int) {
+            for index in held
             where rawNotes[index].channel == channel {
                 rawNotes[index].endTick = tick
             }
-            sustained = sustained.filter {
+            held = held.filter {
                 rawNotes[$0].channel != channel
             }
+            holdSustain = holdSustain.filter {
+                rawNotes[$0].channel != channel
+            }
+            holdSostenuto = holdSostenuto.filter {
+                rawNotes[$0].channel != channel
+            }
+            sostenutoCaptured = sostenutoCaptured.filter {
+                rawNotes[$0].channel != channel
+            }
+        }
+        // RPN 파라미터 적용(85회차): 0,0 벤드 범위,
+        // 0,1 미세 튜닝, 0,2 거친 튜닝.
+        func applyParameter(channel: Int, tick: Int, order: Int) {
+            guard channels[channel].parameterSelection == 1,
+                  channels[channel].rpnMSB == 0,
+                  channels[channel].dataEntryMSBSet
+            else { return }
+            let msb = channels[channel].dataEntryMSB
+            let lsb = channels[channel].dataEntryLSB
+            switch channels[channel].rpnLSB {
+            case 0:
+                channels[channel].bendRange = min(
+                    24, Double(msb) + Double(lsb) / 100)
+            case 1:
+                let value = (msb << 7) | lsb
+                channels[channel].fineTuneCents =
+                    Double(value - 8192) / 8192 * 100
+            case 2:
+                channels[channel].coarseTuneSemitones =
+                    Double(msb - 64)
+            default:
+                return
+            }
+            recordEvent(channel: channel, tick: tick, order: order)
         }
 
         for event in events {
             let tick = event.tick
             if event.status == 0xFF {
                 tempoEvents.append((tick, event.tempo))
+                continue
+            }
+            if event.isReset {
+                // GM/GS/XG 리셋(83회차): 전 채널 초기화,
+                // 활성·페달 노트 종료, 폴리 압력 리셋.
+                for (key, indices) in active {
+                    _ = key
+                    for index in indices {
+                        rawNotes[index].endTick = tick
+                    }
+                }
+                active = [:]
+                for index in held {
+                    rawNotes[index].endTick = tick
+                }
+                held = []
+                holdSustain = []
+                holdSostenuto = []
+                sostenutoCaptured = []
+                channels = [ChannelState](
+                    repeating: ChannelState(), count: 16)
+                for channel in 0..<16 {
+                    polyResets.append(
+                        (tick: tick, order: event.order,
+                         channel: channel, pitch: -1))
+                    recordEvent(channel: channel, tick: tick,
+                                order: event.order)
+                }
                 continue
             }
             let kind = event.status & 0xF0
@@ -1603,24 +2195,71 @@ enum MidiSynth {
                 // 노트 상한(65회차). 원본 MIDI 폴백 곡은
                 // 이보다 훨씬 적다.
                 guard rawNotes.count < 50_000 else { return nil }
+                // 모노 모드(CC126)에서는 앞 노트를 끊는다
+                // (95회차).
+                if channels[channel].mono {
+                    for (key, indices) in active
+                    where key >> 8 == channel {
+                        for index in indices {
+                            rawNotes[index].endTick = tick
+                        }
+                    }
+                    active = active.filter {
+                        $0.key >> 8 != channel
+                    }
+                }
+                var glideFrom: Double? = nil
+                var glideTime = 0.0
+                if channels[channel].portamentoOn {
+                    let source = channels[channel]
+                        .portamentoSource
+                        ?? channels[channel].lastPitch
+                    if let source, source != data1 {
+                        glideFrom = Double(source)
+                        glideTime = 0.05
+                            + Double(channels[channel]
+                                .portamentoTime) / 127 * 0.95
+                    }
+                }
+                channels[channel].portamentoSource = nil
+                channels[channel].lastPitch = data1
                 let note = RawNote(
                     startTick: tick, endTick: tick,
                     startOrder: event.order,
                     channel: channel,
-                    program: programs[channel],
+                    program: channels[channel].program,
                     pitch: data1, velocity: data2,
-                    initial: snapshot(channel))
+                    initial: snapshot(channel),
+                    bank: (channels[channel].bankMSB << 7)
+                        | channels[channel].bankLSB,
+                    glideFromPitch: glideFrom,
+                    glideTime: glideTime,
+                    legato: channels[channel].legato)
                 rawNotes.append(note)
                 active[(channel << 8) | data1, default: []]
                     .append(rawNotes.count - 1)
             case 0x80, 0x90:
                 let key = (channel << 8) | data1
+                polyResets.append(
+                    (tick: tick, order: event.order,
+                     channel: channel, pitch: data1))
                 if var indices = active[key], !indices.isEmpty {
                     let index = indices.removeFirst()
                     active[key] = indices
-                    if sustain[channel] {
-                        sustained.insert(index)
-                    } else {
+                    rawNotes[index].releaseVelocity =
+                        kind == 0x80 ? data2 : 64
+                    var isHeld = false
+                    if channels[channel].sustain {
+                        held.insert(index)
+                        holdSustain.insert(index)
+                        isHeld = true
+                    }
+                    if sostenutoCaptured.contains(index) {
+                        held.insert(index)
+                        holdSostenuto.insert(index)
+                        isHeld = true
+                    }
+                    if !isHeld {
                         rawNotes[index].endTick = tick
                     }
                 }
@@ -1631,85 +2270,206 @@ enum MidiSynth {
                     (tick: tick, order: event.order,
                      pressure: Double(data2) / 127))
             case 0xD0:
-                pressures[channel] = Double(data1) / 127
+                channels[channel].pressure = Double(data1) / 127
                 recordEvent(channel: channel, tick: tick,
                             order: event.order)
             case 0xB0:
                 switch data1 {
                 case 0:
-                    bankMSB[channel] = data2
+                    channels[channel].bankMSB = data2
                 case 32:
-                    bankLSB[channel] = data2
+                    channels[channel].bankLSB = data2
                 case 1:
-                    modulations[channel] =
-                        Double(data2) / 127
+                    channels[channel].modulationMSB = data2
                     recordEvent(channel: channel, tick: tick,
                                 order: event.order)
+                case 33:
+                    channels[channel].modulationLSB = data2
+                    recordEvent(channel: channel, tick: tick,
+                                order: event.order)
+                case 2:
+                    channels[channel].breath = Double(data2) / 127
+                    recordEvent(channel: channel, tick: tick,
+                                order: event.order)
+                case 4:
+                    channels[channel].foot = Double(data2) / 127
+                    recordEvent(channel: channel, tick: tick,
+                                order: event.order)
+                case 5:
+                    channels[channel].portamentoTime = data2
                 case 6:
-                    dataEntryMSB[channel] = data2
-                    dataEntryMSBSet[channel] = true
-                    if parameterSelection[channel] == 1,
-                       rpnMSB[channel] == 0,
-                       rpnLSB[channel] == 0 {
-                        bendRanges[channel] =
-                            min(24, Double(data2))
-                        recordEvent(
-                            channel: channel, tick: tick,
-                            order: event.order)
-                    }
+                    channels[channel].dataEntryMSB = data2
+                    channels[channel].dataEntryMSBSet = true
+                    applyParameter(channel: channel, tick: tick,
+                                   order: event.order)
                 case 38:
-                    if dataEntryMSBSet[channel],
-                       parameterSelection[channel] == 1,
-                       rpnMSB[channel] == 0,
-                       rpnLSB[channel] == 0 {
-                        bendRanges[channel] = min(
-                            24,
-                            Double(dataEntryMSB[channel])
-                                + Double(data2) / 100)
-                        recordEvent(
+                    channels[channel].dataEntryLSB = data2
+                    applyParameter(channel: channel, tick: tick,
+                                   order: event.order)
+                case 96, 97:
+                    // 데이터 증감(84회차).
+                    if channels[channel].dataEntryMSBSet {
+                        let delta = data1 == 96 ? 1 : -1
+                        channels[channel].dataEntryMSB = max(
+                            0, min(127, channels[channel]
+                                .dataEntryMSB + delta))
+                        applyParameter(
                             channel: channel, tick: tick,
                             order: event.order)
                     }
                 case 7:
-                    volumes[channel] = Double(data2) / 127
+                    channels[channel].volumeMSB = data2
+                    recordEvent(channel: channel, tick: tick,
+                                order: event.order)
+                case 39:
+                    channels[channel].volumeLSB = data2
+                    recordEvent(channel: channel, tick: tick,
+                                order: event.order)
+                case 8:
+                    channels[channel].balance =
+                        (Double(data2) - 64) / 64
                     recordEvent(channel: channel, tick: tick,
                                 order: event.order)
                 case 10:
-                    pans[channel] = (Double(data2) - 64) / 64
+                    channels[channel].panMSB = data2
+                    recordEvent(channel: channel, tick: tick,
+                                order: event.order)
+                case 42:
+                    channels[channel].panLSB = data2
                     recordEvent(channel: channel, tick: tick,
                                 order: event.order)
                 case 11:
-                    expressions[channel] =
-                        Double(data2) / 127
+                    channels[channel].expressionMSB = data2
+                    recordEvent(channel: channel, tick: tick,
+                                order: event.order)
+                case 43:
+                    channels[channel].expressionLSB = data2
                     recordEvent(channel: channel, tick: tick,
                                 order: event.order)
                 case 64:
-                    sustain[channel] = data2 >= 64
-                    if !sustain[channel] {
-                        endSustained(channel: channel, tick: tick)
+                    channels[channel].sustain = data2 >= 64
+                    if !channels[channel].sustain {
+                        endHeld(channel: channel, tick: tick,
+                                sustainReason: true)
                     }
+                case 65:
+                    channels[channel].portamentoOn = data2 >= 64
+                case 66:
+                    // 소스테누토(84회차): 눌린 시점에 울리는
+                    // 노트만 붙잡는다.
+                    channels[channel].sostenuto = data2 >= 64
+                    if channels[channel].sostenuto {
+                        for (key, indices) in active
+                        where key >> 8 == channel {
+                            for index in indices {
+                                sostenutoCaptured.insert(index)
+                            }
+                        }
+                    } else {
+                        sostenutoCaptured =
+                            sostenutoCaptured.filter {
+                                rawNotes[$0].channel != channel
+                            }
+                        endHeld(channel: channel, tick: tick,
+                                sustainReason: false)
+                    }
+                case 67:
+                    channels[channel].softPedal = data2 >= 64
+                    recordEvent(channel: channel, tick: tick,
+                                order: event.order)
+                case 68:
+                    channels[channel].legato = data2 >= 64
+                case 70:
+                    channels[channel].variation =
+                        (Double(data2) - 64) / 64
+                    recordEvent(channel: channel, tick: tick,
+                                order: event.order)
+                case 71:
+                    channels[channel].resonance =
+                        Double(data2) / 127
+                    recordEvent(channel: channel, tick: tick,
+                                order: event.order)
+                case 72:
+                    channels[channel].releaseScale = pow(
+                        2, (Double(data2) - 64) / 32)
+                    recordEvent(channel: channel, tick: tick,
+                                order: event.order)
+                case 73:
+                    channels[channel].attackScale = pow(
+                        2, (Double(data2) - 64) / 32)
+                    recordEvent(channel: channel, tick: tick,
+                                order: event.order)
+                case 74:
+                    channels[channel].brightness =
+                        Double(data2) / 127
+                    recordEvent(channel: channel, tick: tick,
+                                order: event.order)
+                case 75:
+                    channels[channel].decayScale = pow(
+                        2, (Double(data2) - 64) / 32)
+                    recordEvent(channel: channel, tick: tick,
+                                order: event.order)
+                case 76:
+                    channels[channel].vibratoRate = 5 * pow(
+                        2, (Double(data2) - 64) / 64)
+                    recordEvent(channel: channel, tick: tick,
+                                order: event.order)
+                case 77:
+                    channels[channel].vibratoDepth = max(
+                        0, (Double(data2) - 64) / 64)
+                    recordEvent(channel: channel, tick: tick,
+                                order: event.order)
+                case 78:
+                    channels[channel].vibratoDelay = max(
+                        0, (Double(data2) - 64) / 64) * 0.5
+                    recordEvent(channel: channel, tick: tick,
+                                order: event.order)
+                case 79:
+                    channels[channel].variation =
+                        (Double(data2) - 64) / 64
+                    recordEvent(channel: channel, tick: tick,
+                                order: event.order)
+                case 84:
+                    channels[channel].portamentoSource = data2
                 case 91:
-                    reverbs[channel] = Double(data2) / 127
+                    channels[channel].reverb = Double(data2) / 127
+                    recordEvent(channel: channel, tick: tick,
+                                order: event.order)
+                case 92:
+                    channels[channel].tremolo =
+                        Double(data2) / 127
                     recordEvent(channel: channel, tick: tick,
                                 order: event.order)
                 case 93:
-                    choruses[channel] = Double(data2) / 127
+                    channels[channel].chorus = Double(data2) / 127
+                    recordEvent(channel: channel, tick: tick,
+                                order: event.order)
+                case 94:
+                    channels[channel].detuneCents =
+                        Double(data2) - 64
+                    recordEvent(channel: channel, tick: tick,
+                                order: event.order)
+                case 95:
+                    channels[channel].phaser =
+                        Double(data2) / 127
                     recordEvent(channel: channel, tick: tick,
                                 order: event.order)
                 case 98, 99:
                     // NRPN 선택. RPN 데이터 엔트리와 섞지
                     // 않는다(75회차).
-                    parameterSelection[channel] = 2
-                    dataEntryMSBSet[channel] = false
+                    channels[channel].parameterSelection = 2
+                    channels[channel].dataEntryMSBSet = false
                 case 100:
-                    rpnLSB[channel] = data2
-                    parameterSelection[channel] = 1
-                    dataEntryMSBSet[channel] = false
+                    channels[channel].rpnLSB = data2
+                    channels[channel].parameterSelection = 1
+                    channels[channel].dataEntryMSBSet = false
                 case 101:
-                    rpnMSB[channel] = data2
-                    parameterSelection[channel] = 1
-                    dataEntryMSBSet[channel] = false
-                case 120, 123:
+                    channels[channel].rpnMSB = data2
+                    channels[channel].parameterSelection = 1
+                    channels[channel].dataEntryMSBSet = false
+                case 120:
+                    // All Sound Off(90회차): 페달 노트까지
+                    // 즉시 끊는다.
                     for (key, indices) in active
                     where key >> 8 == channel {
                         for index in indices {
@@ -1719,41 +2479,74 @@ enum MidiSynth {
                     active = active.filter {
                         $0.key >> 8 != channel
                     }
-                    endSustained(channel: channel, tick: tick)
+                    endAllHeld(channel: channel, tick: tick)
+                    polyResets.append(
+                        (tick: tick, order: event.order,
+                         channel: channel, pitch: -1))
+                case 123:
+                    // All Notes Off(90회차): 서스테인/
+                    // 소스테누토가 붙잡은 노트는 남긴다.
+                    for (key, indices) in active
+                    where key >> 8 == channel {
+                        for index in indices {
+                            var isHeld = false
+                            if channels[channel].sustain {
+                                held.insert(index)
+                                holdSustain.insert(index)
+                                isHeld = true
+                            }
+                            if sostenutoCaptured.contains(index) {
+                                held.insert(index)
+                                holdSostenuto.insert(index)
+                                isHeld = true
+                            }
+                            if !isHeld {
+                                rawNotes[index].endTick = tick
+                            }
+                        }
+                    }
+                    active = active.filter {
+                        $0.key >> 8 != channel
+                    }
+                    polyResets.append(
+                        (tick: tick, order: event.order,
+                         channel: channel, pitch: -1))
                 case 121:
                     // Reset All Controllers(62회차). 서스테인
                     // 중인 노트도 페달 해제처럼 끝낸다(66회차).
-                    volumes[channel] = 100.0 / 127
-                    expressions[channel] = 1
-                    pans[channel] = 0
-                    bendRaw[channel] = 0
-                    modulations[channel] = 0
-                    choruses[channel] = 0
-                    reverbs[channel] = 0
-                    pressures[channel] = 0
-                    sustain[channel] = false
-                    // RPN/NRPN 선택·벤드 범위도 초기화한다
-                    // (76회차). 리셋 뒤 CC6가 옛 선택으로
-                    // 벤드 범위를 바꾸지 않게.
-                    parameterSelection[channel] = 0
-                    rpnMSB[channel] = 127
-                    rpnLSB[channel] = 127
-                    bendRanges[channel] = 2
-                    dataEntryMSB[channel] = 0
-                    dataEntryMSBSet[channel] = false
-                    endSustained(channel: channel, tick: tick)
+                    var fresh = ChannelState()
+                    fresh.program = channels[channel].program
+                    fresh.bankMSB = channels[channel].bankMSB
+                    fresh.bankLSB = channels[channel].bankLSB
+                    fresh.mono = channels[channel].mono
+                    fresh.omni = channels[channel].omni
+                    fresh.localControl =
+                        channels[channel].localControl
+                    channels[channel] = fresh
+                    endAllHeld(channel: channel, tick: tick)
+                    polyResets.append(
+                        (tick: tick, order: event.order,
+                         channel: channel, pitch: -1))
                     recordEvent(channel: channel, tick: tick,
                                 order: event.order)
+                case 122:
+                    channels[channel].localControl = data2 >= 64
+                case 124:
+                    channels[channel].omni = false
+                case 125:
+                    channels[channel].omni = true
+                case 126:
+                    channels[channel].mono = true
+                case 127:
+                    channels[channel].mono = false
                 default:
                     break
                 }
             case 0xC0:
-                // 뱅크 셀렉트(CC0/32)는 상태로 보관한다.
-                _ = bankMSB[channel] + bankLSB[channel]
-                programs[channel] = data1
+                channels[channel].program = data1
             case 0xE0:
                 let value = (data2 << 7) | data1
-                bendRaw[channel] =
+                channels[channel].bendRaw =
                     Double(value - 8192) / 8192
                 recordEvent(channel: channel, tick: tick,
                             order: event.order)
@@ -1770,10 +2563,24 @@ enum MidiSynth {
                     maxTick, rawNotes[index].startTick + 1)
             }
         }
-        for index in sustained
+        for index in held
         where rawNotes[index].endTick <= rawNotes[index].startTick {
             rawNotes[index].endTick = max(
                 maxTick, rawNotes[index].startTick + 1)
+        }
+        // 오픈 하이햇은 다음 클로즈드/페달 하이햇에서
+        // 끊긴다(83회차).
+        let hatClosers = rawNotes.filter {
+            $0.channel == 9 && ($0.pitch == 42 || $0.pitch == 44)
+        }.map(\.startTick).sorted()
+        for index in rawNotes.indices
+        where rawNotes[index].channel == 9
+            && rawNotes[index].pitch == 46 {
+            if let closer = hatClosers.first(where: {
+                $0 > rawNotes[index].startTick
+            }), closer < rawNotes[index].endTick {
+                rawNotes[index].endTick = closer
+            }
         }
 
         // 틱 -> 초 변환. SMPTE면 템포와 무관하다.
@@ -1816,18 +2623,38 @@ enum MidiSynth {
             }
         }
 
+        func point(time: Double, _ snap: Snapshot)
+            -> ControlPoint {
+            ControlPoint(
+                time: time, volume: snap.volume, pan: snap.pan,
+                bendSemitones: snap.bendSemitones,
+                modulation: snap.modulation, chorus: snap.chorus,
+                pressure: snap.pressure, reverb: snap.reverb,
+                softPedalFactor: snap.softPedalFactor,
+                tremolo: snap.tremolo,
+                detuneCents: snap.detuneCents,
+                phaser: snap.phaser, brightness: snap.brightness,
+                resonance: snap.resonance,
+                variation: snap.variation,
+                vibratoRate: snap.vibratoRate,
+                vibratoDepth: snap.vibratoDepth,
+                vibratoDelay: snap.vibratoDelay,
+                balance: snap.balance,
+                breathFootFactor: snap.breathFootFactor,
+                tuningSemitones: snap.tuningSemitones,
+                attackScale: snap.attackScale,
+                releaseScale: snap.releaseScale,
+                decayScale: snap.decayScale)
+        }
         return rawNotes.map { raw in
+            // SMPTE 오프셋만큼 전체를 민다(95회차).
             let start = secondsAt(raw.startTick)
+                + smpteOffsetSeconds
             var end = secondsAt(raw.endTick)
+                + smpteOffsetSeconds
             if end <= start { end = start + 0.05 }
-            var points: [ControlPoint] = [ControlPoint(
-                time: start, volume: raw.initial.volume,
-                pan: raw.initial.pan,
-                bendSemitones: raw.initial.bendSemitones,
-                modulation: raw.initial.modulation,
-                chorus: raw.initial.chorus,
-                pressure: raw.initial.pressure,
-                reverb: raw.initial.reverb)]
+            var points: [ControlPoint] = [
+                point(time: start, raw.initial)]
             // 노트마다 채널 이벤트 전수를 훑지 않고 이진
             // 탐색으로 구간만 본다(65회차). 노트 시작과
             // 같은 틱에 노트온 뒤 온 제어 변경도 반영한다
@@ -1880,15 +2707,10 @@ enum MidiSynth {
                           snapshot: Snapshot)
             ) {
                 current = event.snapshot
-                points.append(ControlPoint(
-                    time: secondsAt(event.tick),
-                    volume: event.snapshot.volume,
-                    pan: event.snapshot.pan,
-                    bendSemitones: event.snapshot.bendSemitones,
-                    modulation: event.snapshot.modulation,
-                    chorus: event.snapshot.chorus,
-                    pressure: event.snapshot.pressure,
-                    reverb: event.snapshot.reverb))
+                points.append(point(
+                    time: secondsAt(event.tick)
+                        + smpteOffsetSeconds,
+                    event.snapshot))
             }
             while channelIndex < channelList.count
                     || polyIndex < poly.count {
@@ -1910,15 +2732,12 @@ enum MidiSynth {
                     || (polyEvent!.tick, polyEvent!.order)
                         < (channelEvent!.tick,
                            channelEvent!.order) {
-                    points.append(ControlPoint(
-                        time: secondsAt(polyEvent!.tick),
-                        volume: current.volume,
-                        pan: current.pan,
-                        bendSemitones: current.bendSemitones,
-                        modulation: current.modulation,
-                        chorus: current.chorus,
-                        pressure: polyEvent!.pressure,
-                        reverb: current.reverb))
+                    var polySnapshot = current
+                    polySnapshot.pressure = polyEvent!.pressure
+                    points.append(point(
+                        time: secondsAt(polyEvent!.tick)
+                            + smpteOffsetSeconds,
+                        polySnapshot))
                     polyIndex += 1
                 } else if channelInRange {
                     appendChannelPoint(channelEvent!)
@@ -1928,26 +2747,42 @@ enum MidiSynth {
                 }
             }
             // 노트온 전 폴리 애프터터치가 초기 압력에
-            // 들어간다(81회차).
+            // 들어간다(81회차). 단 노트오프/CC121/리셋
+            // 뒤의 옛 압력은 버린다(92회차).
             var initialPoly: Double?
+            var initialPolyOrder = -1
             if polyLow > 0 {
                 initialPoly = poly[polyLow - 1].pressure
+                initialPolyOrder = poly[polyLow - 1].order
             }
             var sameTick = polyLow
             while sameTick < poly.count,
                   poly[sameTick].tick == raw.startTick,
                   poly[sameTick].order < raw.startOrder {
                 initialPoly = poly[sameTick].pressure
+                initialPolyOrder = poly[sameTick].order
                 sameTick += 1
             }
-            if let initialPoly {
+            let lastResetOrder = polyResets.filter {
+                $0.channel == raw.channel
+                    && ($0.pitch == -1 || $0.pitch == raw.pitch)
+                    && $0.order < raw.startOrder
+            }.map(\.order).max() ?? -1
+            if let initialPoly,
+               initialPolyOrder > lastResetOrder {
                 points[0].pressure = initialPoly
             }
             points.sort { $0.time < $1.time }
             return Note(
                 start: start, end: end, channel: raw.channel,
                 program: raw.program, pitch: raw.pitch,
-                velocity: raw.velocity, controls: points)
+                velocity: raw.velocity, controls: points,
+                bank: raw.bank,
+                releaseVelocity: raw.releaseVelocity,
+                glideFromPitch: raw.glideFromPitch,
+                glideTime: raw.glideTime,
+                legato: raw.legato,
+                order: raw.startOrder)
         }
     }
 }

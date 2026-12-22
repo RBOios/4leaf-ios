@@ -14,8 +14,10 @@
   u16 커서 전진량(다음 구간까지 건너뛸 픽셀 수).
   마지막 구간 뒤 전진량은 없을 수 있고, 00 00 종료 구간이 올 수 있다.
   건너뛴 영역이 투명하다. 리터럴 픽셀은 인덱스와 무관하게 불투명하다.
-- OBS: u32 값(애니메이션 수 추정) + 스프라이트 여러 개 +
-  애니메이션 테이블 꼬리(미해석).
+- OBS: u32 스프라이트 수(빈 896바이트 블록 포함, 94회차
+  실측) + 스프라이트 여러 개 + 애니메이션 테이블 꼬리.
+  첫 u32가 실제 스프라이트 수와 어긋나는 8개 파일은 전부
+  빈 블록까지 세면 맞는다. 애니메이션 슬롯 수로 쓰지 않는다.
 - TIS/CRD: 앞부분 메타데이터 뒤에 SPR이 내장돼 있다(FAST 서명 탐색).
 
 사용 예:
@@ -127,12 +129,12 @@ def _parse_sprite_at(data, base):
     return Sprite(base, header[17], frames, palette, pos + PALETTE_SIZE)
 
 
-def parse_sprites(data):
-    """파일 바이트에서 스프라이트 목록을 꺼낸다.
+def _parse_sprites_detail(data):
+    """(sprites, tail_offset, empty_blocks, is_obs_container).
 
-    SPR/TIS/CRD는 FAST 서명 위치의 스프라이트 1개,
-    OBS는 오프셋 4부터 이어지는 스프라이트들을 반환한다.
-    반환값: (sprites, tail_offset) — tail_offset부터는 미해석 꼬리.
+    empty_blocks는 스프라이트 사이에 끼어 건너뛴 896바이트
+    빈 블록 수다. OBS 첫 u32(빈 블록 포함 스프라이트 수)
+    대조에 쓴다(90·94회차).
     """
     # OBS 컨테이너(u32 + 0 채움 헤더 스프라이트)가 먼저다.
     # OBS 데이터 안에 FAST 서명 구간이 있어도 단일 SPR로
@@ -143,30 +145,36 @@ def parse_sprites(data):
             bytes(len(SIGNATURE)):
         sprites = []
         pos = 4
+        empty_blocks = 0
         while True:
             sprite = _parse_sprite_at(data, pos)
             if sprite is None:
                 if sprites and _is_empty_sprite_block(data, pos) \
                     and _parse_sprite_at(data, pos + 896):
                     pos += 896
+                    empty_blocks += 1
                     continue
                 break
             sprites.append(sprite)
             pos = sprite.end_offset
-        return sprites, pos
+        return sprites, pos, empty_blocks, True
     # 가짜 서명이 앞에 붙어도 진짜 스프라이트를 찾도록
     # 모든 FAST 서명 위치를 차례로 시도한다(58회차).
+    # 스프라이트 끝이 파일 끝이어야 한다. 뒤 쓰레기
+    # 바이트를 수용하지 않는다(95회차). 현재 pak
+    # SPR 14·TIS 32·CRD 22개는 전부 꼬리 0바이트다.
     sig = data.find(SIGNATURE)
     while sig >= 0:
         sprite = _parse_sprite_at(data, sig)
-        if sprite is not None:
-            return [sprite], sprite.end_offset
+        if sprite is not None and sprite.end_offset == len(data):
+            return [sprite], sprite.end_offset, 0, False
         sig = data.find(SIGNATURE, sig + 1)
     if SIGNATURE in data:
         raise ValueError("FAST 서명은 있으나 스프라이트 파싱 실패")
-    # OBS: u32 값 뒤에 스프라이트가 이어진다.
+    # OBS: u32 스프라이트 수 뒤에 스프라이트가 이어진다.
     sprites = []
     pos = 4
+    empty_blocks = 0
     while True:
         sprite = _parse_sprite_at(data, pos)
         if sprite is None:
@@ -175,13 +183,25 @@ def parse_sprites(data):
             if sprites and _is_empty_sprite_block(data, pos) \
                     and _parse_sprite_at(data, pos + 896):
                 pos += 896
+                empty_blocks += 1
                 continue
             break
         sprites.append(sprite)
         pos = sprite.end_offset
     if not sprites:
         raise ValueError("스프라이트를 찾지 못함")
-    return sprites, pos
+    return sprites, pos, empty_blocks, True
+
+
+def parse_sprites(data):
+    """파일 바이트에서 스프라이트 목록을 꺼낸다.
+
+    SPR/TIS/CRD는 FAST 서명 위치의 스프라이트 1개,
+    OBS는 오프셋 4부터 이어지는 스프라이트들을 반환한다.
+    반환값: (sprites, tail_offset) — tail_offset부터는 미해석 꼬리.
+    """
+    sprites, tail, _empty, _obs = _parse_sprites_detail(data)
+    return sprites, tail
 
 
 def decode_frame(frame, palette):
@@ -360,9 +380,17 @@ def _parse_animation_table(data, start, sprite_frame_counts):
         elif total < 0 or total > 100000:
             return None
         for r in records:
-            if not (0 <= r[2] <= 9) or r[0] < 0:
+            # 종류 6/8은 원본 24,003건에 없다(87회차).
+            # 종류 1/2의 음수 길이·ID·변이도 거부한다
+            # (84회차). 현재 종류1 길이 0~150·소리 0~2200,
+            # 종류2 길이 3~102·효과 230~1277·변이 0~13이다.
+            if r[2] not in (0, 1, 2, 3, 4, 5, 7, 9) or r[0] < 0:
                 return None
             if r[2] == 0 and (r[1] <= 0 or r[4] < 0):
+                return None
+            if r[2] == 1 and (r[1] < 0 or r[3] < 0):
+                return None
+            if r[2] == 2 and (r[1] <= 0 or r[3] <= 0 or r[4] < 0):
                 return None
             # 있는 스프라이트의 프레임 범위 초과는 테이블
             # 전체를 버린다. 없는 스프라이트 번호(원본 템플릿
@@ -403,10 +431,16 @@ def parse_animations(data):
     첫 스프라이트 뒤 꼬리에서 파싱하고, 실패하면 896바이트
     빈 블록(1097/1251은 다섯 개) 뒤에서 다시 시도한다.
     """
-    sprites, tail = parse_sprites(data)
+    sprites, tail, empty_blocks, is_obs = \
+        _parse_sprites_detail(data)
     if not sprites:
         return []
     sprite_frame_counts = [len(s.frames) for s in sprites]
+    # OBS 첫 u32는 빈 블록 포함 스프라이트 수다(90·94회차).
+    # 어긋나면 테이블을 찾지 않은 것으로 본다. 현재 pak
+    # OBS 계열 248개가 전부 이 대조를 통과한다.
+    declared = struct.unpack_from("<I", data, 0)[0] \
+        if is_obs and len(data) >= 4 else None
     for blocks in range(9):
         # 건너뛰는 블록이 빈 스프라이트 형태인지 본다
         # (80회차).
@@ -416,6 +450,9 @@ def parse_animations(data):
         parsed = _parse_animation_table(
             data, tail + blocks * 896, sprite_frame_counts)
         if parsed is not None:
+            if declared is not None and declared != \
+                    len(sprites) + empty_blocks + blocks:
+                return []
             return parsed
     return []
 
@@ -471,10 +508,14 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     # 출력이 입력 원본과 같으면 PNG로 덮지 않는다(67회차).
+    # 하드링크 출력도 막는다(90회차).
     from pathlib import Path as _Path
+    sys.path.insert(0, str(_Path(__file__).parent))
+    from extract_pak import is_same_file as _is_same_file
     if args.output and not args.all_frames:
         assert _Path(args.output).resolve() != \
-            _Path(args.input).resolve(), \
+            _Path(args.input).resolve() \
+            and not _is_same_file(args.output, args.input), \
             "출력 경로가 입력 파일과 같음"
     data = (read_pak_entry(args.input, args.entry) if args.entry
             else open(args.input, "rb").read())
@@ -515,8 +556,10 @@ def main(argv=None):
                    for frame in sprite.frames]
         from pathlib import Path as _Path
         for fi in range(len(decoded)):
-            assert (_Path(outdir) / f"frame_{fi:03d}.png").resolve() \
-                != _Path(args.input).resolve(), \
+            frame_out = _Path(outdir) / f"frame_{fi:03d}.png"
+            assert frame_out.resolve() \
+                != _Path(args.input).resolve() \
+                and not _is_same_file(frame_out, args.input), \
                 "출력 경로가 입력 파일과 같음"
         os.makedirs(outdir, exist_ok=True)
         for fi, (frame, rgba) in enumerate(decoded):

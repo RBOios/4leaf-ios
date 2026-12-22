@@ -14,8 +14,8 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from pack_dice import (pack, prune_prefix, read_4lpk,
-                       read_zip_entry,
+from pack_dice import (check_zip_limits, pack, prune_prefix,
+                       read_4lpk, read_zip_entry,
                        replacement_summary, validate_png)  # noqa: E402
 from sprite_decode import parse_sprites  # noqa: E402
 
@@ -28,9 +28,12 @@ def parse_card2x_name(name):
     frame 토큰이 둘 이상이면 탐욕적 정규식이 뒤쪽을
     채택하던 것을 막고 모호한 이름으로 거부한다(78회차).
     """
-    tokens = re.findall(r"_frame([01])_", name)
+    # frame 토큰은 파일명에서만 센다(96회차). 폴더명에
+    # frame 토큰이 있어도 정상 파일을 거부하지 않는다.
+    base = name.rsplit("/", 1)[-1]
+    tokens = re.findall(r"_frame([01])_", base)
     assert len(tokens) == 1, f"frame 토큰 {len(tokens)}개: {name}"
-    m = re.match(r"(?:.*/)?(\d{4})_[^/]*_frame([01])_", name)
+    m = re.match(r"(\d{4})_[^/]*_frame([01])_", base)
     assert m, name
     return m.group(1), int(m.group(2))
 
@@ -62,9 +65,14 @@ def main():
     # 기대 집합은 pak 안 원본 CRD 카드 전종 x frame0/1이다.
     # 중복 1건+누락 1건이 함께 있어도 개수만으로는
     # 통과하던 구멍을 막는다(46회차).
-    card_ids = sorted(
-        k[4:8] for k in items
-        if k.startswith("CRD/") and k.endswith(".crd"))
+    # CRD/0008x.crd 같은 비정규 항목이 섞여도 통과하지
+    # 않는다(96회차). NNNN.crd 정규형만 카드로 센다.
+    crd_entries = [k for k in items
+                   if k.startswith("CRD/") and k.endswith(".crd")]
+    assert all(re.fullmatch(r"CRD/\d{4}\.crd", k)
+               for k in crd_entries), crd_entries
+    card_ids = sorted(k[4:8] for k in crd_entries)
+    assert len(card_ids) == len(set(card_ids)), card_ids
     assert set(card_ids) == EXPECTED_CARD_IDS, (
         f"pak CRD 카드 집합 불일치: 누락 "
         f"{sorted(EXPECTED_CARD_IDS - set(card_ids))} "
@@ -74,6 +82,7 @@ def main():
     seen = set()
     added = 0
     with zipfile.ZipFile(zip_path) as z:
+        check_zip_limits(z)
         for name in z.namelist():
             # 디렉터리·__MACOSX 등 비PNG는 건너뛴다
             # (49회차). 폴더 접두도 허용한다(50회차).

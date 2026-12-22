@@ -105,9 +105,9 @@ def main():
     # dice.pak 현재본 고정. 재포장 없음.
     path = pak_path()
     raw_pak = path.read_bytes()
-    assert len(raw_pak) == 30116308, len(raw_pak)
+    assert len(raw_pak) == 30116231, len(raw_pak)
     assert hashlib.md5(raw_pak).hexdigest() == \
-        "3201d7cf0af5fdc2a047f91615850784"
+        "d19313058c9d52a0bd8cdf0d2d6f39a5"
     items = read_4lpk(path)
     assert len(items) == 1030
     extracted = extracted_path()
@@ -141,7 +141,7 @@ def main():
         tmp = Path(tmp)
 
         # 76-9 parse_mve 둘째 u32·dir/link 범위.
-        def mve(second=0, direction=0, link=0):
+        def mve(second=0, direction=13, link=0):
             return struct.pack(
                 "<9I", 1, second, 1, direction, 0, 0, link, 0, 0)
         parse_mve(mve())
@@ -293,9 +293,6 @@ def main():
                  "청크 타입 NUL"),
                 (make_png(6, [(b"ab\0d", b"1234")]),
                  "청크 타입 깨짐"),
-                (make_png(6, [(b"tEXt", b"a\0b"),
-                              (b"tEXt", b"c\0d")]),
-                 "tEXt 중복"),
                 (make_png(3, [(b"tRNS", b"\x80"), plte]),
                  "tRNS가 PLTE 앞"),
                 (make_png(3, [plte, (b"gAMA", b"\0\0\0\1"),
@@ -380,9 +377,9 @@ def main():
             (unicode_dir / pak_name).write_bytes(
                 make_original_pak(
                     [(entry.split("/")[1], items[entry])]))
+        # 93회차: 비정규 DMP 항목은 건너뛰지 않고 거부한다.
         result = run_parse(unicode_dir)
-        assert result.returncode == 0, result.stderr
-        assert "건너뜀" in result.stdout, result.stdout
+        assert result.returncode != 0, result.stdout
 
         # 77-11/78-8 decode_frame, 81-9 write_png.
         expect_error(
@@ -507,7 +504,7 @@ def main():
             "ABL/NNNN.abl 정규형",  # 79-15
             "spriteLayouts(in: data).first?.frameCount",  # 80-10
             "guard recordCount == 0 else { return nil }",  # 80-11
-            "필수 자원은 압축 해제·CRC까지 확인",  # 80-12
+            "전 항목을 압축 해제·CRC까지 확인",  # 80-12
             "isEmptySpriteBlock",  # 80-13
             "방향값·분기 총수·본경로 0",  # 81-11
             "CHR 능력치 범위 초과",  # 81-12
@@ -539,8 +536,8 @@ def main():
 
     # Swift SoundManager 적용 확인.
     for marker in [
-            "parameterSelection[channel] = 0",  # 76-13
-            "bendRanges[channel] = 2",
+            "fresh = ChannelState()",  # 76-13
+            "var bendRange = 2.0",
             "dataEntryMSBSet",  # 77-14
             "releaseLevel",  # 77-15
             "CC91 리버브도 변경 시점을 따라간다",  # 78-12

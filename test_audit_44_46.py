@@ -34,8 +34,9 @@ def main():
     assert "expectedCardPoolIDs" in multi
 
     # 45회차
-    assert "nearestTeleport <= 12" in engine
-    assert "nearestTeleport <= 4" in engine
+    # 85회차에서 말 단위 판단으로 바뀌어 steps 기준으로 본다.
+    assert "steps <= 12 || unit.jailedTurns > 0" in engine
+    assert "steps <= 4 || unit.jailedTurns > 0" in engine
     assert "enum EncounterKind" in engine
     assert "return .attack" in engine and "return .defense" in engine
     assert "combined.map(\\.moveDice).min()" in engine
@@ -74,8 +75,8 @@ def main():
         items = read_4lpk(pak_path)
         assert len(items) == 1030
         digest = hashlib.md5(pak_path.read_bytes()).hexdigest()
-        assert digest == "3201d7cf0af5fdc2a047f91615850784", digest
-        assert len(pak_path.read_bytes()) == 30_116_308
+        assert digest == "d19313058c9d52a0bd8cdf0d2d6f39a5", digest
+        assert len(pak_path.read_bytes()) == 30_116_231
     print("test_audit_44_46: 전부 통과")
 
 

@@ -69,10 +69,11 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from add_veramod_awakened import (encode_obs, put_cstring,
+from add_veramod_awakened import (assert_frame_pixels_equal,
+                                   encode_obs, put_cstring,
                                    validate_pcm_wav,
                                    load_pc_frames as _load_pc_frames)  # noqa: E402
-from pack_dice import pack, read_4lpk  # noqa: E402
+from pack_dice import is_same_file, pack, read_4lpk  # noqa: E402
 from sprite_decode import decode_frame, parse_animations, parse_sprites  # noqa: E402
 
 try:
@@ -250,13 +251,8 @@ def build_obs(source_frames):
         assert (frame.anchor_x, frame.anchor_y) == \
             (anchor_x, anchor_y)
         rgba = decode_frame(frame, sprites[0].palette)
-        decoded = {(i % frame.width, i // frame.width)
-                   for i in range(frame.width * frame.height)
-                   if rgba[i * 4 + 3]}
-        source = {(x, y) for y in range(image.height)
-                  for x in range(image.width)
-                  if image.getpixel((x, y))[3]}
-        assert decoded == source, frame_id
+        # 알파 위치만이 아니라 색상까지 대조한다(93회차).
+        assert_frame_pixels_equal(rgba, image, frame_id)
     return obs, len(selected), color_count
 
 
@@ -291,15 +287,43 @@ def build_fast_attack_sound(items):
     assert (audio_format, channels, bits) == (1, 1, 16), fmt
     assert len(pcm) % 2 == 0, len(pcm)
     samples = struct.unpack(f"<{len(pcm) // 2}h", pcm)
+    # 2배속 데시메이션 전에 저역 통과를 건다(88회차).
+    # 원본 22050Hz의 5512.5Hz 초과 성분이 접혀 앨리어싱이
+    # 되던 것을 막는다. 창함수 sinc FIR(63탭, 차단
+    # 5000Hz)이며 원본 샘플만 필터링한다.
+    import math
+    taps = 63
+    cutoff = 5000.0 / rate  # cycles/sample
+    kernel = []
+    for i in range(taps):
+        x = i - (taps - 1) / 2
+        sinc = 1.0 if x == 0 else (
+            math.sin(2 * math.pi * cutoff * x)
+            / (math.pi * x))
+        window = 0.54 - 0.46 * math.cos(
+            2 * math.pi * i / (taps - 1))
+        kernel.append(2 * cutoff * sinc * window)
+    gain = sum(kernel)
+    kernel = [value / gain for value in kernel]
+    filtered = []
+    half = taps // 2
+    for index in range(len(samples)):
+        total = 0.0
+        for tap, coef in enumerate(kernel):
+            source_index = index + tap - half
+            if 0 <= source_index < len(samples):
+                total += samples[source_index] * coef
+        filtered.append(total)
     out_count = round(len(samples) / ATTACK_SOUND_SPEED)
     out = []
     for index in range(out_count):
         at = index * ATTACK_SOUND_SPEED
         low = int(at)
-        high = min(low + 1, len(samples) - 1)
+        high = min(low + 1, len(filtered) - 1)
         frac = at - low
-        out.append(round(samples[low] * (1 - frac)
-                         + samples[high] * frac))
+        value = round(filtered[low] * (1 - frac)
+                      + filtered[high] * frac)
+        out.append(max(-32768, min(32767, value)))
     data = struct.pack(f"<{len(out)}h", *out)
     header = struct.pack(
         "<4sI4s4sIHHIIHH4sI",
@@ -349,7 +373,18 @@ def build_portrait(face_path):
     # EXIF 회전을 먼저 반영해야 사진이 옆으로 잘리지 않는다
     # (62회차).
     with Image.open(face_path) as opened:
-        image = ImageOps.exif_transpose(opened).convert("RGB")
+        # 애니메이션 입력은 첫 프레임만 조용히 쓰지 않고
+        # 거부한다(94회차).
+        assert getattr(opened, "n_frames", 1) == 1, \
+            "얼굴 사진은 단일 프레임이어야 함"
+        transposed = ImageOps.exif_transpose(opened)
+        # 알파를 버리고 RGB로 바꾸면 투명 픽셀 색이 그대로
+        # 나온다. 흰 배경에 합성한다(94회차).
+        rgba = transposed.convert("RGBA")
+        background = Image.new(
+            "RGBA", rgba.size, (255, 255, 255, 255))
+        background.alpha_composite(rgba)
+        image = background.convert("RGB")
     # 56:69 비율로 가운데를 잘라 얼굴이 찌그러지지 않게 한다.
     target_ratio = 56 / 69
     width, height = image.size
@@ -406,14 +441,18 @@ def main():
             continue
         resolved = Path(output).resolve()
         for input_path in (obs_path, face_path):
-            assert resolved != Path(input_path).resolve(), \
+            # 하드링크 미리보기도 원본을 덮는다(94회차).
+            assert resolved != Path(input_path).resolve() \
+                and not is_same_file(output, input_path), \
                 f"출력 경로가 입력 원본과 같음: {output}"
     if args.preview:
         assert Path(args.preview).resolve() != \
-            Path(args.pak).resolve(), \
+            Path(args.pak).resolve() \
+            and not is_same_file(args.preview, args.pak), \
             "미리보기 경로가 pak과 같음"
         assert Path(args.preview).resolve() != \
-            Path(args.out).resolve(), \
+            Path(args.out).resolve() \
+            and not is_same_file(args.preview, args.out), \
             "미리보기 경로가 출력 pak과 같음"
     source_frames = load_pc_frames(obs_path)
     obs, frame_count, color_count = build_obs(source_frames)

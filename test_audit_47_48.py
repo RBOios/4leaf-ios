@@ -43,8 +43,8 @@ def main():
     assert app.count("chessmanPortrait(") >= 4
     assert "고른 체스맨 초상(CHM2X 2x 우선)" in app
     # 6. 2x 부정 캐시
-    assert app.count("failedSpriteKeys.insert(entry)") >= 3
-    assert "failedUIImageEntries.insert(entry)" in app
+    assert app.count("markFailedSprite(entry)") >= 3
+    assert "markFailedUIImage(entry)" in app
     # 7. 폴백 원본에 .high 미적용
     assert "frame.decodedPixelScale > 1" in app
     assert "portrait.scale > 1 ? .high : .none" in app
@@ -128,8 +128,8 @@ def main():
                 count += 1
         assert count == 171, count
         digest = hashlib.md5(pak_path.read_bytes()).hexdigest()
-        assert digest == "3201d7cf0af5fdc2a047f91615850784", digest
-        assert len(pak_path.read_bytes()) == 30_116_308
+        assert digest == "d19313058c9d52a0bd8cdf0d2d6f39a5", digest
+        assert len(pak_path.read_bytes()) == 30_116_231
     print("test_audit_47_48: 전부 통과")
 
 

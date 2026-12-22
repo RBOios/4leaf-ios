@@ -20,24 +20,42 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from pack_dice import (pack, prune_prefix, read_4lpk,
-                       read_zip_entry,
-                       replacement_summary, validate_png)  # noqa: E402
+from pack_dice import (check_zip_limits, pack, prune_prefix,
+                       read_4lpk, read_zip_entry,
+                       replacement_summary, validate_gif,
+                       validate_png)  # noqa: E402
 from sprite_decode import parse_sprites  # noqa: E402
 
 PATTERNS = [
     (re.compile(
-        r"(?:.*/)?Attribute_row(\d)_[^/]*_(\d+)x(\d+)_"),
+        r"Attribute_row(\d)_[^/]*?_(\d+)x(\d+)_"),
      "ATTR2X/Attribute_row{}.png", set(range(5))),
     (re.compile(
-        r"(?:.*/)?attribute1_row(\d)_[^/]*_(\d+)x(\d+)_"),
+        r"attribute1_row(\d)_[^/]*?_(\d+)x(\d+)_"),
      "ATTR2X/attribute1_row{}.png", set(range(5))),
     (re.compile(
-        r"(?:.*/)?OBS1194_frame(\d)_[^/]*_(\d+)x(\d+)_"),
+        r"OBS1194_frame(\d)_[^/]*?_(\d+)x(\d+)_"),
      "ATTR2X/OBS1194_frame{}.png", set(range(4))),
 ]
 
 
+
+
+def parse_attribute2x_name(name):
+    """속성 2x 파일명에서 (묶음, 프레임, 너비, 높이).
+
+    치수 토큰이 여럿이면 탐욕 매칭으로 뒤 토큰을 잡지
+    않고 모호한 이름으로 거부한다(93회차).
+    """
+    base = name.rsplit("/", 1)[-1]
+    dims = re.findall(r"_(\d+)x(\d+)_", base)
+    assert len(dims) == 1, f"치수 토큰 {len(dims)}개: {name}"
+    for index, (pattern, _entry, _frames) in enumerate(PATTERNS):
+        m = pattern.match(base)
+        if m:
+            return (index, int(m.group(1)),
+                    int(m.group(2)), int(m.group(3)))
+    raise AssertionError(name)
 
 
 def main():
@@ -58,9 +76,9 @@ def main():
     # 가져온다(48회차). Attribute.gif 20x110 행 20x22,
     # attribute1.gif 23x110 행 23x22, OBS 1194 프레임.
     def gif_size(entry):
-        data = items[entry]
-        assert data[:6] in (b"GIF87a", b"GIF89a"), entry
-        return struct.unpack("<HH", data[6:10])
+        # 논리 화면만이 아니라 디스크립터 전체 화면인지
+        # 본다(90회차).
+        return validate_gif(items[entry], full_frame=True)
     attr_w, attr_h = gif_size("Gif/Attribute.gif")
     assert (attr_w, attr_h) == (20, 110), (attr_w, attr_h)
     room_w, room_h = gif_size("Room/attribute1.gif")
@@ -76,32 +94,26 @@ def main():
     added = 0
     seen = [set() for _ in PATTERNS]
     with zipfile.ZipFile(zip_path) as z:
+        check_zip_limits(z)
         for name in z.namelist():
             if not name.lower().endswith(".png") \
                     or "__MACOSX" in name \
                     or Path(name).name.startswith("._"):
                 continue
-            for index, (pattern, entry_format, _) in enumerate(
-                    PATTERNS):
-                m = pattern.match(name)
-                if not m:
-                    continue
-                frame = int(m.group(1))
-                assert frame in PATTERNS[index][2], \
-                    f"속성풀 밖 프레임: {name}"
-                assert frame not in seen[index], name
-                ow, oh = original_sizes[index][frame]
-                assert (int(m.group(2)),
-                        int(m.group(3))) == (ow, oh), name
-                expected = (ow * 2, oh * 2)
-                data = read_zip_entry(z, name)
-                validate_png(data, expected)
-                seen[index].add(frame)
-                items[entry_format.format(frame)] = data
-                added += 1
-                break
-            else:
-                raise AssertionError(name)
+            index, frame, name_w, name_h = \
+                parse_attribute2x_name(name)
+            entry_format = PATTERNS[index][1]
+            assert frame in PATTERNS[index][2], \
+                f"속성풀 밖 프레임: {name}"
+            assert frame not in seen[index], name
+            ow, oh = original_sizes[index][frame]
+            assert (name_w, name_h) == (ow, oh), name
+            expected = (ow * 2, oh * 2)
+            data = read_zip_entry(z, name)
+            validate_png(data, expected)
+            seen[index].add(frame)
+            items[entry_format.format(frame)] = data
+            added += 1
     expected_seen = [pattern[2] for pattern in PATTERNS]
     assert added == 14 and seen == expected_seen, (added, seen)
     # 접두사 잔류 항목을 지우고 보고한다(72회차).

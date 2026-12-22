@@ -106,7 +106,10 @@ PAK를 읽어 해석했다. 파서는 `tools/dice_parse.py`, MapList 추출 결�
 - DMP 타일표에 없는 타일도 있음(betting, event, quizz, tax, doa 등).
 
 ### OBS / SPR
-- OBS/OBS2/OBS3 총 245개. 첫 u32는 애니메이션 수 추정이며,
+- OBS/OBS2/OBS3 총 245개. 첫 u32는 빈 896바이트 블록을
+  포함한 스프라이트 수이며(94회차 정정. 어긋나 보이던
+  8개 파일도 빈 블록을 세면 일치한다. 애니메이션 슬롯
+  수로 쓰지 않는다),
   오프셋 4부터 128바이트 헤더의 스프라이트가 이어진다.
   프레임 수는 헤더 @66 u16이다(SPRITE_DATA.md 확정 절과 동일.
   53회차 정정: 예전 "오프셋 64·서명 16바이트" 서술은 틀렸다).
@@ -207,3 +210,24 @@ CRD 효과 ID·TIS 타일 ID와 SPRITE_DATA.md의 OBS/SPR 구조는
   MD5 `3201d7cf0af5fdc2a047f91615850784` 그대로다. 베라모드
   ABL/0900 GS 꼬리 잔존은 빌더에서 지우게 고쳤으나 현재 pak
   항목은 재포장 전까지 옛 꼬리가 남는다.
+
+## 검수 83~96회차 자원 영역 적용 (2026-12-23, 로컬)
+
+- 필수 자원 기준을 앱이 실제로 읽는 접두사(CHR/ABL/CRD/
+  DMP/TIS/OBS/OBS2/OBS3/IMG/SND/SND2/SND3/Gif/Room)와
+  MapList.d1·CRD/CardList.ini·BGM 00~06·맵별 DMP/DMO/MVE로
+  맞췄다. Dialog/BNR/Map/Region/D1Region은 읽는 코드가
+  없어 필수에서 뺐고 pack_dice도 같은 기준을 요구한다.
+- pack/collect/extract 검증 강화: PNG 청크 내용·순서·
+  APNG 거부·Adam7/16비트 허용, GIF 디스크립터, BMP/MP3/
+  SND 본문, 항목 경로의 양방향·제로폭 문자와 대문자 자원
+  확장자 거부, 하드링크·숨김 파일·대소문자 폴더 충돌 거부,
+  해제 총량 256,000,000바이트 상한.
+- 나야트레이 공격음 SND/312.snd를 원본 SND2/2179에서
+  63탭 윈도 sinc 저역통과(컷오프 5kHz) 뒤 2배속으로 다시
+  만들었다(88회차 안티앨리어싱). dice.pak을 재포장했고
+  달라진 항목은 SND/312.snd뿐이다.
+- dice.pak 현재본은 1,030항목, 30,116,231바이트,
+  MD5 `d19313058c9d52a0bd8cdf0d2d6f39a5`이며
+  your_files/dice.pak도 같은 파일이다. 업로드·빌드는
+  하지 않았다.
