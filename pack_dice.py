@@ -133,7 +133,7 @@ CLIENT_ENTRIES = {
     # CardData/Setup도 지정 집합만 수집한다(84회차).
     # 여분 항목이 그대로 들어가 pak 지문이 바뀌지 않게.
     # 원본 CardData 97개·Setup 7개가 정확히 이 집합이다.
-    # 커스텀 chm_507/509는 add 도구가 따로 넣는다.
+    # 커스텀 chm_507/509/510은 add 도구가 따로 넣는다.
     "CardData.pak": CLIENT_REQUIRED["CardData.pak"],
     "MainFrame.pak": {"SnapLogo.gif", "Title.gif", "wallpaper.gif",
                       "Pannel.gif"},

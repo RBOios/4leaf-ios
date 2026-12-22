@@ -1373,7 +1373,7 @@ final class ArchiveStore: ObservableObject {
     // 실패 키 집합 상한(96회차). pak 교체 때만 비우면
     // 조작 pak에서 항목 수만큼 늘어날 수 있다.
     private func markFailedSprite(_ key: String) {
-        if markFailedSprite(key).inserted {
+        if failedSpriteKeys.insert(key).inserted {
             failedSpriteOrder.append(key)
         }
         while failedSpriteOrder.count > 512 {
@@ -1383,7 +1383,7 @@ final class ArchiveStore: ObservableObject {
     }
 
     private func markFailedUIImage(_ key: String) {
-        if markFailedUIImage(key).inserted {
+        if failedUIImageEntries.insert(key).inserted {
             failedUIImageOrder.append(key)
         }
         while failedUIImageOrder.count > 512 {
@@ -1641,9 +1641,9 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
             return cached
         }
         if failedChessmanNames.contains(name) { return nil }
-        // 커스텀 체스맨 507·509도 이름 조회에 닿게 한다
-        // (86회차).
-        let candidateIDs = Array(1...220) + [507, 509]
+        // 커스텀 체스맨 507·509·510도 이름 조회에 닿게
+        // 한다(86회차, 살라딘(3) 510 추가).
+        let candidateIDs = Array(1...220) + [507, 509, 510]
         // 소환 키퍼 이름으로 원본 CHR/OBS를 찾는다.
         // 정확 일치를 먼저 본다(79회차). 예전에는 접두
         // 일치가 앞질러 "마리아"가 CHR068 마리아애슬린으로
@@ -1868,6 +1868,8 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
         507: 507,
         // 나야트레이는 사용자가 준 얼굴 사진을 쓴다.
         509: 509,
+        // 살라딘(3)은 앞모습 원본 프레임 초상을 쓴다.
+        510: 510,
     ]
 
     // 플레이어 아바타. 양옆 패널은 체스맨 초상이 아니라 자기

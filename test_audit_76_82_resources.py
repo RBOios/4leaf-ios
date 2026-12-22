@@ -105,11 +105,11 @@ def main():
     # dice.pak 현재본 고정. 재포장 없음.
     path = pak_path()
     raw_pak = path.read_bytes()
-    assert len(raw_pak) == 30116231, len(raw_pak)
+    assert len(raw_pak) == 30159882, len(raw_pak)
     assert hashlib.md5(raw_pak).hexdigest() == \
-        "d19313058c9d52a0bd8cdf0d2d6f39a5"
+        "71cc93cae2fd7dc67bbac4e399e37946"
     items = read_4lpk(path)
-    assert len(items) == 1030
+    assert len(items) == 1034
     extracted = extracted_path()
 
     # 원본·현재본 전수 파싱이 새 검증에 걸리지 않는다.
@@ -133,7 +133,7 @@ def main():
     slot_total = sum(
         len(parse_animations(data)) for name, data in items.items()
         if name.split("/")[0] in ("OBS", "OBS2", "OBS3"))
-    assert slot_total == 2553, slot_total
+    assert slot_total == 2570, slot_total
     assert len(collect(extracted / "Dice")) == 724
     assert len(collect_client(extracted)) == 122
 

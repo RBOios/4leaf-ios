@@ -174,16 +174,16 @@ def main():
     assert "$0.kind == TimedEffect.Kind.fixedAttack" in engine
     assert "$0.kind == TimedEffect.Kind.fixedDefense" in engine
 
-    # dice.pak 현재본: 1,030항목·MD5. 못 찾으면 실패한다.
+    # dice.pak 현재본: 1,034항목·MD5. 못 찾으면 실패한다.
     pak_candidates = [HERE.parent / "dice.pak",
                       HERE.parents[1] / "dice.pak"]
     pak_path = next((c for c in pak_candidates if c.exists()), None)
     assert pak_path is not None, f"dice.pak 없음: {pak_candidates}"
     items = read_4lpk(pak_path)
-    assert len(items) == 1030, len(items)
-    assert pak_path.stat().st_size == 30_116_231
+    assert len(items) == 1034, len(items)
+    assert pak_path.stat().st_size == 30_159_882
     digest = hashlib.md5(pak_path.read_bytes()).hexdigest()
-    assert digest == "d19313058c9d52a0bd8cdf0d2d6f39a5", digest
+    assert digest == "71cc93cae2fd7dc67bbac4e399e37946", digest
     print("test_audit_52_64: 전부 통과")
 
 

@@ -231,3 +231,5 @@ CRD 효과 ID·TIS 타일 ID와 SPRITE_DATA.md의 OBS/SPR 구조는
   MD5 `d19313058c9d52a0bd8cdf0d2d6f39a5`이며
   your_files/dice.pak도 같은 파일이다. 업로드·빌드는
   하지 않았다.
+
+- dice.pak 현재본은 1,034항목, 30,159,882바이트, MD5 `71cc93cae2fd7dc67bbac4e399e37946`이다(2026-12-23 살라딘(3) CHR 510·OBS 510·초상 추가).
