@@ -585,8 +585,9 @@ def resume_after_keeper_victory(owner, resume,
                                 movement_start=False):
     """Swift resolveBattle 미러.
 
-    말판 몬스터에게 이기면 남은 이동을 0으로 만들어
-    그 자리에 착지 처리만 한다. DMO 배치 몬스터
+    말판 몬스터에게 이기면 남은 이동을 0으로 만들고
+    그 칸 타일 효과도 발동하지 않은 채 그 자리에 선다.
+    DMO 배치 몬스터
     (owner -1)와 상대가 소환한 키퍼(owner >= 0) 모두
     같다. 이동 시작 칸 전투는 굴린 칸을 아직 안 써서
     남은 이동을 잇고, 착지 전투(resume 없음)는 원래
@@ -619,6 +620,13 @@ def test_placed_monster_victory_stops_movement():
     engine = engine_path.read_text(encoding="utf-8")
     assert "상대가 소환해 말판에 세운 키퍼도" in engine
     assert ".owner == -1, resume != nil" not in engine
+    # 격파한 칸이 3칸 전진이어도 타일을 다시 발동하지
+    # 않는다(2026-12-22 로그: 좀비 격파 뒤 3칸 전진).
+    # movement 0 착지(land) 대신 afterLandMerge로 이어
+    # 합류·같은 칸 조우만 판정하고 턴을 마친다.
+    assert "keeperVictoryRest" in engine
+    assert ".afterLandMerge(player: attacker)" in engine
+    assert "그 칸 타일 효과도 발동하지 않은 채" in engine
 
 def opponent_battle(remaining, forced=False, peace=False,
                     arena=False, keeper=False):

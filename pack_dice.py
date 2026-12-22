@@ -25,6 +25,7 @@ import struct
 import tempfile
 import zlib
 import sys
+import unicodedata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -32,6 +33,13 @@ from extract_pak import read_pak  # noqa: E402
 
 MAGIC = b"4LPK"
 VERSION = 1
+
+# 앱 DiceArchive 상한과 같다(77회차). 이보다 큰 pak은
+# Python 왕복이 돼도 앱이 열지 못한다.
+MAX_ENTRIES = 10000
+MAX_NAME_BYTES = 256
+MAX_ENTRY_BYTES = 64_000_000
+MAX_PAK_BYTES = 200_000_000
 
 # zip 항목 하나의 해제 상한. 2x PNG와 frames.json은 수 MB
 # 수준이라 64MB면 충분하고, 조작된 zip의 무제한 해제를 막는다
@@ -86,6 +94,17 @@ def prune_prefix(items, prefix, expected_keys):
 # --client-dir를 줄 때만 들어간다. 없으면 앱이 기존 화면으로 폴백한다.
 # CardData: 체스맨 초상 chm_*.gif 전부. MainFrame: 로고/벽지 일부.
 # Registry: 치비 아바타 SAva 14종.
+# wanted=None인 CardData/Setup도 필수 항목을 검사한다
+# (82회차). CardData 원본 97개(chm_1~63, 101~123,
+# 125~135), Setup 원본 7개가 전부 있어야 한다.
+CLIENT_REQUIRED = {
+    "CardData.pak": {f"chm_{n}.gif" for n in
+                     list(range(1, 64)) + list(range(101, 124))
+                     + list(range(125, 136))},
+    "Setup.pak": {"Btn.gif", "Btn2.gif", "Dialog1.gif",
+                  "Dialog2.gif", "Dialog3.gif", "Dialog4.gif",
+                  "ScrollBar.GIF"},
+}
 CLIENT_ENTRIES = {
     "CardData.pak": None,  # 전부
     "MainFrame.pak": {"SnapLogo.gif", "Title.gif", "wallpaper.gif",
@@ -110,10 +129,12 @@ def _add_item(items, name, data):
     # 이름/폴더도 앱이 한쪽만 찾아 도달 불가 항목이 되므로
     # 함께 거부한다(70회차).
     assert name not in items, f"중복 항목: {name}"
-    folded = name.casefold()
-    assert all(existing.casefold() != folded
-               for existing in items), \
-        f"대소문자만 다른 중복 항목: {name}"
+    # NFC/NFD로만 다른 이름도 Swift String 정규화 동등성
+    # 때문에 앱이 중복으로 거부한다(77회차).
+    folded = unicodedata.normalize("NFC", name).casefold()
+    assert all(unicodedata.normalize("NFC", existing).casefold()
+               != folded for existing in items), \
+        f"대소문자/정규화만 다른 중복 항목: {name}"
     items[name] = data
 
 
@@ -126,6 +147,8 @@ def _validate_entry_name(name):
     원본의 .GIF/.BMP/.Dat 같은 일반 대문자 확장자는 그대로 둔다.
     """
     assert name and name == name.strip(), f"잘못된 엔트리 이름: {name!r}"
+    assert unicodedata.is_normalized("NFC", name), \
+        f"NFC가 아닌 엔트리 이름: {name!r}"
     assert all(ord(ch) >= 32 and ord(ch) != 127 for ch in name), \
         f"제어문자가 든 엔트리 이름: {name!r}"
     assert "/" not in name and "\\" not in name, \
@@ -148,6 +171,8 @@ def _validate_folder_name(name):
     """
     assert name and name == name.strip(), \
         f"잘못된 폴더 이름: {name!r}"
+    assert unicodedata.is_normalized("NFC", name), \
+        f"NFC가 아닌 폴더 이름: {name!r}"
     assert name not in (".", "..") and not name.startswith("."), \
         f"숨김/상위 폴더 이름: {name!r}"
     assert "/" not in name and "\\" not in name, \
@@ -185,10 +210,11 @@ def collect_client(client_dir: Path):
             if wanted is None or name in wanted:
                 found.add(name)
                 _add_item(items, f"{pak.stem}/{name}", data)
-        if wanted is not None:
-            missing = sorted(wanted - found)
-            assert not missing, \
-                f"{pak_name} 지정 항목 누락: {missing}"
+        required = wanted if wanted is not None \
+            else CLIENT_REQUIRED.get(pak_name, set())
+        missing = sorted(required - found)
+        assert not missing, \
+            f"{pak_name} 지정 항목 누락: {missing}"
     return items
 
 
@@ -207,6 +233,9 @@ def collect(dice_dir: Path):
         if p.is_file() and p.suffix.lower() == ".pak"
         and not p.name.startswith("."))
     for pak in paks:
+        # stem이 폴더명이 되므로 ' OBS.pak'처럼 거부될
+        # pak을 먼저 교체하지 않게 여기서 본다(80회차).
+        _validate_folder_name(pak.stem)
         for name, data in read_pak(pak):
             _validate_entry_name(name)
             _add_item(items, f"{pak.stem}/{name}", data)
@@ -253,6 +282,21 @@ def collect(dice_dir: Path):
 
 
 def pack(items, out: Path):
+    # 쓰기 전에 전부 검증한다(76·77회차). 예전에는
+    # read_4lpk가 거부할 pak(빈 집합·../evil·대소문자
+    # 중복·앱 상한 초과)을 먼저 써서 기존 pak을 교체했다.
+    assert items, "빈 항목 집합은 pack하지 않음"
+    assert len(items) <= MAX_ENTRIES, len(items)
+    seen = set()
+    for name, data in items.items():
+        _validate_item_path(name)
+        assert len(name.encode()) <= MAX_NAME_BYTES, name
+        folded = unicodedata.normalize("NFC", name).casefold()
+        assert folded not in seen, f"중복 항목: {name}"
+        seen.add(folded)
+        assert isinstance(data, (bytes, bytearray)), name
+        assert len(data) <= MAX_ENTRY_BYTES, \
+            f"항목이 너무 큼: {name} {len(data)}바이트"
     # 항목 순서를 여기서 정규화한다. 호출자가 정렬을 빠뜨려도
     # 같은 내용이면 같은 바이트 지문이 된다(59회차).
     items = dict(sorted(items.items()))
@@ -270,6 +314,7 @@ def pack(items, out: Path):
         offset += len(comp)
     payload = MAGIC + struct.pack("<II", VERSION, len(items)) \
         + index + body
+    assert len(payload) <= MAX_PAK_BYTES, len(payload)
     # 제자리 덮어쓰기 중단으로 기존 정상 pak이 잘리지
     # 않게 같은 폴더 임시 파일에 쓰고 원자적으로
     # 교체한다(48회차).
@@ -277,6 +322,10 @@ def pack(items, out: Path):
     # 옛 본으로 남지 않게 대상에 쓴다(69회차).
     if out.is_symlink():
         out = out.resolve()
+    # 기존 파일 권한을 승계한다(80회차). mkstemp 기본
+    # 0600으로 공유 환경의 0644/0660이 조용히 바뀌지 않게.
+    existing_mode = (out.stat().st_mode & 0o7777
+                     if out.exists() else None)
     out.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(
         dir=out.parent, prefix=out.name + ".", suffix=".tmp")
@@ -285,6 +334,8 @@ def pack(items, out: Path):
             f.write(payload)
             f.flush()
             os.fsync(f.fileno())
+        if existing_mode is not None:
+            os.chmod(tmp_name, existing_mode)
         os.replace(tmp_name, out)
     except BaseException:
         try:
@@ -332,8 +383,14 @@ def validate_png(data: bytes, expected_size=None):
         # 보조 청크 중복·미지 critical 청크는 PNG 규격
         # 위반이라 통과시키지 않는다(65회차). 현재 2x PNG
         # 171장은 IHDR/pHYs/sRGB/cHRM/gAMA/IDAT/IEND뿐이다.
+        # 청크 타입은 영문자 4개, 셋째 글자는 대문자
+        # (예약 비트)여야 한다(78회차).
+        assert all(65 <= c <= 90 or 97 <= c <= 122
+                   for c in kind) and 65 <= kind[2] <= 90, \
+            f"PNG 청크 타입 규격 위반 {kind!r}"
         if kind in (b"PLTE", b"tRNS", b"gAMA", b"cHRM",
-                    b"sRGB", b"pHYs"):
+                    b"sRGB", b"pHYs", b"iCCP", b"bKGD",
+                    b"tEXt", b"zTXt", b"iTXt"):
             assert kind not in seen_singletons, \
                 f"PNG {kind!r} 중복"
             seen_singletons.add(kind)
@@ -369,6 +426,21 @@ def validate_png(data: bytes, expected_size=None):
             assert color_type in (0, 2, 3), \
                 "PNG tRNS 허용 컬러타입 아님"
             assert trns is None, "PNG tRNS 중복"
+            # PLTE가 tRNS보다 앞이어야 한다(79회차).
+            if color_type == 3:
+                assert plte is not None, "PNG tRNS가 PLTE 앞에 있음"
+                assert 1 <= length <= len(plte) // 3, \
+                    "PNG tRNS 길이 오류"
+            elif color_type == 0:
+                # 빈 tRNS·비트깊이(8) 밖 투명값 거부(76회차).
+                assert length == 2 \
+                    and struct.unpack(">H", chunk)[0] <= 255, \
+                    "PNG tRNS 투명값 오류"
+            else:
+                assert length == 6 and all(
+                    value <= 255 for value in
+                    struct.unpack(">HHH", chunk)), \
+                    "PNG tRNS 투명값 오류"
             trns = chunk
         elif kind == b"IDAT":
             assert not idat_ended, "PNG IDAT가 연속이 아님"
@@ -386,11 +458,27 @@ def validate_png(data: bytes, expected_size=None):
             # 표시에는 영향이 없어 통일 강제는 하지 않는다
             # (56회차, pak 재포장 없음).
             assert not seen_idat or kind not in (
-                b"gAMA", b"cHRM", b"sRGB", b"pHYs"), \
+                b"gAMA", b"cHRM", b"sRGB", b"pHYs",
+                b"iCCP", b"bKGD"), \
                 f"PNG {kind!r}가 IDAT 뒤에 있음"
+            # gAMA/cHRM/sRGB/iCCP는 PLTE보다 앞, bKGD는
+            # PLTE 뒤여야 한다(79·80회차).
+            if kind in (b"gAMA", b"cHRM", b"sRGB", b"iCCP"):
+                assert plte is None, \
+                    f"PNG {kind!r}가 PLTE 뒤에 있음"
+            if kind == b"bKGD" and color_type == 3:
+                assert plte is not None, "PNG bKGD가 PLTE 앞에 있음"
             if kind == b"pHYs":
                 assert length == 9, "PNG pHYs 길이 오류"
                 assert chunk[8] in (0, 1), "PNG pHYs 단위 오류"
+                # 둘 다 0인 pHYs는 거부한다(80회차). 현재
+                # pak 72장은 (0,1,0)이라 한쪽 0은 허용한다.
+                ppux, ppuy = struct.unpack(">II", chunk[:8])
+                assert ppux or ppuy, "PNG pHYs 값 0"
+            elif kind == b"iCCP":
+                assert length >= 2, "PNG iCCP 길이 오류"
+            elif kind == b"bKGD":
+                assert length in (1, 2, 6), "PNG bKGD 길이 오류"
             elif kind == b"sRGB":
                 assert length == 1 and chunk[0] <= 3, \
                     "PNG sRGB 오류"
@@ -489,6 +577,8 @@ def read_4lpk(path: Path):
     assert len(raw) >= 12 and raw[:4] == MAGIC, "bad magic"
     version, count = struct.unpack_from("<II", raw, 4)
     assert version == VERSION, f"4LPK 버전 {version}"
+    assert 1 <= count <= MAX_ENTRIES, f"4LPK 항목 수 {count}"
+    assert len(raw) <= MAX_PAK_BYTES, len(raw)
     pos = 12
     entries = []
     seen = set()
@@ -496,8 +586,9 @@ def read_4lpk(path: Path):
         assert pos + 2 <= len(raw), "4LPK 인덱스 잘림"
         (nl,) = struct.unpack_from("<H", raw, pos)
         pos += 2
-        assert nl > 0 and pos + nl + 28 <= len(raw), \
-            "4LPK 인덱스 잘림"
+        assert 0 < nl <= MAX_NAME_BYTES \
+            and pos + nl + 28 <= len(raw), \
+            "4LPK 인덱스 잘림/이름 과대"
         try:
             name = raw[pos:pos + nl].decode("utf-8")
         except UnicodeDecodeError as exc:
@@ -508,8 +599,11 @@ def read_4lpk(path: Path):
             "<QQQI", raw, pos)
         pos += 28
         _validate_item_path(name)
-        assert name.casefold() not in seen, f"중복 항목: {name}"
-        seen.add(name.casefold())
+        folded = unicodedata.normalize("NFC", name).casefold()
+        assert folded not in seen, f"중복 항목: {name}"
+        seen.add(folded)
+        assert size <= MAX_ENTRY_BYTES, \
+            f"4LPK 항목 과대: {name} {size}바이트"
         entries.append((name, offset, csize, size, crc))
     index_end = pos
     # 데이터 구간은 인덱스 뒤부터 파일 끝까지 겹침·간격·

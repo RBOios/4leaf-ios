@@ -233,7 +233,7 @@ def test_swift_sources():
         "randomOnceKinds",
         "(0...3).contains(unit.jailedTurns)",
         "(0...32).contains(steps)",
-        "(0...15).contains(steps)",
+        "case .teleportMovement:",  # 79회차 생성 경로 없는 프레임 거부
         "engine.branchTeleport == true",
         "engine.pendingStepGaugeCharge == true",
         "context.attackTotal == context.defenseTotal",

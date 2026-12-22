@@ -49,7 +49,7 @@ def main():
     assert "frame.decodedPixelScale > 1" in app
     assert "portrait.scale > 1 ? .high : .none" in app
     # 8. 2x 치수 검증
-    assert "cgImage.width == original.width * 2" in app
+    assert "cgImage.width == expectedWidth * 2" in app  # 82회차 폴백
     assert "cgImage.width == 112, cgImage.height == 138" in app
     assert "expectedWidth: 20, expectedHeight: 22" in app
 
@@ -66,7 +66,7 @@ def main():
     assert "opponentArmedSelfDestruct" in engine
     assert "selfDestructBenefitsMe" in engine
     # 2. 자기 무장 체인지 + 반지
-    assert "!opponentEndsBattle, !armedChange," in engine
+    assert "!armedChange, !opponentEndsBattle," in engine  # 76회차 순서 변경
     # 3. 어빌리티 타일 마스크 점수
     assert "abilityTileBonus" in engine
     assert "mask.nonzeroBitCount" in engine

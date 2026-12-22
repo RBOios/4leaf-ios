@@ -22,6 +22,19 @@ from sprite_decode import parse_sprites  # noqa: E402
 EXPECTED = {0: (144, 206), 1: (114, 140)}
 # 원본 CRD 카드 22종 고정. pak에서 카드가 빠져도 기대
 # 집합이 함께 줄어 성공하지 않는다(60회차).
+def parse_card2x_name(name):
+    """카드 2x 파일명에서 (카드 ID, 프레임)을 뽑는다.
+
+    frame 토큰이 둘 이상이면 탐욕적 정규식이 뒤쪽을
+    채택하던 것을 막고 모호한 이름으로 거부한다(78회차).
+    """
+    tokens = re.findall(r"_frame([01])_", name)
+    assert len(tokens) == 1, f"frame 토큰 {len(tokens)}개: {name}"
+    m = re.match(r"(?:.*/)?(\d{4})_[^/]*_frame([01])_", name)
+    assert m, name
+    return m.group(1), int(m.group(2))
+
+
 EXPECTED_CARD_IDS = {
     "0008", "0009", "0010", "0011", "0012", "0013", "0014",
     "0015", "0016", "0017", "0026", "0028", "0029", "0030",
@@ -68,10 +81,7 @@ def main():
                     or "__MACOSX" in name \
                     or Path(name).name.startswith("._"):
                 continue
-            m = re.match(
-                r"(?:.*/)?(\d{4})_.*_frame([01])_", name)
-            assert m, name
-            card_id, frame = m.group(1), int(m.group(2))
+            card_id, frame = parse_card2x_name(name)
             assert card_id in EXPECTED_CARD_IDS, \
                 f"카드풀 밖 ID: {name}"
             assert (card_id, frame) not in seen, (

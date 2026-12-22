@@ -93,7 +93,7 @@ def main():
     # 6. AI 말 선택 경로 키퍼·폭탄
     assert "pathPenalty" in engine
     # 7. AI 아마게돈 여유
-    assert "var margin = players[player].team == nil" in engine  # 73회차 선두 기준 마진
+    assert "var margin = 3 + Int(((own.speed - opponent.speed)" in engine  # 80·81회차 속도 기반 마진
     # 8. 게이지 충전 대상 점수·액면
     assert "usableFillScore" in engine
     # 9. 날개·4칸 실제 착지 칸

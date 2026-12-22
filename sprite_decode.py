@@ -77,6 +77,19 @@ class Sprite:
         self.end_offset = end_offset
 
 
+def _is_empty_sprite_block(data, pos):
+    """896바이트 빈 스프라이트 블록인지 본다(80회차).
+
+    헤더 128바이트는 컬러키(@17) 외 전부 0이고 뒤에
+    팔레트 768바이트가 온다. 0xAB 쓰레기 블록을 건너뛰어
+    애니메이션 테이블을 찾지 않는다.
+    """
+    if pos < 0 or pos + 896 > len(data):
+        return False
+    header = data[pos:pos + HEADER_SIZE]
+    return not any(header[:17]) and not any(header[18:])
+
+
 def _parse_sprite_at(data, base):
     """base 위치의 스프라이트 하나를 파싱한다. 실패하면 None."""
     if base + HEADER_SIZE > len(data):
@@ -133,7 +146,8 @@ def parse_sprites(data):
         while True:
             sprite = _parse_sprite_at(data, pos)
             if sprite is None:
-                if sprites and _parse_sprite_at(data, pos + 896):
+                if sprites and _is_empty_sprite_block(data, pos) \
+                    and _parse_sprite_at(data, pos + 896):
                     pos += 896
                     continue
                 break
@@ -158,7 +172,8 @@ def parse_sprites(data):
         if sprite is None:
             # 896바이트 블록이 끼면 건너뛰어 다음을 찾는다
             # (1221/1256, Swift SpriteDecoder와 같은 규칙).
-            if sprites and _parse_sprite_at(data, pos + 896):
+            if sprites and _is_empty_sprite_block(data, pos) \
+                    and _parse_sprite_at(data, pos + 896):
                 pos += 896
                 continue
             break
@@ -179,6 +194,15 @@ def decode_frame(frame, palette):
     거부한다(75회차).
     """
     width, height = frame.width, frame.height
+    # 거대 RGBA 버퍼를 할당하기 전에 치수·팔레트부터
+    # 본다(77·78회차). 현재 pak 프레임 최대 478x320,
+    # 팔레트는 전부 768바이트다.
+    if not (0 < width <= 1024 and 0 < height <= 1024
+            and width * height <= 1_000_000):
+        raise ValueError(f"프레임 치수 과대: {width}x{height}")
+    if len(palette) != PALETTE_SIZE:
+        raise ValueError(
+            f"팔레트 길이 {len(palette)} != {PALETTE_SIZE}")
     rgba = bytearray(width * height * 4)
     data = frame.data
     if len(data) < 4:
@@ -383,9 +407,14 @@ def parse_animations(data):
     if not sprites:
         return []
     sprite_frame_counts = [len(s.frames) for s in sprites]
-    for start in (tail + n * 896 for n in range(9)):
+    for blocks in range(9):
+        # 건너뛰는 블록이 빈 스프라이트 형태인지 본다
+        # (80회차).
+        if any(not _is_empty_sprite_block(
+                data, tail + i * 896) for i in range(blocks)):
+            break
         parsed = _parse_animation_table(
-            data, start, sprite_frame_counts)
+            data, tail + blocks * 896, sprite_frame_counts)
         if parsed is not None:
             return parsed
     return []
@@ -394,7 +423,12 @@ def parse_animations(data):
 def write_png(path, width, height, rgba, scale=1):
     """표준 라이브러리만으로 RGBA PNG를 쓴다."""
     assert width > 0 and height > 0, (width, height)
-    assert scale >= 1, scale
+    assert isinstance(scale, int) and scale >= 1, scale
+    # scale 상한 없이 거대 RGBA를 할당하지 않는다
+    # (81회차). 출력 픽셀 64M 이하로 제한한다.
+    assert width * scale <= 20000 and height * scale <= 20000 \
+        and width * height * scale * scale <= 64_000_000, \
+        (width, height, scale)
     assert len(rgba) == width * height * 4, len(rgba)
     if scale > 1:
         scaled = bytearray(width * scale * height * scale * 4)

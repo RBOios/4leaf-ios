@@ -199,8 +199,19 @@ def main():
         assert read_4lpk(target) == {"MapList.d1": b"x"}
 
         # 66-12 read_4lpk 도달 불가 이름 거부.
+        # pack()이 먼저 거부하므로(76회차) 수동으로 만든다.
         bad_items = tmp / "bad4lpk.pak"
-        pack({"../evil.obs": b"x"}, bad_items)
+        expect_error(
+            lambda: pack({"../evil.obs": b"x"}, bad_items),
+            "pack ../ 이름")
+        assert not bad_items.exists()
+        name = b"../evil.obs"
+        comp = zlib.compress(b"x")[2:-4]
+        index = struct.pack("<H", len(name)) + name + struct.pack(
+            "<QQQI", 12 + 2 + len(name) + 28, len(comp), 1,
+            binascii.crc32(b"x") & 0xFFFFFFFF)
+        bad_items.write_bytes(
+            b"4LPK" + struct.pack("<II", 1, 1) + index + comp)
         expect_error(lambda: read_4lpk(bad_items), "4LPK ../ 이름")
 
         # 72-8 잔류 2X 제거.
@@ -335,7 +346,7 @@ def main():
         assert needle in sound, needle
     # CC121이 서스테인을 끝낸다.
     cc121 = sound[sound.index("case 121:"):]
-    assert "endSustained" in cc121[:600]
+    assert "endSustained" in cc121[:1200]  # 76회차 초기화 추가
 
     # 문서 정정.
     assert "30,116,308바이트" in dice_doc

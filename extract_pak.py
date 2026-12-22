@@ -133,8 +133,18 @@ def main():
     # 출력 폴더 계획과 잔류 파일 검사를 쓰기 전에 전부 한다.
     dest_dirs = {}
     if args.out:
+        # --out 자체가 파일이면 추출 도중 죽지 않게 먼저 본다.
+        if Path(args.out).exists() \
+                and not Path(args.out).is_dir():
+            raise ValueError(f"{args.out}: 출력 폴더가 파일임")
         used = set()
         for pak, _entries in loaded:
+            # ..pak/...pak의 stem '.'/'..'를 출력 폴더로
+            # 쓰면 의도 밖 위치에 추출된다(78회차).
+            if pak.stem in ("", ".", "..") \
+                    or pak.stem != pak.stem.strip():
+                raise ValueError(
+                    f"{pak}: 출력 폴더명으로 쓸 수 없는 stem")
             dest_dir = Path(args.out) / pak.stem
             if dest_dir in used:
                 dest_dir = Path(args.out) / (
@@ -151,6 +161,9 @@ def main():
             if dest_dir.is_symlink():
                 raise ValueError(
                     f"{dest_dir}: 심링크 출력 폴더는 지원하지 않음")
+            if dest_dir.exists() and not dest_dir.is_dir():
+                raise ValueError(
+                    f"{dest_dir}: 출력 폴더 자리에 파일이 있음")
             if dest_dir.exists() and any(dest_dir.iterdir()):
                 raise ValueError(
                     f"{dest_dir}: 기존 파일이 있어 추출 중단 "
@@ -162,17 +175,34 @@ def main():
     # 부분 성공이 남지 않게 한다(66·69회차).
     if args.catalog:
         catalog_path = Path(args.catalog)
-        if not catalog_path.parent.exists() \
-                or not catalog_path.parent.is_dir():
+        # 기존 디렉터리면 추출 뒤에야 실패해 부분 추출이
+        # 남는다(76회차).
+        if catalog_path.is_dir():
+            raise ValueError(
+                f"{catalog_path}: catalog가 디렉터리임")
+        resolved_catalog = catalog_path.resolve()
+        # 부모가 아직 없어도 --out 폴더 자체는 추출 때
+        # 만들어지므로 그 안 catalog는 허용한다(81회차).
+        parent_ok = catalog_path.parent.is_dir() or (
+            args.out and catalog_path.parent.resolve()
+            == Path(args.out).resolve())
+        if not parent_ok:
             raise ValueError(
                 f"{catalog_path}: catalog 부모 폴더 없음")
-        resolved_catalog = catalog_path.resolve()
         for pak in paks:
             if resolved_catalog == pak.resolve():
                 raise ValueError(
                     f"{catalog_path}: 입력 PAK를 덮을 수 없음")
         if args.out:
             for pak, entries in loaded:
+                # 추출 폴더 안에 catalog가 남으면 다음 실행이
+                # 잔류 파일로 중단된다(81회차).
+                dest_resolved = dest_dirs[pak].resolve()
+                if resolved_catalog == dest_resolved \
+                        or dest_resolved \
+                        in resolved_catalog.parents:
+                    raise ValueError(
+                        f"{catalog_path}: 추출 폴더 안 catalog")
                 for name, _ in entries:
                     dest = dest_dirs[pak] / name
                     if resolved_catalog == dest.resolve():

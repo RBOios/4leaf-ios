@@ -359,6 +359,13 @@ def load_frames(zip_path):
                     and not isinstance(value, bool), \
                     (key, value)
             assert entry["width"] > 0 and entry["height"] > 0, entry
+            # 작은 zip이 거대 RGBA로 해제되지 않게 픽셀
+            # 상한을 둔다(77회차). 실제 프레임 최대
+            # 130x148이다.
+            assert entry["width"] <= 1024 \
+                and entry["height"] <= 1024 \
+                and entry["width"] * entry["height"] \
+                <= 1_000_000, entry
             assert entry["id"] not in meta, \
                 f"frames.json 중복 id: {entry['id']}"
             meta[entry["id"]] = entry
@@ -380,11 +387,14 @@ def load_frames(zip_path):
                 == f"frame_{entry_id:03d}.png"]
             assert len(png_names) == 1, \
                 f"frame_{entry_id:03d}.png {len(png_names)}개"
-            image = Image.open(io.BytesIO(
-                read_zip_entry(archive, png_names[0]))
-            ).convert("RGBA")
-            assert image.size == (entry["width"], entry["height"]), \
+            # convert 전에 헤더 치수부터 본다. 메타가 작게
+            # 적혀 있어도 실제 PNG가 거대하면 RGBA 할당
+            # 전에 거부한다(77회차).
+            opened = Image.open(io.BytesIO(
+                read_zip_entry(archive, png_names[0])))
+            assert opened.size == (entry["width"], entry["height"]), \
                 png_names[0]
+            image = opened.convert("RGBA")
             frames[entry_id] = (image, entry["offset_x"],
                                 entry["offset_y"])
     return frames
@@ -647,10 +657,46 @@ def encode_frame(image, palette_index):
 
 
 def encode_obs(frames, slot_steps, slots=SLOTS):
+    # 빈 프레임·빈 슬롯·음수 길이는 파서가 거부하거나
+    # 애니메이션이 사라지는 OBS를 만들므로 먼저 막는다
+    # (76회차).
+    assert frames, "프레임 0개 OBS는 만들지 않음"
+    assert len(frames) <= 5000, len(frames)
+    assert slots, "슬롯 0개 OBS는 만들지 않음"
+    assert len(slot_steps) == len(slots), \
+        (len(slot_steps), len(slots))
+    for image, _ax, _ay in frames:
+        assert image.mode == "RGBA", image.mode
+        assert 0 < image.width <= 32767 \
+            and 0 < image.height <= 32767, image.size
+    for slot, (_, _, total, _, effects, sounds) in enumerate(slots):
+        steps = slot_steps[slot]
+        if total == -1:
+            # 빈 슬롯 규격: 레코드가 없어야 한다.
+            assert not steps and not effects and not sounds, slot
+            continue
+        assert total > 0, (slot, total)
+        assert steps, f"슬롯 {slot} 프레임 단계 없음"
+        for tick, duration, frame in steps:
+            assert 0 <= tick < total and duration > 0, \
+                (slot, tick, duration, total)
+            assert 0 <= frame < len(frames), (slot, frame)
+        for start, duration, effect, variant, dx, dy in effects:
+            assert 0 <= start < total and duration > 0, \
+                (slot, start, duration, total)
+            assert effect >= 0 and variant >= 0, (slot, effect)
+        for start, duration, sound in sounds:
+            assert 0 <= start < total and duration > 0, \
+                (slot, start, duration, total)
+            assert sound >= 0, (slot, sound)
     colors = sorted({pixel[:3]
                      for image, _, _ in frames
                      for pixel in image.getdata() if pixel[3]})
     assert len(colors) <= 255, len(colors)
+    # 실제 픽셀이 컬러키 마젠타와 같으면 앱에서만
+    # 투명해진다(80회차).
+    assert (252, 0, 252) not in colors, \
+        "컬러키 마젠타와 같은 실제 픽셀 색"
     palette_index = {color: i for i, color in enumerate(colors)}
     palette = bytearray()
     for color in colors:
@@ -689,6 +735,10 @@ def encode_obs(frames, slot_steps, slots=SLOTS):
         for start, duration, sound in sounds:
             records.append((start, duration, 1, sound, 9,
                             9, 9, 9, 9))
+        # 원본 OBS 레코드는 시작 틱 순이다(79회차).
+        # stable sort라 같은 틱의 프레임/효과/소리 순서는
+        # 만든 순서대로 유지된다.
+        records.sort(key=lambda record: record[0])
         out += struct.pack("<iI", total, len(records))
         for record in records:
             out += struct.pack("<9h", *record)

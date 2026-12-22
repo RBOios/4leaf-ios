@@ -168,7 +168,7 @@ final class DiceArchive {
         let version = data.u32(at: 4)
         guard version == 1 else { throw ArchiveError.unsupportedVersion(version) }
         let count = data.u32(at: 8)
-        guard count >= 0, count <= 10000, data.count <= 200_000_000 else {
+        guard count >= 1, count <= 10000, data.count <= 200_000_000 else {
             throw ArchiveError.truncated
         }
         var pos = 12
@@ -234,6 +234,11 @@ final class DiceArchive {
     // 규칙이다: ../·//·역슬래시·NUL·숨김·끝 공백 거부.
     private static func isValidEntryPath(_ name: String) -> Bool {
         if name.isEmpty || name.contains("\\") { return false }
+        // NFC가 아닌 이름은 Python pack 쪽과 같은 규칙으로
+        // 거부한다(77회차).
+        if name != name.precomposedStringWithCanonicalMapping {
+            return false
+        }
         let parts = name.split(separator: "/",
                                omittingEmptySubsequences: false)
         if parts.contains(where: { $0.isEmpty }) { return false }
@@ -265,12 +270,46 @@ final class DiceArchive {
             throw ArchiveError.truncated
         }
         let compressed = [UInt8](data[entry.offset..<(entry.offset + entry.compressedSize)])
-        var output = [UInt8](repeating: 0, count: entry.size)
-        // COMPRESSION_ZLIB는 zlib 래퍼가 아닌 raw deflate(RFC 1951)다.
-        let decoded = compression_decode_buffer(
-            &output, entry.size, compressed, compressed.count, nil, COMPRESSION_ZLIB)
-        guard decoded == entry.size else { throw ArchiveError.inflateFailed(name) }
-        let result = Data(output)
+        guard !compressed.isEmpty else {
+            throw ArchiveError.inflateFailed(name)
+        }
+        var output = [UInt8](
+            repeating: 0, count: max(1, entry.size))
+        // COMPRESSION_ZLIB는 zlib 래퍼가 아닌 raw deflate
+        // (RFC 1951)다. compression_decode_buffer는 소비한
+        // 입력 길이를 알려주지 않아 스트림 뒤 쓰레기를
+        // 통과시키므로 stream API로 끝까지 소비했는지
+        // 본다(78회차, Python read_4lpk와 같은 규칙).
+        var stream = compression_stream(
+            dst_ptr: nil, dst_size: 0,
+            src_ptr: nil, src_size: 0, state: nil)
+        guard compression_stream_init(
+            &stream, COMPRESSION_STREAM_DECODE,
+            COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK else {
+            throw ArchiveError.inflateFailed(name)
+        }
+        defer { compression_stream_destroy(&stream) }
+        var status = COMPRESSION_STATUS_ERROR
+        var produced = 0
+        var remaining = compressed.count
+        compressed.withUnsafeBufferPointer { src in
+            output.withUnsafeMutableBufferPointer { dst in
+                stream.src_ptr = src.baseAddress
+                stream.src_size = src.count
+                stream.dst_ptr = dst.baseAddress
+                stream.dst_size = entry.size
+                status = compression_stream_process(
+                    &stream,
+                    Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
+                produced = entry.size - stream.dst_size
+                remaining = stream.src_size
+            }
+        }
+        guard status == COMPRESSION_STATUS_END,
+              produced == entry.size, remaining == 0 else {
+            throw ArchiveError.inflateFailed(name)
+        }
+        let result = Data(output.prefix(entry.size))
         guard crc32(result) == entry.crc else { throw ArchiveError.crcMismatch(name) }
         return result
     }
@@ -299,20 +338,34 @@ enum DiceParser {
     static func parseMapList(_ data: Data) throws -> [MapInfo] {
         guard data.count >= 4 else { throw ArchiveError.truncated }
         let count = data.u32(at: data.count - 4)
-        guard count >= 0, count <= 1000,
+        // 맵 0개·중복 ID·분류 99는 Python parse_maplist와
+        // 같은 규칙으로 거부한다(79회차). 원본 25맵 ID
+        // 유일, 분류 0/1/2뿐이다.
+        guard count >= 1, count <= 1000,
               data.count == count * 1048 + 4 else {
             throw ArchiveError.parseFailed("MapList 크기 불일치")
         }
-        return (0..<count).map { i in
+        var seenIDs: Set<Int> = []
+        var maps: [MapInfo] = []
+        for i in 0..<count {
             let base = i * 1048
-            return MapInfo(
-                id: data.u32(at: base),
-                category: data.u32(at: base + 4),
+            let id = data.u32(at: base)
+            let category = data.u32(at: base + 4)
+            guard !seenIDs.contains(id),
+                  (0...2).contains(category) else {
+                throw ArchiveError.parseFailed(
+                    "MapList 중복 ID/분류 범위 초과")
+            }
+            seenIDs.insert(id)
+            maps.append(MapInfo(
+                id: id,
+                category: category,
                 name: cString(data, at: base + 8, length: 16),
                 descriptions: (0..<4).map {
                     cString(data, at: base + 24 + $0 * 256, length: 256)
-                })
+                }))
         }
+        return maps
     }
 
     static func parseMap(dmp: Data, dmo: Data) throws -> MapData {
@@ -320,8 +373,10 @@ enum DiceParser {
         let width = dmp.u32(at: 0)
         let height = dmp.u32(at: 4)
         let tileCount = dmp.u32(at: 272)
+        // 타일표 0개는 정상 맵이 아니다(82회차). 원본
+        // 25맵 타일 17~24종이다.
         guard width > 0, width <= 512, height > 0, height <= 512,
-              tileCount >= 0, tileCount <= 4096 else {
+              tileCount >= 1, tileCount <= 4096 else {
             throw ArchiveError.parseFailed("DMP 범위 초과")
         }
         var tiles: [TileType] = []
@@ -339,9 +394,17 @@ enum DiceParser {
         let cells = (0..<(width * height)).map {
             cString(dmp, at: gridOffset + $0 * 16, length: 16)
         }
+        // 타일표에 없는 셀 이름은 거부한다(82회차).
+        let tileNames = Set(tiles.map(\.name))
+        guard !tileNames.contains(""),
+              cells.allSatisfy({
+                  $0.isEmpty || tileNames.contains($0)
+              }) else {
+            throw ArchiveError.parseFailed("DMP 미등록 셀 이름")
+        }
         guard dmo.count >= 4 else { throw ArchiveError.truncated }
         let objectCount = dmo.u32(at: 0)
-        guard objectCount >= 0, objectCount <= 100000,
+        guard objectCount >= 1, objectCount <= 100000,
               dmo.count == 4 + objectCount * 16 else {
             throw ArchiveError.parseFailed("DMO 크기 불일치")
         }
@@ -350,6 +413,16 @@ enum DiceParser {
             return MapObject(
                 x: dmo.i32(at: base), y: dmo.i32(at: base + 4),
                 objectID: dmo.i32(at: base + 8), value: dmo.i32(at: base + 12))
+        }
+        // 지도 밖 DMO 배치는 거부한다(82회차). 원본
+        // 25맵 배치는 전부 지도 안이다.
+        guard objects.allSatisfy({
+            (0..<width).contains($0.x)
+                && (0..<height).contains($0.y)
+                && (1...10000).contains($0.objectID)
+                && (0...10000).contains($0.value)
+        }) else {
+            throw ArchiveError.parseFailed("DMO 배치 범위 초과")
         }
         return MapData(width: width, height: height, tiles: tiles,
                        cells: cells, objects: objects)
@@ -361,7 +434,11 @@ enum DiceParser {
             throw ArchiveError.parseFailed("MVE 크기 불일치")
         }
         let routeCount = mve.u32(at: 0)
-        guard routeCount > 0, routeCount <= 1024 else {
+        // 본경로 0노드·분기 총수 1·깨진 연결은 Python
+        // parse_mve와 같은 규칙으로 거부한다(79회차).
+        // 빈 본경로면 RouteGraph.start가 크래시한다.
+        guard routeCount > 0, routeCount <= 1024,
+              mve.u32(at: 4) == 0, mve.u32(at: 8) >= 1 else {
             throw ArchiveError.parseFailed("MVE 경로 수 범위 초과")
         }
         var pos = 12
@@ -371,9 +448,14 @@ enum DiceParser {
                 guard pos + 24 <= mve.count else {
                     throw ArchiveError.parseFailed("MVE 노드 부족")
                 }
+                let direction = mve.u32(at: pos)
                 let x = mve.u32(at: pos + 4)
                 let y = mve.u32(at: pos + 8)
-                guard x < map.width, y < map.height else {
+                let linkType = mve.u32(at: pos + 12)
+                guard [0, 1, 2, 3, 4, 5, 12, 13]
+                        .contains(direction),
+                      [0, 10, 11, 12, 14].contains(linkType),
+                      x < map.width, y < map.height else {
                     throw ArchiveError.parseFailed("MVE 좌표 범위 초과")
                 }
                 // 연결노드는 원본 값 그대로 둔다. 분기
@@ -384,24 +466,60 @@ enum DiceParser {
                 nodes.append(RouteNode(
                     x: x, y: y,
                     tile: TileKind(tileName: map.cells[y * map.width + x]),
-                    linkType: mve.u32(at: pos + 12),
+                    linkType: linkType,
                     linkRoute: mve.u32(at: pos + 16),
                     linkNode: mve.u32(at: pos + 20)))
                 pos += 24
             }
             return nodes
         }
-        var routes: [[RouteNode]] = [try takeNodes(mve.u32(at: 8))]
-        for _ in 1..<max(1, routeCount) {
+        let mainCount = mve.u32(at: 8)
+        var routes: [[RouteNode]] = [try takeNodes(mainCount)]
+        for routeIndex in 1..<max(1, routeCount) {
             guard pos + 32 <= mve.count else {
                 throw ArchiveError.parseFailed("MVE 분기 헤더 부족")
             }
+            let headerID = mve.u32(at: pos)
             let total = mve.u32(at: pos + 4)
+            let startNode = mve.u32(at: pos + 28)
+            // 분기 헤더 ID는 경로 인덱스, 총수는 최소 3,
+            // 시작 노드는 본경로 안이다(71·79회차).
+            guard headerID == routeIndex, total >= 3,
+                  startNode < mainCount else {
+                throw ArchiveError.parseFailed("MVE 분기 헤더 오류")
+            }
             pos += 32
-            routes.append(try takeNodes(max(0, total - 1)))
+            routes.append(try takeNodes(total - 1))
         }
         guard pos == mve.count else {
             throw ArchiveError.parseFailed("MVE 말미 불일치")
+        }
+        // 연결 대상이 실제 경로/노드인지 본다(79회차).
+        for route in routes {
+            for node in route
+            where [10, 11, 14].contains(node.linkType) {
+                guard routes.indices.contains(node.linkRoute)
+                else {
+                    throw ArchiveError.parseFailed(
+                        "MVE 연결 경로 범위 초과")
+                }
+                if node.linkType == 11 {
+                    guard node.linkRoute > 0,
+                          !routes[node.linkRoute].isEmpty else {
+                        throw ArchiveError.parseFailed(
+                            "MVE 분기 연결 오류")
+                    }
+                } else {
+                    let index = node.linkRoute > 0
+                        && node.linkNode > 0
+                        ? node.linkNode - 1 : node.linkNode
+                    guard routes[node.linkRoute].indices
+                            .contains(index) else {
+                        throw ArchiveError.parseFailed(
+                            "MVE 연결 노드 범위 초과")
+                    }
+                }
+            }
         }
         return RouteGraph(routes: routes)
     }
@@ -413,26 +531,38 @@ enum DiceParser {
     static func parseNodeDirections(mve: Data) -> [[Int]] {
         guard mve.count >= 12, mve.count % 4 == 0 else { return [] }
         let routeCount = mve.u32(at: 0)
-        guard routeCount > 0, routeCount <= 1024 else { return [] }
+        // 방향값·분기 총수·본경로 0을 parseRoutes와 같은
+        // 규칙으로 본다(81회차). 원본 dir {0-5,12,13}.
+        guard routeCount > 0, routeCount <= 1024,
+              mve.u32(at: 4) == 0, mve.u32(at: 8) >= 1
+        else { return [] }
         var pos = 12
         func takeDirections(_ count: Int) -> [Int]? {
             var out: [Int] = []
             for _ in 0..<count {
                 guard pos + 24 <= mve.count else { return nil }
-                out.append(mve.u32(at: pos))
+                let direction = mve.u32(at: pos)
+                guard [0, 1, 2, 3, 4, 5, 12, 13]
+                        .contains(direction) else { return nil }
+                out.append(direction)
                 pos += 24
             }
             return out
         }
-        guard let main = takeDirections(mve.u32(at: 8)) else {
+        let mainCount = mve.u32(at: 8)
+        guard let main = takeDirections(mainCount) else {
             return []
         }
         var routes = [main]
-        for _ in 1..<max(1, routeCount) {
+        for routeIndex in 1..<max(1, routeCount) {
             guard pos + 32 <= mve.count else { return [] }
+            let headerID = mve.u32(at: pos)
             let total = mve.u32(at: pos + 4)
+            let startNode = mve.u32(at: pos + 28)
+            guard headerID == routeIndex, total >= 3,
+                  startNode < mainCount else { return [] }
             pos += 32
-            guard let branch = takeDirections(max(0, total - 1))
+            guard let branch = takeDirections(total - 1)
             else { return [] }
             routes.append(branch)
         }
@@ -445,6 +575,20 @@ enum DiceParser {
             throw ArchiveError.parseFailed("CHR 크기 불일치")
         }
         func stat(_ index: Int) -> Int { data.u16(at: 448 + index * 2) }
+        // 능력치 범위를 본다(81회차). 원본 방어·공격
+        // 0~6·이동 0~2·지력 0~5·소환 0~221, 커스텀
+        // 나야트레이 이동 3·어빌리티 900/901까지 허용한다.
+        guard (0...6).contains(stat(2)),
+              (0...4).contains(stat(3)),
+              stat(4) <= 1000,
+              (0...6).contains(stat(6)),
+              (0...3).contains(stat(7)),
+              (0...221).contains(stat(8)),
+              (0...5).contains(stat(9)),
+              (0...4).contains(data.u32(at: 388)),
+              !cString(data, at: 196, length: 64).isEmpty else {
+            throw ArchiveError.parseFailed("CHR 능력치 범위 초과")
+        }
         return Chessman(
             id: id,
             name: cString(data, at: 196, length: 64),
@@ -479,11 +623,26 @@ enum DiceParser {
 
     // CardList.ini: u32 개수 + 16바이트 파일명들 + u32 개수.
     static func parseCardList(_ data: Data) -> [String] {
+        // 말미 개수·뒤 쓰레기·중복 파일명을 본다(78회차).
+        // 원본 344바이트, 머리/말미 21, 파일명 21종 유일,
+        // 전부 NNNN.crd 형식이다.
         guard data.count >= 8 else { return [] }
         let count = data.u32(at: 0)
-        guard count >= 0, count <= 10000,
-              data.count >= 4 + count * 16 else { return [] }
-        return (0..<count).map { cString(data, at: 4 + $0 * 16, length: 16) }
+        guard count >= 1, count <= 10000,
+              data.count == 4 + count * 16 + 4,
+              data.u32(at: data.count - 4) == count
+        else { return [] }
+        let names = (0..<count).map {
+            cString(data, at: 4 + $0 * 16, length: 16)
+        }
+        guard Set(names).count == names.count,
+              names.allSatisfy({ name in
+                  name.count == 8 && name.hasSuffix(".crd")
+                      && name.prefix(4).allSatisfy({
+                          $0.isASCII && $0.isNumber
+                      })
+              }) else { return [] }
+        return names
     }
 }
 
@@ -644,8 +803,10 @@ enum SpriteDecoder {
             else { break }
             layouts.append(layout)
             base = layout.endOffset
-            // 896바이트 블록이 끼면 건너뛰어 다음을 찾는다.
+            // 896바이트 빈 스프라이트 블록이 끼면 건너뛰어
+            // 다음을 찾는다. 블록 내용도 본다(80회차).
             if spriteLayout(in: data, at: base) == nil,
+               isEmptySpriteBlock(in: data, at: base),
                spriteLayout(in: data, at: base + 896) != nil {
                 base += 896
             }
@@ -654,9 +815,25 @@ enum SpriteDecoder {
     }
 
     // 첫 스프라이트의 프레임 수. 실패하면 0이다.
+    // spriteLayouts와 같은 컨테이너 우선 규칙을 쓴다
+    // (80회차). 예전에는 서명 위치를 먼저 봐 프레임
+    // 데이터 안 FAST 구간을 스프라이트로 오인했다.
     static func frameCount(in data: Data) -> Int {
-        guard let layout = spriteLayout(in: data) else { return 0 }
-        return layout.frameCount
+        spriteLayouts(in: data).first?.frameCount ?? 0
+    }
+
+    // 896바이트 빈 스프라이트 블록(헤더 128+팔레트 768).
+    // 헤더는 컬러키(@17) 외 전부 0이다(80회차).
+    private static func isEmptySpriteBlock(
+        in data: Data, at base: Int
+    ) -> Bool {
+        guard base >= 0, base + 896 <= data.count else {
+            return false
+        }
+        for i in 0..<128 where i != 17 {
+            if data[base + i] != 0 { return false }
+        }
+        return true
     }
 
     // OBS 꼬리 애니메이션 테이블을 슬롯 순서대로 파싱한다.
@@ -680,6 +857,14 @@ enum SpriteDecoder {
         // 다섯 개 이어진 뒤에 테이블이 온다. 한 개만
         // 건너뛰면 공격 효과/소리(2119/2195)를 잃는다.
         for blockCount in 0...8 {
+            // 건너뛰는 블록이 빈 스프라이트 형태인지 본다
+            // (80회차).
+            let blocksOK = (0..<blockCount).allSatisfy {
+                isEmptySpriteBlock(
+                    in: data,
+                    at: last.endOffset + $0 * 896)
+            }
+            if !blocksOK { break }
             if let parsed = parseAnimationTable(
                 in: data,
                 at: last.endOffset + blockCount * 896,
@@ -688,18 +873,6 @@ enum SpriteDecoder {
             }
         }
         return []
-    }
-
-    private static func spriteLayout(
-        in data: Data
-    ) -> (frameCount: Int, endOffset: Int)? {
-        for candidate in signaturePositions(in: data) + [4] {
-            if let layout = spriteLayout(
-                in: data, at: candidate) {
-                return (layout.frameCount, layout.endOffset)
-            }
-        }
-        return nil
     }
 
     private static func spriteLayout(
@@ -758,7 +931,16 @@ enum SpriteDecoder {
             // 몬스터 8종은 0틱으로 적혀 있다. 0을 오류로
             // 보면 애니메이션 표 전체가 버려져 공격 모션/
             // 효과/소리가 통째로 사라진다(원본 OBS 대조).
-            if totalTicks == -1 || totalTicks == 0 {
+            if totalTicks == -1 {
+                // -1은 빈 슬롯 규격이라 레코드가 있으면
+                // 테이블 전체를 거부한다(80회차, Python과
+                // 같은 규칙). 현재 pak 음수 슬롯 439개는
+                // 전부 레코드 0이다.
+                guard recordCount == 0 else { return nil }
+                result.append(SpriteAnimation(totalTicks: -1, steps: []))
+                continue
+            }
+            if totalTicks == 0 {
                 pos += recordCount * 18
                 result.append(SpriteAnimation(totalTicks: -1, steps: []))
                 continue
@@ -848,8 +1030,9 @@ enum SpriteDecoder {
                 matched = false
                 break
             }
+            // 가짜 서명 16개 뒤 진짜 스프라이트를 놓치지
+            // 않게 상한을 두지 않는다(79회차).
             if matched { positions.append(start) }
-            if positions.count >= 16 { break }
         }
         return positions
     }
@@ -1070,6 +1253,20 @@ final class ArchiveStore: ObservableObject {
                     "필수 자원이 빠진 dice.pak이야")
             }
             _ = try archive.entryData("CRD/CardList.ini")
+            // 필수 자원은 압축 해제·CRC까지 확인한 뒤에만
+            // 교체한다(80회차). 예전에는 존재만 봐 CHR CRC가
+            // 깨진 pak도 불러와졌다. 선택 자원(2x PNG,
+            // CardData/MainFrame/Registry/Setup)은 폴백이
+            // 있어 제외한다.
+            let optionalPrefixes = [
+                "CRD2X/", "CHM2X/", "AVA2X/", "ATTR2X/",
+                "CardData/", "MainFrame/", "Registry/",
+                "Setup/",
+            ]
+            for name in names where !optionalPrefixes.contains(
+                where: { name.hasPrefix($0) }) {
+                _ = try archive.entryData(name)
+            }
             // 검증 통과 뒤에야 옛 캐시를 비우고 교체한다.
             // 새 pak+옛 캐시 동시 보유 피크를 줄인다.
             self.imageCache = [:]
@@ -1176,8 +1373,16 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
         if let chessmenCache { return chessmenCache }
         guard let archive else { return [] }
         var result: [Chessman] = []
+        var seenIDs: Set<Int> = []
         for name in archive.entryNames where name.hasPrefix("CHR/") && name.hasSuffix(".chr") {
-            let id = Int(name.dropFirst(4).dropLast(4)) ?? 0
+            // CHR/NNNN.chr 정규형만 쓴다(79회차).
+            // CHR/1.chr·CHR/abc.chr가 ID 중복·0이 되지 않게.
+            let stem = name.dropFirst(4).dropLast(4)
+            guard stem.count == 4,
+                  stem.allSatisfy({ $0.isASCII && $0.isNumber }),
+                  let id = Int(stem), !seenIDs.contains(id)
+            else { continue }
+            seenIDs.insert(id)
             if let data = try? archive.entryData(name),
                let chessman = try? DiceParser.parseChessman(data, id: id),
                PartyRules.isSelectable(chessman) {
@@ -1214,13 +1419,20 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
             return cached
         }
         // 소환 키퍼 이름으로 원본 CHR/OBS를 찾는다.
-        // 마장기는 CHR 이름이 "마장기 test"라 정확히 같지
-        // 않으므로 앞부분 일치도 본다(낮은 CHR 번호부터라
-        // 원본 몬스터가 구세대 중복보다 먼저 잡힌다).
+        // 정확 일치를 먼저 본다(79회차). 예전에는 접두
+        // 일치가 앞질러 "마리아"가 CHR068 마리아애슬린으로
+        // 잡혔다. 마장기("마장기 test")처럼 정확히 같지
+        // 않은 경우만 접두 일치를 본다.
         for id in 1...220 {
             if let candidate = chessman(id: id),
-               candidate.name == name
-                || candidate.name.hasPrefix(name) {
+               candidate.name == name {
+                chessmanByNameCache[name] = candidate
+                return candidate
+            }
+        }
+        for id in 1...220 {
+            if let candidate = chessman(id: id),
+               candidate.name.hasPrefix(name) {
                 chessmanByNameCache[name] = candidate
                 return candidate
             }
@@ -1237,8 +1449,19 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
         if let archive {
             for name in archive.entryNames
             where name.hasPrefix("ABL/") && name.hasSuffix(".abl") {
-                let id = Int(name.dropFirst(4).dropLast(4)) ?? 0
-                if let data = try? archive.entryData(name), data.count >= 324 {
+                // ABL/NNNN.abl 정규형·중복·내부 ID(@256)를
+                // 본다(79회차). 원본 ABL 내부 ID는 파일명과
+                // 일치한다.
+                let stem = name.dropFirst(4).dropLast(4)
+                guard stem.count == 4,
+                      stem.allSatisfy({
+                          $0.isASCII && $0.isNumber
+                      }),
+                      let id = Int(stem), result[id] == nil
+                else { continue }
+                if let data = try? archive.entryData(name),
+                   data.count == 336 || data.count == 344,
+                   data.u32(at: 256) == id {
                     result[id] = cString(data, at: 260, length: 64)
                 }
             }
@@ -1454,23 +1677,40 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
         if failedSpriteKeys.contains(entry) { return nil }
         let original = objectFrame(objectID: 1187,
                                    frameIndex: index)
+        // 원본 OBS가 없어도 유효한 2x는 쓴다(82회차).
+        // 치수·앵커는 원본 OBS 1187 실측값으로 폴백한다.
+        let fallback: [(width: Int, height: Int,
+                        anchorX: Int, anchorY: Int)] = [
+            (75, 70, -37, -38), (66, 70, -33, -39),
+            (57, 70, -28, -36), (62, 70, -31, -36),
+            (64, 70, -32, -36), (69, 70, -34, -35),
+            (70, 70, -35, -38), (61, 70, -30, -36),
+            (56, 70, -28, -33), (55, 70, -30, -33),
+            (61, 70, -30, -34), (73, 70, -36, -35),
+            (66, 70, -33, -35), (53, 70, -26, -35),
+        ]
+        let expectedWidth = original?.width
+            ?? fallback[index].width
+        let expectedHeight = original?.height
+            ?? fallback[index].height
         guard let archive, archive.contains(entry),
               let data = try? archive.entryData(entry),
               let image = UIImage(data: data, scale: 2),
               let cgImage = image.cgImage,
-              let original,
               // 원본 정확히 2배인지 검사한다(47회차).
-              cgImage.width == original.width * 2,
-              cgImage.height == original.height * 2
+              cgImage.width == expectedWidth * 2,
+              cgImage.height == expectedHeight * 2
         else {
             failedSpriteKeys.insert(entry)
             return nil
         }
         let decoded = SpriteFrame(
-            width: original.width,
-            height: original.height,
-            anchorX: original.anchorX,
-            anchorY: original.anchorY,
+            width: expectedWidth,
+            height: expectedHeight,
+            anchorX: original?.anchorX
+                ?? fallback[index].anchorX,
+            anchorY: original?.anchorY
+                ?? fallback[index].anchorY,
             image: image, decodedPixelScale: 2)
         storeImageCache(key: entry, frame: decoded)
         return decoded
@@ -1542,9 +1782,18 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
         guard let archive,
               let listData = try? archive.entryData("CRD/CardList.ini")
         else { return [] }
+        var seenIDs: Set<Int> = []
         return DiceParser.parseCardList(listData).compactMap { file in
-            let id = Int(file.dropLast(4)) ?? 0
-            guard let data = try? archive.entryData("CRD/" + file) else { return nil }
+            // NNNN.crd 형식·중복 ID를 본다(82회차).
+            guard file.count == 8, file.hasSuffix(".crd"),
+                  file.prefix(4).allSatisfy({
+                      $0.isASCII && $0.isNumber
+                  }),
+                  let id = Int(file.dropLast(4)),
+                  !seenIDs.contains(id),
+                  let data = try? archive.entryData("CRD/" + file)
+            else { return nil }
+            seenIDs.insert(id)
             return DiceParser.parseCard(data, id: id)
         }
     }
@@ -1646,13 +1895,23 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
         guard (0..<4).contains(frame) else { return nil }
         let original = objectFrame(objectID: 1194,
                                    frameIndex: frame)
-        guard let original else { return nil }
+        // 원본 OBS가 없어도 유효한 2x는 쓴다(82회차).
+        // 치수·앵커는 원본 OBS 1194 실측값으로 폴백한다.
+        let fallback: [(width: Int, height: Int,
+                        anchorX: Int, anchorY: Int)] = [
+            (36, 36, -18, -21), (71, 32, -35, -16),
+            (57, 35, -28, -17), (42, 28, -21, -16),
+        ]
         return attribute2xFrame(
             entry: "ATTR2X/OBS1194_frame\(frame).png",
-            expectedWidth: original.width,
-            expectedHeight: original.height,
-            anchorX: original.anchorX,
-            anchorY: original.anchorY)
+            expectedWidth: original?.width
+                ?? fallback[frame].width,
+            expectedHeight: original?.height
+                ?? fallback[frame].height,
+            anchorX: original?.anchorX
+                ?? fallback[frame].anchorX,
+            anchorY: original?.anchorY
+                ?? fallback[frame].anchorY)
     }
 
     func tileFrame(file: String) -> SpriteFrame? {

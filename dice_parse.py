@@ -66,6 +66,9 @@ def parse_dmp(data: bytes):
     # 헤더는 W/H 포함 272바이트이고 @272의 N이 타일표
     # 첫 레코드 +0과 겹친다(69회차 정정).
     assert 1 <= w <= 512 and 1 <= h <= 512, (w, h)
+    # 타일표 0개·이름 없는 타일은 정상 맵이 아니다(78회차).
+    # 원본 25맵은 타일 17~24종, 셀은 전부 타일표 안이다.
+    assert n >= 1, n
     grid_off = 272 + n * 128 + 4
     assert len(data) == grid_off + w * h * 16, (len(data), grid_off, w, h)
     tiles = []
@@ -73,6 +76,10 @@ def parse_dmp(data: bytes):
         rec = data[272 + i * 128:272 + (i + 1) * 128]
         tiles.append({"file": cstr(rec[4:20]), "name": cstr(rec[68:84])})
     cells = [cstr(data[grid_off + i * 16:grid_off + (i + 1) * 16]) for i in range(w * h)]
+    tile_names = {t["name"] for t in tiles}
+    assert "" not in tile_names, tiles
+    assert all(not cell or cell in tile_names for cell in cells), \
+        "타일표에 없는 셀 이름"
     return {"width": w, "height": h, "tiles": tiles, "cells": cells}
 
 
@@ -81,9 +88,18 @@ def parse_dmo(data: bytes):
     assert len(data) >= 4, len(data)
     count = struct.unpack_from("<I", data)[0]
     assert len(data) == 4 + count * 16
-    return [dict(zip(("x", "y", "object_id", "value"),
-                      struct.unpack_from("<iiii", data, 4 + i * 16)))
-            for i in range(count)]
+    # 개수 0·음수 좌표·범위 밖 ID는 손상 배치다(77회차).
+    # 원본 25맵은 15~61개, x 0~38·y 0~28,
+    # object_id 1084~1250, value(CHR 번호) 105~155다.
+    assert count >= 1, count
+    objects = [dict(zip(("x", "y", "object_id", "value"),
+                         struct.unpack_from("<iiii", data, 4 + i * 16)))
+               for i in range(count)]
+    for obj in objects:
+        assert 0 <= obj["x"] <= 512 and 0 <= obj["y"] <= 512, obj
+        assert 1 <= obj["object_id"] <= 10000, obj
+        assert 0 <= obj["value"] <= 10000, obj
+    return objects
 
 
 def parse_mve(data: bytes):
@@ -95,7 +111,9 @@ def parse_mve(data: bytes):
     12=미확정(더미 타일), 14=분기 합류(연결경로/노드로 이동)."""
     assert len(data) % 4 == 0 and len(data) >= 12, len(data)
     ints = struct.unpack("<%dI" % (len(data) // 4), data)
-    route_count, _zero, main_count = ints[:3]
+    route_count, zero, main_count = ints[:3]
+    # 둘째 u32는 원본 25맵 전부 0이다(76회차).
+    assert zero == 0, zero
     # 경로 수 0·본경로 노드 0은 정상 맵이 아니다(55회차).
     assert route_count >= 1, route_count
     assert main_count >= 1, main_count
@@ -109,6 +127,10 @@ def parse_mve(data: bytes):
         for _ in range(count):
             d, x, y, link_type, link_route, link_node = ints[pos:pos + 6]
             pos += 6
+            # 방향·연결종류는 원본 분포 밖 값을 거부한다
+            # (76회차). dir {0-5,12,13}, link {0,10,11,12,14}.
+            assert d in (0, 1, 2, 3, 4, 5, 12, 13), d
+            assert link_type in (0, 10, 11, 12, 14), link_type
             # 분기 경로는 공유 시작 노드를 빼고 저장되지만
             # 워프(10)/합류(14) 연결노드는 공유 시작 포함
             # 전체 번호라 저장 배열 인덱스로 -1 한다.
@@ -192,6 +214,7 @@ def parse_chr(data: bytes):
     assert len(data) == 472
     return {
         "author": cstr(data[0:64]), "date": cstr(data[64:128]),
+        "version": cstr(data[128:192]),
         "name": cstr(data[196:260]), "obs_id": cstr(data[260:324]),
         "zodiac": cstr(data[324:388]),
         "flags": list(struct.unpack_from("<7I", data, 388)),
@@ -207,6 +230,21 @@ def parse_abl(data: bytes):
     u16 효과 타입@330, u32 보정량@332(Dice.dll 로더 확정).
     원본에 없는 크기는 거부한다(66·73·75회차)."""
     assert len(data) in (336, 344), len(data)
+    # 수치 범위를 본다(82회차). 원본 34개 gauge_cap
+    # 30~123·id 19~58, 커스텀 900/901(gauge 74/50)까지
+    # 허용하고 전부 0·999999·빈 이름은 거부한다.
+    gauge_cap = struct.unpack_from("<I", data, 252)[0]
+    abl_id = struct.unpack_from("<I", data, 256)[0]
+    correction = struct.unpack_from("<I", data, 332)[0]
+    assert 1 <= gauge_cap <= 1000, gauge_cap
+    assert 1 <= abl_id <= 10000, abl_id
+    assert correction <= 10000, correction
+    assert cstr(data[260:324]), "ABL 이름 없음"
+    duration, trigger = struct.unpack_from("<2H", data, 324)
+    effect_type = struct.unpack_from("<H", data, 330)[0]
+    # 원본 최대 duration 16390·trigger 96·effect 16407이다.
+    assert duration <= 20000 and trigger <= 1000 \
+        and effect_type <= 20000, (duration, trigger, effect_type)
     return {
         "size": len(data), "author": cstr(data[0:64]),
         "gauge_cap": struct.unpack_from("<I", data, 252)[0],
@@ -226,25 +264,37 @@ def parse_crd(data: bytes):
     (Swift 파서와 같은 오프셋, CRD 22장 전부 보유)."""
     # 짧은 입력에서 이름만 잘린 부분 결과를 정상으로
     # 돌려주지 않는다(66회차). 원본은 12,050x21·12,056x1이다.
-    assert len(data) >= 336, len(data)
+    # 원본 CRD 22장은 12,050x21·12,056x1뿐이다(82회차).
+    assert len(data) in (12050, 12056), len(data)
     result = {"size": len(data), "name": cstr(data[0:64]),
               "sprite": cstr(data[64:128]),
               "author": cstr(data[128:192])}
     result["category"], result["effect_id"], result["weight"] = \
         struct.unpack_from("<3I", data, 324)
+    # 원본 분류 {1,4,8,9,11}·효과 1~24·가중치 1~4다.
+    assert result["name"] and result["sprite"], result
+    assert result["category"] in (1, 4, 8, 9, 11), result
+    assert 1 <= result["effect_id"] <= 24, result
+    assert 1 <= result["weight"] <= 4, result
     return result
 
 
 def parse_tis(data: bytes):
     """대부분 12,341바이트. char[64] .spr 파일명@0, 작성자@64, 날짜@128,
     char[16] 타일 이름@256, u16 너비@272, u16 높이@274, u16 타일 ID@282."""
-    assert len(data) >= 284, len(data)
+    # 원본 TIS 32개 크기는 12341/12421/15647뿐이다(82회차).
+    assert len(data) in (12341, 12421, 15647), len(data)
     result = {"size": len(data), "sprite": cstr(data[0:64]),
               "author": cstr(data[64:128]), "date": cstr(data[128:192])}
     result["tile_name"] = cstr(data[256:272])
     result["width"], result["height"] = \
         struct.unpack_from("<2H", data, 272)
     result["tile_id"] = struct.unpack_from("<H", data, 282)[0]
+    # 원본 너비 0/145·높이 97·tile_id 0~123이다.
+    assert result["sprite"] and result["tile_name"], result
+    assert result["width"] in (0, 145), result
+    assert result["height"] == 97, result
+    assert result["tile_id"] <= 123, result
     return result
 
 
@@ -259,11 +309,14 @@ def main():
     # 출력이 입력 파일과 같으면 원본을 JSON으로 덮지
     # 않는다(71회차). 쓰기는 전부 파싱한 뒤 마지막에 한다.
     if args.maplist_json:
+        # 입력 6개만 막으면 같은 폴더 OBS.pak 등을 JSON으로
+        # 덮을 수 있어 입력 폴더 안 출력을 전부 막는다
+        # (76회차).
         out_resolved = Path(args.maplist_json).resolve()
-        for input_name in ("MapList.d1", "DMP.pak", "CHR.pak",
-                           "ABL.pak", "CRD.pak", "TIS.pak"):
-            assert out_resolved != (dice / input_name).resolve(), \
-                f"출력 경로가 입력 파일과 같음: {args.maplist_json}"
+        dice_resolved = dice.resolve()
+        assert out_resolved != dice_resolved \
+            and dice_resolved not in out_resolved.parents, \
+            f"출력 경로가 입력 폴더 안임: {args.maplist_json}"
     maps = parse_maplist((dice / "MapList.d1").read_bytes())
     print(f"MapList: {len(maps)} maps")
 
@@ -272,7 +325,10 @@ def main():
     for name in sorted(dmp_pak):
         if not name.endswith(".mve"):
             continue
-        if not name[:4].isdigit():
+        # isdigit은 유니코드 숫자(², 아랍-인도 숫자)도
+        # 통과시켜 int() 크래시·맵 ID 오인이 된다(77회차).
+        if not (len(name) >= 4 and name[:4].isascii()
+                and name[:4].isdigit()):
             print(f"{name}: 파일명 앞 4자가 숫자가 아니라 건너뜀")
             continue
         map_id = int(name[:4])

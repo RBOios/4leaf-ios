@@ -54,17 +54,43 @@ def successors(routes, ref):
     return []
 
 
+def warp_target(routes, ref):
+    """워프(link 10) 착지 도착 노드. 없으면 None."""
+    ri, i = ref
+    if not (0 <= ri < len(routes)
+            and 0 <= i < len(routes[ri]["nodes"])):
+        return None
+    nd = routes[ri]["nodes"][i]
+    if nd["link_type"] != 10:
+        return None
+    target = (nd["link_route"], nd["link_node"])
+    if 0 <= target[0] < len(routes) \
+            and 0 <= target[1] < len(routes[target[0]]["nodes"]):
+        return target
+    return None
+
+
 def goal_distances(routes, tiles):
     goals = [ref for ref, t in tiles.items() if t == "종료"]
     reverse = {}
+    warp_reverse = {}
     for ri, route in enumerate(routes):
         for i in range(len(route["nodes"])):
             for nxt in successors(routes, (ri, i)):
                 reverse.setdefault(nxt, []).append((ri, i))
+            # 워프는 착지하면 비용 없이 도착 칸으로 간다.
+            # 거리 계산에 0비용 간선으로 넣는다(81회차).
+            target = warp_target(routes, (ri, i))
+            if target is not None:
+                warp_reverse.setdefault(target, []).append((ri, i))
     dist = {g: 0 for g in goals}
     queue = deque(goals)
     while queue:
         cur = queue.popleft()
+        for prev in warp_reverse.get(cur, []):
+            if prev not in dist:
+                dist[prev] = dist[cur]
+                queue.appendleft(prev)
         for prev in reverse.get(cur, []):
             if prev not in dist:
                 dist[prev] = dist[cur] + 1
@@ -119,7 +145,11 @@ def simulate_game(tiles, routes, dist, rng, player_count,
                 # 상대 체스맨은 주사위 숫자가 상대 위치보다
                 # 크면 그냥 지나가고, 위치에 딱 맞게 착지할
                 # 경우에만 전투다. 배치 몬스터는 이 흉내에 없다.
+                # 워프 착지 뒤 도착 칸의 전투·감옥·전진도
+                # 이어서 처리한다(81회차). 워프 쌍 재발동은
+                # 막아 왕복하지 않는다.
                 lost = False
+                warped = False
                 while steps == 0:
                     # 같은 말판 판정은 좌표 기준이다. 합류
                     # 지점처럼 경로가 달라도 같은 칸이면 전투한다.
@@ -148,22 +178,61 @@ def simulate_game(tiles, routes, dist, rng, player_count,
                         break
                 if lost:
                     break
-                if steps == 0:
+                # steps가 0인 동안 착지 효과를 연쇄 처리한다.
+                while steps == 0:
                     tile = tiles[positions[player]]
                     nd = routes[positions[player][0]][
                         "nodes"][positions[player][1]]
-                    if nd["link_type"] == 10:
-                        positions[player] = (nd["link_route"],
-                                             nd["link_node"])
+                    if nd["link_type"] == 10 and not warped:
+                        target = warp_target(
+                            routes, positions[player])
+                        if target is None:
+                            break
+                        warped = True
+                        positions[player] = target
                         histories[player].append(positions[player])
                         if tiles[positions[player]] == "종료":
                             return round_no, player
+                        # 도착 칸 전투를 먼저 본다.
+                        opponents = [
+                            q for q in range(player_count)
+                            if q != player
+                            and coord(routes, positions[q])
+                            == coord(routes, positions[player])]
+                        if opponents:
+                            while True:
+                                attack = sum(
+                                    rng.randint(1, 6)
+                                    for _ in range(
+                                        rng.randint(1, 4)))
+                                defense = sum(
+                                    rng.randint(1, 6)
+                                    for _ in range(
+                                        rng.randint(1, 4)))
+                                if attack != defense:
+                                    break
+                            diff = abs(attack - defense)
+                            loser = (opponents[0]
+                                     if attack > defense
+                                     else player)
+                            if diff >= 7:
+                                positions[loser] = (0, 0)
+                                histories[loser] = [(0, 0)]
+                            else:
+                                retreat(loser, diff)
+                            if loser == player:
+                                lost = True
+                                break
+                        continue
                     elif tile == "3칸전진":
                         steps = 3
                     elif tile == "4칸전진":
                         steps = 4
                     elif tile == "감옥":
                         jailed[player] = 3
+                    break
+                if lost:
+                    break
     return None
 
 
