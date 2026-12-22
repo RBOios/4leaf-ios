@@ -48,7 +48,8 @@ def main():
     # 6. 속성 타일 이미 같은 맵 속성
     assert "mapAttribute != tileAttribute" in engine
     # 7. 게이지 충전 순간이동 막힘
-    assert "distance(of: unit) > 10" in engine
+    # 골 거리 대신 워프 반영 텔레포트 칸수로 본다.
+    assert "teleportSteps(of: unit) > 10" in engine
     # 8. 자동 잠금 복원
     assert "onChange(of: scenePhase)" in app
     assert app.count("isIdleTimerDisabled = true") >= 2
@@ -63,7 +64,8 @@ def main():
     assert "parents[2]" in read("test_cards_abilities.py")
     # 13. 도구 중복 이름
     assert "중복 항목" in read("pack_dice.py")
-    assert "중복 항목" in read("dice_parse.py")
+    # dice_parse는 extract_pak 판정을 위임받아 중복을 거부한다.
+    assert "from extract_pak import read_pak as _read_pak_entries" in read("dice_parse.py")
     assert "duplicate entry" in read("extract_pak.py")
     # 14. 2x 비PNG 건너뛰기
     for name in ("add_card2x.py", "add_avatar2x.py",
@@ -125,11 +127,14 @@ def main():
     # 20. extract_pak .PAK·같은 stem 분리
     extract = read("extract_pak.py")
     assert 'suffix.lower() == ".pak"' in extract
-    assert "used_dest_dirs" in extract
+    # 같은 stem은 부모 폴더 접두+번호로 갈라 쓴다.
+    assert "dest_dirs[pak] = dest_dir" in extract
+    assert "pak.parent.name" in extract
 
     # 51회차
     # 1. 서스테인 중 All Sound/Notes Off
-    assert "서스테인" in sound and "sustained = sustained.filter" in sound
+    assert "case 120, 123:" in sound
+    assert "sustained = sustained.filter {" in sound
     # 2. RULES 사운드 표
     rules = read("RULES.md")
     assert "| 주사위 | SND/3000.snd |" in rules
@@ -189,15 +194,19 @@ def main():
                     or "duplicate" in str(exc)
 
     # dice.pak 재포장 없음
+    # dice.pak은 4leaf/dice.pak이다(repo: HERE.parent,
+    # ios-port/tools: HERE.parents[1]). 못 찾으면 실패한다.
     pak_candidates = [HERE.parent / "dice.pak",
-                      HERE.parents[2] / "dice.pak"]
+                      HERE.parents[1] / "dice.pak"]
     pak_path = next((c for c in pak_candidates if c.exists()), None)
+    assert pak_path is not None, \
+        f"dice.pak 없음: {pak_candidates}"
     if pak_path is not None:
         items = read_4lpk(pak_path)
         assert len(items) == 1030
-        assert pak_path.stat().st_size == 30_116_487
+        assert pak_path.stat().st_size == 30_116_308
         digest = hashlib.md5(pak_path.read_bytes()).hexdigest()
-        assert digest == "0650c1de819caa6882ffe4c936d928e4", digest
+        assert digest == "3201d7cf0af5fdc2a047f91615850784", digest
     print("test_audit_49_51: 전부 통과")
 
 

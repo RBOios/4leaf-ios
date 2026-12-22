@@ -21,8 +21,8 @@ targets:
       properties:
         NSLocalNetworkUsageDescription: 같은 와이파이에서 기기끼리 방을 만들어 대전하는 데 써.
         NSBonjourServices:
-          - _4leaf-room._tcp
-          - _4leaf-room._udp
+          - _fourleaf-room._tcp
+          - _fourleaf-room._udp
         CFBundleDisplayName: 4LEAF
         CFBundleIcons:
           CFBundlePrimaryIcon:

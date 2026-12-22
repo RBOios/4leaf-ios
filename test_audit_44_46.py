@@ -10,7 +10,11 @@ from pack_dice import read_4lpk  # noqa: E402
 
 
 def read(name):
-    return (HERE / name).read_text(encoding="utf-8")
+    # repo/와 ios-port/tools/ 양쪽 배치에서 Swift·문서를 찾는다.
+    path = HERE / name
+    if not path.exists():
+        path = HERE.parents[1] / "repo" / name
+    return path.read_text(encoding="utf-8")
 
 
 def main():
@@ -39,7 +43,8 @@ def main():
     assert "keyingOutBrown" not in app
 
     # 46회차
-    assert "if spent > 0,\n                                   allyHere || onKeeperCell" in engine
+    # 시작 칸 착지 제외가 사이에 추가됐다.
+    assert "if spent > 0,\n                                   !graph.sameCell(\n                                       ref, graph.start),\n                                   allyHere || onKeeperCell" in engine
     assert "graphProvider" in multi
     assert "archiveStore.routeGraph" in multi
     assert "context.attackRolls.count <= 6" in engine
@@ -57,13 +62,20 @@ def main():
     assert ".upscaled2x()" not in app
 
     # dice.pak은 이번 적용에서 재포장하지 않았다(41~43 적용본 그대로).
-    pak_path = HERE.parent / "dice.pak"
+    # dice.pak은 4leaf/dice.pak이다. repo 배치에서는
+    # HERE.parent, ios-port/tools 배치에서는 HERE.parents[1]이다.
+    # 못 찾으면 조용히 건너뛰지 않고 실패한다(57회차 12번).
+    pak_candidates = [HERE.parent / "dice.pak",
+                      HERE.parents[1] / "dice.pak"]
+    pak_path = next((c for c in pak_candidates if c.exists()), None)
+    assert pak_path is not None, \
+        f"dice.pak 없음: {pak_candidates}"
     if pak_path.exists():
         items = read_4lpk(pak_path)
         assert len(items) == 1030
         digest = hashlib.md5(pak_path.read_bytes()).hexdigest()
-        assert digest == "0650c1de819caa6882ffe4c936d928e4", digest
-        assert len(pak_path.read_bytes()) == 30_116_487
+        assert digest == "3201d7cf0af5fdc2a047f91615850784", digest
+        assert len(pak_path.read_bytes()) == 30_116_308
     print("test_audit_44_46: 전부 통과")
 
 

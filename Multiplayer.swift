@@ -2406,7 +2406,10 @@ enum RoomPasswordKeychain {
 
 @MainActor
 final class RoomSession: NSObject, ObservableObject {
-    static let serviceType = "4leaf-room"
+    // Bonjour 서비스 타입은 첫 글자가 문자여야 한다. 숫자로
+    // 시작하는 "4leaf-room"은 광고·탐색이 시작 단계에서
+    // 실패해(didNotStart) 방이 서로 안 보였다.
+    static let serviceType = "fourleaf-room"
     // 오프라인 보드 화면이 관찰만 하고 쓰지 않는 빈 세션.
     static let inert = RoomSession()
 
@@ -2774,6 +2777,8 @@ final class RoomSession: NSObject, ObservableObject {
         settings.hasPassword = !hostPassword.isEmpty
         _ = makeSession()
         startAdvertiser()
+        GameLogStore.record(
+            "방 만들기 시작: 서비스 \(Self.serviceType) 방번호 \(roomNumber)")
         connection = .waiting
         rebuildParticipants()
         statusMessage = "방번호 \(roomNumber). 상대가 들어오길 기다리는 중이야. 같은 와이파이에 붙어 있어야 해."
@@ -2794,6 +2799,8 @@ final class RoomSession: NSObject, ObservableObject {
         browser.delegate = self
         self.browser = browser
         browser.startBrowsingForPeers()
+        GameLogStore.record(
+            "방 찾기 시작: 서비스 \(Self.serviceType)")
         connection = .browsing
         statusMessage = "방을 찾는 중이야. 상대 기기에서 방을 먼저 만들어줘."
     }
@@ -4997,7 +5004,10 @@ extension RoomSession: MCNearbyServiceAdvertiserDelegate {
         didNotStartAdvertisingPeer error: Error) {
         Task { @MainActor in
             guard advertiser === self.advertiser else { return }
-            self.statusMessage = "방을 열 수 없어. 로컬 네트워크 권한과 와이파이를 확인해줘."
+            let nsError = error as NSError
+            GameLogStore.record(
+                "방 광고 시작 실패: \(nsError.domain) \(nsError.code) \(nsError.localizedDescription)")
+            self.statusMessage = "방을 열 수 없어. 로컬 네트워크 권한과 와이파이를 확인해줘. (오류 \(nsError.code))"
         }
     }
 }
@@ -5045,6 +5055,8 @@ extension RoomSession: MCNearbyServiceBrowserDelegate {
             } else {
                 self.foundHosts.append(host)
             }
+            GameLogStore.record(
+                "방 발견: 방번호 \(host.roomNumber) 목록 \(self.foundHosts.count)개")
             // 게임 중 끊겼던 방이 다시 보이면 자동으로 붙는다.
             // 표시 이름이 아니라 roomID가 같을 때만이다.
             if self.inGame, self.wasDisconnectedInGame,
@@ -5066,12 +5078,34 @@ extension RoomSession: MCNearbyServiceBrowserDelegate {
                              didNotStartBrowsingForPeers error: Error) {
         Task { @MainActor in
             guard browser === self.browser else { return }
-            self.statusMessage = "방을 찾을 수 없어. 로컬 네트워크 권한과 와이파이를 확인해줘."
+            let nsError = error as NSError
+            GameLogStore.record(
+                "방 탐색 시작 실패: \(nsError.domain) \(nsError.code) \(nsError.localizedDescription)")
+            self.statusMessage = "방을 찾을 수 없어. 로컬 네트워크 권한과 와이파이를 확인해줘. (오류 \(nsError.code))"
         }
     }
 }
 
 // MARK: - 로비 화면
+
+// 입력칸은 흰 바탕에 검은 글자로 고정한다. 앱 전체가 다크
+// 모드라 roundedBorder 바탕이 검게 나오는데 글자까지 검정으로
+// 강제하면 방제·패스워드 입력이 안 보인다.
+private struct RoomInputField: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .textFieldStyle(.roundedBorder)
+            .foregroundStyle(.black)
+            .tint(.black)
+            .environment(\.colorScheme, .light)
+    }
+}
+
+private extension View {
+    func roomInputField() -> some View {
+        modifier(RoomInputField())
+    }
+}
 
 struct RoomLobbyView: View {
     @EnvironmentObject private var store: ArchiveStore
@@ -5382,7 +5416,7 @@ struct RoomLobbyView: View {
                             .frame(width: 118, alignment: .leading)
                     } else if session.role == .none {
                         TextField("내 이름", text: $deviceName)
-                            .textFieldStyle(.roundedBorder)
+                            .roomInputField()
                             .autocorrectionDisabled(true)
                             .font(.system(size: 13))
                             .frame(width: 118)
@@ -5401,10 +5435,9 @@ struct RoomLobbyView: View {
                 roomInfoRow(label: "방제") {
                     if session.role == .none || session.isHost {
                         TextField("방제", text: $roomTitle)
-                            .textFieldStyle(.roundedBorder)
+                            .roomInputField()
                             .autocorrectionDisabled(true)
                             .font(.system(size: 13))
-                            .foregroundStyle(.black)
                             .frame(width: 208)
                             .onSubmit { applyRoomFields() }
                     } else {
@@ -5450,10 +5483,9 @@ struct RoomLobbyView: View {
                         .frame(width: 92)
                         .controlSize(.small)
                         SecureField("패스워드", text: $roomPassword)
-                            .textFieldStyle(.roundedBorder)
+                            .roomInputField()
                             .autocorrectionDisabled(true)
                             .font(.system(size: 13))
-                            .foregroundStyle(.black)
                             .frame(width: 108)
                             .onSubmit { applyRoomFields() }
                     } else {
@@ -5621,15 +5653,13 @@ struct RoomLobbyView: View {
                         .padding(.vertical, 8)
                 }
                 TextField("방제·방장·방번호 검색", text: $roomSearch)
-                    .textFieldStyle(.roundedBorder)
+                    .roomInputField()
                             .autocorrectionDisabled(true)
                     .font(.system(size: 13))
-                    .foregroundStyle(.black)
                 SecureField("비공개 방 패스워드", text: $joinPassword)
-                    .textFieldStyle(.roundedBorder)
+                    .roomInputField()
                             .autocorrectionDisabled(true)
                     .font(.system(size: 13))
-                    .foregroundStyle(.black)
                 ForEach(session.filteredHosts(query: roomSearch)) { host in
                     Button {
                         session.join(host, password: joinPassword)
@@ -5827,10 +5857,9 @@ struct RoomLobbyView: View {
             .frame(maxHeight: .infinity)
             HStack(spacing: 8) {
                 TextField("채팅 입력", text: $chatText)
-                    .textFieldStyle(.roundedBorder)
+                    .roomInputField()
                             .autocorrectionDisabled(true)
                     .font(.system(size: 14))
-                    .foregroundStyle(.black)
                     .disabled(!session.isConnected)
                     .onSubmit { sendChat() }
                 Button("보내기") { sendChat() }

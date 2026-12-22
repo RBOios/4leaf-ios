@@ -11,7 +11,11 @@ from sprite_decode import parse_animations  # noqa: E402
 
 
 def read(name):
-    return (HERE / name).read_text(encoding="utf-8")
+    # repo/와 ios-port/tools/ 양쪽 배치에서 Swift·문서를 찾는다.
+    path = HERE / name
+    if not path.exists():
+        path = HERE.parents[1] / "repo" / name
+    return path.read_text(encoding="utf-8")
 
 
 def main():
@@ -28,7 +32,9 @@ def main():
     assert "humanAvatarIndices" in app
     assert "이전 사람" in app
     assert "fromRollStart: true" in engine
-    assert "MIRRORED_FRAMES = {18, 19, 20}" in nayatrei
+    # 41회차에 넣었던 대기 미리 거울상은 2026-12-22 실기기
+    # 사진으로 되돌렸다. 선공에서 후공 자세가 됐다.
+    assert "MIRRORED_FRAMES = set()" in nayatrei
 
     # 42회차
     assert "benefitTile" not in engine
@@ -46,7 +52,9 @@ def main():
     assert "ticks > 0 ? ticks : 24" in app
     assert "humanCount > 1" in engine
     assert "워프 출발 칸 조우" in engine
-    assert "역할 위치 전용" in engine
+    # 역할 위치가 맞지 않으면 발동 자체를 막는다.
+    assert "역할 위치가 맞지 않으면 효과가 참가 멤버에게" in engine
+    assert "guard unitState.members[0].id == member.id" in engine
     assert ".fixedAttack," in engine
     assert "curseExpectedLoss" in engine
     assert "case .arena:" in engine
@@ -62,7 +70,14 @@ def main():
     assert "1030항목, 30,116,487바이트" in ui
 
     # dice.pak 나야트레이 슬롯 15·16 별빛 제거, 14 유지
-    pak_path = HERE.parent / "dice.pak"
+    # dice.pak은 4leaf/dice.pak이다. repo 배치에서는
+    # HERE.parent, ios-port/tools 배치에서는 HERE.parents[1]이다.
+    # 못 찾으면 조용히 건너뛰지 않고 실패한다(57회차 12번).
+    pak_candidates = [HERE.parent / "dice.pak",
+                      HERE.parents[1] / "dice.pak"]
+    pak_path = next((c for c in pak_candidates if c.exists()), None)
+    assert pak_path is not None, \
+        f"dice.pak 없음: {pak_candidates}"
     if pak_path.exists():
         items = read_4lpk(pak_path)
         assert len(items) == 1030
@@ -73,7 +88,7 @@ def main():
         assert [r for r in anims[14].records
                 if r[2] == 2 and r[3] == 1118]
         digest = hashlib.md5(pak_path.read_bytes()).hexdigest()
-        assert digest == "0650c1de819caa6882ffe4c936d928e4", digest
+        assert digest == "3201d7cf0af5fdc2a047f91615850784", digest
     print("test_audit_41_43: 전부 통과")
 
 

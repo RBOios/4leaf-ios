@@ -620,9 +620,13 @@ ABL 34종, 체스맨 배정(42 ggg는 배정 없음)을 전수 대조했다.
 - 같은 와이파이에서 MultipeerConnectivity로 기기 2대를 직접 붙인다.
   서버는 쓰지 않는다. 한 기기가 방을 만들고(호스트, 광고),
   다른 기기가 목록에서 골라 들어간다(게스트, 탐색+초대).
-  서비스 타입은 `4leaf-room`이고, `project.yml`에
+  서비스 타입은 `fourleaf-room`이고, `project.yml`에
   `NSLocalNetworkUsageDescription`과 `NSBonjourServices`
-  (`_4leaf-room._tcp`/`_udp`)를 넣었다.
+  (`_fourleaf-room._tcp`/`_udp`)를 넣었다. Bonjour 서비스
+  타입은 첫 글자가 문자여야 해서, 숫자로 시작하던
+  `4leaf-room`은 광고·탐색이 시작 단계에서 실패해 방이
+  서로 안 보였다(2026-12-22 실기기). 양쪽 기기가 같은
+  빌드여야 방이 보인다.
 - 로비 화면은 사용자가 준 원작 방 화면 사진
   (`ios-port/references/room-screen.png`) 구성을 참고했다:
   PLAYER 목록(1P 호스트/2P 게스트/컴퓨터, 소환 수치, 팀

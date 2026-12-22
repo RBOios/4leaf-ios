@@ -6985,13 +6985,24 @@ struct BoardView: View {
             // 훨씬 빨라진다(빌드 #42 피드백).
             battleScreen?.attackingSide = side
             battleScreen?.attackStartedAt = Date()
-            // 원본 총 틱 그대로 재생한다. 효과 스폰이
+            // 원본 총 틱 그대로 재생한다. 효과 그림이
             // 부모보다 늦게 끝나면 그 끝까지 연장한다
             // (42·43회차). 27틱 하한은 두지 않는다.
+            // 효과 레코드 길이는 소리 길이까지 포함할 수
+            // 있어 그대로 기다리면 안 된다. 띰띰해_지연_
+            // OBS 1250 슬롯 12는 총 48틱인데 효과 1253
+            // 변이 2 레코드가 시작 18틱/길이 90틱이라
+            // 108틱(3.6초)까지 기다렸고, 효과 그림 자체는
+            // 변이 총 20틱이라 38틱에 끝났다. 공격 모션
+            // 뒤 주사위까지 딜레이가 생긴 원인이다
+            // (2026-12-22 실기기 보고).
             let attackRaw = Double(max(
                 battleAttackTotalTicks(battle, side: side),
                 battleEffectSteps(battle, side: side)
-                    .map { $0.start + $0.duration }.max() ?? 0))
+                    .map {
+                        $0.start
+                            + battleEffectVisualDuration($0)
+                    }.max() ?? 0))
                 / 30.0
             battleScreen?.attackDuration
                 = attackRaw * playbackSpeed
@@ -8651,6 +8662,28 @@ struct BoardView: View {
         return animations[12].totalTicks
     }
 
+    // 효과 스폰 레코드에서 그림이 실제로 보이는 길이.
+    // 레코드 길이는 효과 안 소리 길이까지 포함하는
+    // 경우가 있어(1253 변이 2: 레코드 90틱, 그림 총
+    // 20틱, 소리 2190 길이 90틱) 그림 총 틱과 레코드
+    // 길이 중 짧은 쪽까지만 보인다. 슬롯 12 효과
+    // 레코드 141건 전수 대조에서 레코드 끝이 부모
+    // 총 틱을 넘는 21건 중 9건이 이런 경우였고,
+    // 나머지 12건은 그림 끝도 부모보다 늦어 연장이
+    // 그대로 유지된다.
+    private func battleEffectVisualDuration(
+        _ step: SpriteAnimation.EffectStep
+    ) -> Int {
+        let animations = store.effectAnimations(
+            effectID: step.effectID)
+        guard animations.indices.contains(step.variant),
+              animations[step.variant].totalTicks > 0
+        else { return step.duration }
+        return min(
+            step.duration,
+            animations[step.variant].totalTicks)
+    }
+
     // 전투 롤 빛은 슬롯 13 선행 연출의 효과 레코드다.
     // 포즈 프레임은 battleFrameIndex/keeperFrameIndex가
     // 같은 단계에서 슬롯 13으로 재생한다. 전수 대조:
@@ -8711,7 +8744,13 @@ struct BoardView: View {
             ? animations[13].totalTicks : 0
         let step = battleGlowStep(
             battle, side: side, memberID: memberID)
-        let effectTicks = step.map { $0.start + $0.duration } ?? 0
+        // 효과 레코드 길이는 소리 길이까지 포함할 수
+        // 있어 그림 총 틱까지만 기다린다(1250과 같은
+        // 규칙. 1092 슬롯 13은 레코드 끝 32틱, 그림
+        // 끝 25틱이다).
+        let effectTicks = step.map {
+            $0.start + battleEffectVisualDuration($0)
+        } ?? 0
         // 레코드가 있으면 원본 틱 그대로다. 24틱 하한은
         // 레코드가 없을 때 전형값으로만 쓴다(43회차).
         let ticks = max(slotTicks, effectTicks)
@@ -9135,8 +9174,11 @@ struct BoardView: View {
     }
 
     // 공격 모션 중 이펙트 펑. 공격 슬롯 12의 종류 2 효과
-    // 레코드를 전부, 원본 시작 틱/길이/dx/dy 그대로 재생한다.
-    // 첫 레코드만 쓰거나 그린 원을 겹치면 원본과 달라진다.
+    // 레코드를 전부, 원본 시작 틱/dx/dy 그대로 재생한다.
+    // 길이는 그림 총 틱까지만이다. 레코드 길이를 그대로
+    // 쓰면 그림이 끝난 뒤 마지막 프레임이 얼어붙어 남는다
+    // (1250 효과 1253 변이 2). 첫 레코드만 쓰거나 그린
+    // 원을 겹치면 원본과 달라진다.
     @ViewBuilder
     private func battleAttackEffectView(
         _ battle: BattleScreenState, side: Int, now: Date
@@ -9151,7 +9193,8 @@ struct BoardView: View {
                         .enumerated()),
                     id: \.offset) { _, step in
                     if tick >= step.start,
-                       tick < step.start + step.duration {
+                       tick < step.start
+                           + battleEffectVisualDuration(step) {
                         battleEffectImage(
                             step: step,
                             localTick: tick - step.start,

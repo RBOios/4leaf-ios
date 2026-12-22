@@ -9,7 +9,7 @@ SpriteCode 1277 OBS(1277.obs) 원본 프레임만 주사위 OBS
   공격 모션 frame_031~035
   대기 정면 036, 037, 038, 037, 036 반복(숨쉬듯이)
   전투 옆모습 대기 018, 019, 020, 019, 018 반복
-  효과음은 흑태자 효과음을 빠르게 세 번
+  효과음은 마지막 갈퀴를 내밀 때 흑태자 효과음 한 번
   속성 소드, 이동 3, 공격 3, 방어 2, 지력 1, 삼각 주사위
   어빌리티: 상대보다 숫자가 낮게 나오면 한 번 더 굴림
 
@@ -27,21 +27,25 @@ SpriteCode 1277 OBS(1277.obs) 원본 프레임만 주사위 OBS
 붙여 체스맨에도 몬스터와 같은 구체 번쩍임이 나온다.
 어빌리티/승리는 앞 특수 동작 046~051이다.
 
-방향(41회차 검수 적용): 옆 대기 018~020 원본은 오른쪽을
-보는데 공격 031~035·패배 027은 왼쪽을 본다. 원본 체스맨
-옆 슬롯 규격은 왼쪽 보기이고 앱은 왼쪽 진영만 거울상으로
-뒤집으므로, 대기 018~020만 pak 변환 때 거울상으로 뒤집어
-양쪽 진영 모두 상대 쪽을 보게 한다. 걷기 021~026과 공격·
-패배는 원본 그대로다. 선행 연출은 손톱이 위로 솟는 017
-대신 옆 대기 018(거울상)을 쓴다.
+방향(2026-12-22 실기기 재정정): 옆 대기 018~020과 공격
+시작 031은 같은 후공(오른쪽 진영) 자세이고, 공격
+032~035는 왼쪽으로 찌른다. 앱은 선공(왼쪽 진영)만
+거울상으로 뒤집으므로 pak에는 원본 그대로 넣어야 선공은
+거울상, 후공은 원본 자세가 된다. 41회차에 대기 018~020만
+pak에서 미리 뒤집었더니 선공에서 앱이 또 뒤집어 후공
+자세가 됐고, 공격 시작 031과 몸 위치도 어긋났다. 걷기
+021~026과 공격·패배도 원본 그대로다. 선행 연출은 손톱이
+위로 솟는 017 대신 옆 대기 018을 쓴다.
 
 흑태자(CHR 170/OBS3 1267) 공격 슬롯 12는 효과
 OBS3 1273 변이 0/1/2를 15/39/60틱에 스폰하고,
 각 변이 내부 1틱에서 소리 2179가 한 번씩 난다.
-사용자 지정으로 나야트레이는 원본 2179를 2배속으로
-줄인 SND/312.snd를 공격 슬롯 4/8/12틱에 세 번
-빠르게 낸다. 새 소리는 원본 샘플만 시간축으로
-압축한 것이고 다른 소리를 가져오지 않는다.
+사용자 지정(2026-12-22)으로 나야트레이는 원본 2179를
+2배속으로 줄인 SND/312.snd를 마지막 갈퀴 frame_035가
+시작되는 공격 슬롯 12틱에 한 번만 낸다. frame_035는
+92x61, 앵커 (-90,-55)로 공격 프레임 중 왼쪽으로 가장
+길게 뻗는다. 새 소리는 원본 샘플만 시간축으로 압축한
+것이고 다른 소리를 가져오지 않는다.
 
 추가 항목:
   CHR/0509.chr          나야트레이 능력치
@@ -65,12 +69,13 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from add_veramod_awakened import encode_obs, put_cstring  # noqa: E402
+from add_veramod_awakened import (encode_obs, put_cstring,
+                                   load_pc_frames as _load_pc_frames)  # noqa: E402
 from pack_dice import pack, read_4lpk  # noqa: E402
 from sprite_decode import decode_frame, parse_animations, parse_sprites  # noqa: E402
 
 try:
-    from PIL import Image
+    from PIL import Image, ImageOps
 except ImportError as exc:  # pragma: no cover
     raise SystemExit("Pillow가 필요하다: pip install Pillow") from exc
 
@@ -84,7 +89,7 @@ GAUGE_CAP = 50
 SOURCE_ATTACK_SOUND = 2179
 ATTACK_SOUND = 312
 ATTACK_SOUND_SPEED = 2.0
-ATTACK_SOUND_TICKS = (4, 8, 12)
+ATTACK_SOUND_TICKS = (12,)
 
 # 슬롯: (프레임 단계 [(원본 프레임, 틱)], 효과, 소리).
 # 효과는 (시작, 길이, OBS ID, 변이, dx, dy),
@@ -120,8 +125,9 @@ SLOTS = [
     ([(18, 36)], [(0, 35, 1114, 0, -27, -55)], []),
     ([(36, 36)], [(0, 35, 1114, 0, -2, -45)], []),
     # 12 공격: 사용자 지정 frame_031~035 한 번만.
-    # 찌르기 035를 길게 유지하고, 흑태자 소리
-    # 2배속본을 4/8/12틱에 빠르게 세 번 낸다.
+    # 찌르기 035를 길게 유지하고, 마지막 갈퀴를
+    # 내미는 035 시작 12틱에만 흑태자 소리 2배속본을
+    # 한 번 낸다.
     ([(31, 3), (32, 4), (33, 2), (34, 3), (35, 15)],
      [], [(tick, 14, ATTACK_SOUND)
           for tick in ATTACK_SOUND_TICKS]),
@@ -145,64 +151,19 @@ SLOTS = [
 
 
 def load_pc_frames(path):
-    """PC게임 OBS 메인 스프라이트 프레임을 읽는다.
+    """PC게임 OBS 1277 메인 스프라이트 프레임(57개)을 읽는다.
 
-    0508과 같은 컨테이너 구조다. 파일 헤더의 스프라이트
-    표 첫 항목이 메인 스프라이트 오프셋이고, 그 뒤에
-    프레임 수·최대 ID·팔레트 768바이트·프레임 표
-    (id u16 + 절대 오프셋 u32)가 이어진다. 프레임
-    헤더는 id u16/데이터 크기 u32/너비·높이·앵커X·
-    앵커Y i16이며 픽셀 RLE는 주사위 OBS와 같은
-    구간 형식이다.
-    반환값은 프레임 ID -> (이미지, 앵커X, 앵커Y)다.
+    컨테이너 구조와 범위 검증은 add_veramod_awakened의
+    공용 로더와 같다(64회차). 반환값은 프레임 ID ->
+    (이미지, 앵커X, 앵커Y)다.
     """
-    data = Path(path).read_bytes()
-    sprite_count = struct.unpack_from("<H", data, 2)[0]
-    assert sprite_count >= 1, path
-    _, sprite_offset = struct.unpack_from("<HI", data, 6)
-    _, frame_count, max_id = struct.unpack_from(
-        "<HHH", data, sprite_offset)
-    assert frame_count == 57 and max_id == 56, \
-        (frame_count, max_id)
-    palette = data[sprite_offset + 7:sprite_offset + 7 + 768]
-    table = sprite_offset + 7 + 768
-    frames = {}
-    for index in range(frame_count):
-        frame_id, offset = struct.unpack_from(
-            "<HI", data, table + index * 6)
-        header_id, size, width, height, anchor_x, anchor_y = \
-            struct.unpack_from("<HIhhhh", data, offset)
-        assert header_id == frame_id
-        payload = data[offset + 14:offset + 14 + size]
-        segments, cursor = struct.unpack_from("<HH", payload, 0)
-        image = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-        pixels = image.load()
-        pos = 4
-        for segment in range(segments):
-            count = payload[pos] * 4 + payload[pos + 1]
-            pos += 2
-            if count == 0:
-                break
-            for j in range(count):
-                y, x = divmod(cursor + j, 640)
-                color = payload[pos + j]
-                if 0 <= x < width and 0 <= y < height:
-                    pixels[x, y] = (
-                        *palette[color * 3:color * 3 + 3], 255)
-            pos += count
-            cursor += count
-            if segment < segments - 1:
-                cursor += struct.unpack_from(
-                    "<H", payload, pos)[0]
-                pos += 2
-        frames[frame_id] = (image, anchor_x, anchor_y)
-    return frames
+    return _load_pc_frames(path, 57, 56)
 
 
-# 옆 대기 018~020만 거울상 변환한다(41회차). 원본은
-# 오른쪽 보기라 그대로 넣으면 양쪽 진영 모두 바깥을 보고
-# 공격·패배 때만 상대 쪽으로 뒤집힌다.
-MIRRORED_FRAMES = {18, 19, 20}
+# 거울상 변환하는 프레임은 없다. 원본 018~020은 후공
+# 자세이고 앱이 선공만 뒤집으므로, pak에서 미리 뒤집으면
+# 선공이 후공 자세로 나온다(2026-12-22 실기기 사진).
+MIRRORED_FRAMES = set()
 
 
 # 어빌리티/승리(046~051)는 원본 프레임 바닥 오프셋이
@@ -373,7 +334,10 @@ def build_abl(items):
 
 def build_portrait(face_path):
     """준 얼굴 사진을 기존 초상 크기 56x69 GIF로 바꾼다."""
-    image = Image.open(face_path).convert("RGB")
+    # EXIF 회전을 먼저 반영해야 사진이 옆으로 잘리지 않는다
+    # (62회차).
+    with Image.open(face_path) as opened:
+        image = ImageOps.exif_transpose(opened).convert("RGB")
     # 56:69 비율로 가운데를 잘라 얼굴이 찌그러지지 않게 한다.
     target_ratio = 56 / 69
     width, height = image.size

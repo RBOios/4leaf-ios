@@ -357,7 +357,8 @@ def main():
     # 1277 원본 프레임만 쓰고, 공격 031~035, 대기 정면
     # 036~038, 전투 옆 대기 018~020을 오르락내리락
     # 반복해 숨쉬듯이 보인다. 효과음은 흑태자 2179
-    # 원본을 2배속으로 줄인 312를 빠르게 세 번 낸다.
+    # 원본을 2배속으로 줄인 312를 마지막 갈퀴
+    # frame_035 시작 12틱에 한 번만 낸다.
     from add_nayatrei import (
         ABILITY_ID as NAYA_ABILITY_ID, ATTACK_SOUND,
         ATTACK_SOUND_SPEED, ATTACK_SOUND_TICKS,
@@ -377,19 +378,19 @@ def main():
           [frame for frame, _ in NAYA_SLOTS[3][0]] == list(range(3, 9))
           and [frame for frame, _ in NAYA_SLOTS[4][0]] == list(range(21, 27))
           and [frame for frame, _ in NAYA_SLOTS[5][0]] == list(range(39, 45)))
-    # 옆 대기 018~020만 거울상 변환한다(41회차).
-    # 공격·패배와 같은 왼쪽 보기 규격으로 맞춘다.
+    # 옆 대기 018~020은 공격 시작 031과 같은 후공 자세라
+    # pak에서 미리 뒤집지 않는다. 앱이 선공만 뒤집어야
+    # 선공은 거울상, 후공은 원본 자세가 된다.
     # 027은 고개를 푹 숙이는 자세라 걷기에서 뺐다.
-    check("나야트레이 옆 대기만 거울상 변환",
-          MIRRORED_FRAMES == {18, 19, 20})
-    check("나야트레이 공격 031~035+흑태자 소리 빠르게 세 번",
+    check("나야트레이 옆 대기 미리 거울상 변환 없음",
+          MIRRORED_FRAMES == set())
+    check("나야트레이 공격 031~035+마지막 갈퀴 소리 한 번",
           [frame for frame, _ in NAYA_SLOTS[12][0]] == list(range(31, 36))
           and SOURCE_ATTACK_SOUND == 2179
           and ATTACK_SOUND == 312
           and ATTACK_SOUND_SPEED == 2.0
-          and ATTACK_SOUND_TICKS == (4, 8, 12)
-          and NAYA_SLOTS[12][2] == [(4, 14, 312), (8, 14, 312),
-                                    (12, 14, 312)]
+          and ATTACK_SOUND_TICKS == (12,)
+          and NAYA_SLOTS[12][2] == [(12, 14, 312)]
           and [t for _, t in NAYA_SLOTS[12][0]] == [3, 4, 2, 3, 15]
           and NAYA_SLOTS[13][0] == [(18, 24)])
     naya_frames = load_pc_frames(

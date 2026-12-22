@@ -24,16 +24,28 @@ def read(name):
 def test_project_config():
     yml = read("project.yml")
     swift = read("Multiplayer.swift")
-    assert 'serviceType = "4leaf-room"' in swift
-    assert "_4leaf-room._tcp" in yml and "_4leaf-room._udp" in yml
+    assert 'serviceType = "fourleaf-room"' in swift
+    assert "_fourleaf-room._tcp" in yml and "_fourleaf-room._udp" in yml
     assert "NSLocalNetworkUsageDescription" in yml
     assert "NSBonjourServices" in yml
     assert "path: Multiplayer.swift" in yml
     assert "MultipeerConnectivity.framework" in yml
-    # 서비스 타입 규칙: 1~15자, 소문자/숫자/하이픈
-    service = "4leaf-room"
+    # 서비스 타입 규칙: 1~15자, 소문자/숫자/하이픈, 첫 글자는
+    # 문자여야 한다. 숫자로 시작하면 광고·탐색이 시작 단계에서
+    # 실패해 방이 서로 안 보인다(실기기 확인).
+    service = "fourleaf-room"
     assert 1 <= len(service) <= 15
+    assert service[0].isalpha()
     assert all(c.islower() or c.isdigit() or c == "-" for c in service)
+    # 입력칸은 흰 바탕·검은 글자 고정(roomInputField). 다크 모드
+    # 검은 바탕에 검은 글자면 방제·패스워드 입력이 안 보인다.
+    assert swift.count(".roomInputField()") >= 6
+    assert "environment(\\.colorScheme, .light)" in swift
+    # 방 광고·탐색 시작/실패/발견은 진단 로그에 남긴다.
+    for marker in ("방 만들기 시작", "방 찾기 시작",
+                   "방 광고 시작 실패", "방 탐색 시작 실패",
+                   "방 발견"):
+        assert marker in swift, marker
 
 
 def test_protocol_surface():

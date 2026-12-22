@@ -1476,6 +1476,38 @@ def test_battle_participants_remain_on_board():
     assert "defeatedKeeperIDsDuringPlayback.contains(keeper.id)" in app
 
 
+def test_attack_wait_uses_effect_visual_ticks():
+    # 띰띰해_지연_ OBS 1250 슬롯 12는 총 48틱인데
+    # 효과 1253 변이 2 레코드가 시작 18틱/길이 90틱이라
+    # 레코드 끝까지 기다리면 공격 모션 뒤 주사위까지
+    # 60틱(2초) 딜레이가 생긴다. 효과 그림은 변이
+    # 총 20틱이라 38틱에 끝난다(2026-12-22 실기기).
+    parent_total = 48
+    record_start, record_duration = 18, 90
+    effect_total = 20
+    visual = min(record_duration, effect_total)
+    assert max(parent_total, record_start + visual) == 48
+    assert record_start + record_duration == 108
+    app = _swift_source("FourLeafApp.swift")
+    if app is None:
+        return
+    assert "battleEffectVisualDuration" in app
+    attack = app.split("let attackRaw")[1].split(
+        "playBattleAttackSound")[0]
+    assert "battleEffectVisualDuration($0)" in attack
+    assert "$0.duration" not in attack
+    effect_view = app.split(
+        "private func battleAttackEffectView")[1].split(
+        "private func battleDeathProgress")[0]
+    assert "battleEffectVisualDuration(step)" in effect_view
+    assert "step.start + step.duration" not in effect_view
+    helper = app.split(
+        "private func battleEffectVisualDuration")[1].split(
+        "private func battleGlowStep")[0]
+    assert "min(" in helper
+    assert "animations[step.variant].totalTicks" in helper
+
+
 if __name__ == "__main__":
     test_move_fade()
     test_gap_fade_coalesces_dummy_connector()
@@ -1511,5 +1543,6 @@ if __name__ == "__main__":
     test_guard_trailing_closure_compiles()
     test_chessman_switch_via_ability_slot()
     test_battle_participants_remain_on_board()
+    test_attack_wait_uses_effect_visual_ticks()
     print("test_battle_walk: 전부 통과")
 
