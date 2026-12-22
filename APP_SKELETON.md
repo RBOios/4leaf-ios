@@ -2709,3 +2709,4 @@ MD5 `cb63aa54874674d8d7dfae5aa21a9348` 그대로다.
 - #109 이후 로컬 수정(배치 몬스터·소환 키퍼 격파 후 그 칸 타일 효과 미발동, afterLandMerge) 함께 포함.
 - 테스트 17개 repo·ios-port/tools 양쪽 통과. dice.pak 재포장 없음(1,030항목, 30,116,308바이트, MD5 3201d7cf0af5fdc2a047f91615850784).
 - 빌드 #110 실패 수정(로컬): `compression_stream`의 `dst_ptr`/`src_ptr`는 non-optional 포인터라 nil 초기화가 컴파일되지 않았다. 실제 입출력 버퍼의 `withUnsafeBufferPointer` 안에서 그 포인터로 스트림을 만들어 초기화·처리·파괴하도록 바꿨다. 업로드·빌드는 하지 않았다.
+- 빌드 #111 `MapList.d1` 압축 해제 실패 수정(로컬): 원본 `Dice/MapList.d1`와 dice.pak 항목은 26,204바이트로 완전히 같고(MD5 `52684179cf5fc19aa98ae04e6d136f0d`) Python `read_4lpk`로도 정상 해제됐다. 원인은 `compression_stream_init`이 구조체를 초기화하는데 입출력 포인터·크기를 생성자에서만 넣어 init이 지운 것이었다. init 성공 뒤 `dst_ptr`/`dst_size`/`src_ptr`/`src_size`를 다시 넣고, `COMPRESSION_STATUS_OK`인 동안 진전이 있을 때만 FINALIZE 처리를 반복하도록 바꿨다. dice.pak 재포장은 없고 업로드·빌드는 하지 않았다.

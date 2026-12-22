@@ -521,10 +521,21 @@ def main():
     assert "positions.count >= 16" not in app  # 79-14
     # 빌드 #110: dst_ptr/src_ptr는 non-optional이라
     # nil 초기화가 컴파일되지 않는다.
+    # 빌드 #111: compression_stream_init이 구조체를
+    # 초기화하므로 포인터·크기는 init 뒤에 넣어야
+    # MapList.d1 압축 해제가 된다.
     assert "dst_ptr: nil" not in app
     assert "src_ptr: nil" not in app
     assert "dst_ptr: dstBase" in app
     assert "src_ptr: srcBase" in app
+    init_at = app.index("compression_stream_init(")
+    for assignment in [
+            "stream.dst_ptr = dstBase",
+            "stream.dst_size = entry.size",
+            "stream.src_ptr = srcBase",
+            "stream.src_size = src.count",
+    ]:
+        assert app.index(assignment) > init_at, assignment
 
     # Swift SoundManager 적용 확인.
     for marker in [

@@ -281,8 +281,11 @@ final class DiceArchive {
         // 통과시키므로 stream API로 끝까지 소비했는지
         // 본다(78회차, Python read_4lpk와 같은 규칙).
         // dst_ptr/src_ptr는 non-optional 포인터라 nil로
-        // 초기화할 수 없다(빌드 #110). 실제 입출력 버퍼
-        // 안에서 그 포인터로 스트림을 만들어 쓴다.
+        // 초기화할 수 없다(빌드 #110). 또 compression_
+        // stream_init은 구조체를 초기화하므로, 입출력
+        // 포인터와 크기는 init 성공 뒤에 넣어야 한다.
+        // 생성자에서만 넣으면 init이 지워 MapList.d1부터
+        // 압축 해제에 실패한다(빌드 #111 실기기).
         var status = COMPRESSION_STATUS_ERROR
         var produced = 0
         var remaining = compressed.count
@@ -291,8 +294,8 @@ final class DiceArchive {
                 guard let srcBase = src.baseAddress,
                       let dstBase = dst.baseAddress else { return }
                 var stream = compression_stream(
-                    dst_ptr: dstBase, dst_size: entry.size,
-                    src_ptr: srcBase, src_size: src.count,
+                    dst_ptr: dstBase, dst_size: 0,
+                    src_ptr: srcBase, src_size: 0,
                     state: nil)
                 guard compression_stream_init(
                     &stream, COMPRESSION_STREAM_DECODE,
@@ -300,9 +303,22 @@ final class DiceArchive {
                     return
                 }
                 defer { compression_stream_destroy(&stream) }
-                status = compression_stream_process(
-                    &stream,
-                    Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
+                stream.dst_ptr = dstBase
+                stream.dst_size = entry.size
+                stream.src_ptr = srcBase
+                stream.src_size = src.count
+                repeat {
+                    let beforeSrc = stream.src_size
+                    let beforeDst = stream.dst_size
+                    status = compression_stream_process(
+                        &stream,
+                        Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
+                    if status == COMPRESSION_STATUS_OK,
+                       stream.src_size == beforeSrc,
+                       stream.dst_size == beforeDst {
+                        break
+                    }
+                } while status == COMPRESSION_STATUS_OK
                 produced = entry.size - stream.dst_size
                 remaining = stream.src_size
             }
