@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""살라딘(3) 확정 GIF 공격 모션 검증.
+"""살라딘2(C) 확정 GIF 공격 모션 검증.
 
 공격 슬롯 12는 39/40/41 뒤 GIF 마스크 칼 나오는
 5단계, 분홍 이펙트 1186(OBS/511 변이 0/1/2)과
@@ -41,13 +41,13 @@ def main():
     items = read_4lpk(pak_path)
     assert len(items) == 1035, len(items)
     digest = hashlib.md5(pak_path.read_bytes()).hexdigest()
-    assert digest == "dacfaf3d907d648117f8d120d6bfc6c6", digest
+    assert digest == "a4c069dc9e120f167cafa2d365df2725", digest
 
-    # CHR 510: 살라딘(3), OBS 510, 살라딘2 복제 능력치.
+    # CHR 510: 살라딘2(C), OBS 510, 살라딘2 복제 능력치.
     chr_data = items["CHR/0510.chr"]
     assert len(chr_data) == 472
     assert chr_data[196:260].split(b"\0")[0].decode("cp949") \
-        == "살라딘(3)"
+        == "살라딘2(C)"
     assert chr_data[260:324].split(b"\0")[0] == b"510"
     stats = [struct.unpack_from("<H", chr_data, 448 + i * 2)[0]
              for i in range(11)]
@@ -134,8 +134,8 @@ def main():
     assert "510: 510," in app
     for doc in ("APP_SKELETON.md", "SPRITE_DATA.md"):
         text = read_doc(doc)
-        assert "살라딘(3)" in text and "분홍 이펙트" in text, doc
-        assert "dacfaf3d907d648117f8d120d6bfc6c6" in text, doc
+        assert "살라딘2(C)" in text and "분홍 이펙트" in text, doc
+        assert "a4c069dc9e120f167cafa2d365df2725" in text, doc
     print("test_saladin3: 전부 통과")
 
 

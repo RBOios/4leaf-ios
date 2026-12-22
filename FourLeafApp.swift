@@ -1642,7 +1642,7 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
         }
         if failedChessmanNames.contains(name) { return nil }
         // 커스텀 체스맨 507·509·510도 이름 조회에 닿게
-        // 한다(86회차, 살라딘(3) 510 추가).
+        // 한다(86회차, 살라딘2(C) 510 추가).
         let candidateIDs = Array(1...220) + [507, 509, 510]
         // 소환 키퍼 이름으로 원본 CHR/OBS를 찾는다.
         // 정확 일치를 먼저 본다(79회차). 예전에는 접두
@@ -1868,7 +1868,7 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
         507: 507,
         // 나야트레이는 사용자가 준 얼굴 사진을 쓴다.
         509: 509,
-        // 살라딘(3)은 앞모습 원본 프레임 초상을 쓴다.
+        // 살라딘2(C)는 앞모습 원본 프레임 초상을 쓴다.
         510: 510,
     ]
 

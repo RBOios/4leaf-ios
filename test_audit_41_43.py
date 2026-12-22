@@ -67,7 +67,7 @@ def main():
     assert "D1CmbBtn.gif" in multi
     assert "CGFloat(rows - 1) * 5" in app
     assert app.count("accessibilityAddTraits") >= 5
-    assert "1,035항목," in ui and "30,169,197바이트" in ui
+    assert "1,035항목," in ui and "30,169,198바이트" in ui
 
     # dice.pak 나야트레이 슬롯 15·16 별빛 제거, 14 유지
     # dice.pak은 4leaf/dice.pak이다. repo 배치에서는
@@ -88,7 +88,7 @@ def main():
         assert [r for r in anims[14].records
                 if r[2] == 2 and r[3] == 1118]
         digest = hashlib.md5(pak_path.read_bytes()).hexdigest()
-        assert digest == "dacfaf3d907d648117f8d120d6bfc6c6", digest
+        assert digest == "a4c069dc9e120f167cafa2d365df2725", digest
     print("test_audit_41_43: 전부 통과")
 
 

@@ -128,8 +128,8 @@ def main():
                 count += 1
         assert count == 172, count
         digest = hashlib.md5(pak_path.read_bytes()).hexdigest()
-        assert digest == "dacfaf3d907d648117f8d120d6bfc6c6", digest
-        assert len(pak_path.read_bytes()) == 30_169_197
+        assert digest == "a4c069dc9e120f167cafa2d365df2725", digest
+        assert len(pak_path.read_bytes()) == 30_169_198
     print("test_audit_47_48: 전부 통과")
 
 

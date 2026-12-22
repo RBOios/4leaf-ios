@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""살라딘(3)을 dice.pak에 커스텀 체스맨으로 추가한다.
+"""살라딘2(C)를 dice.pak에 커스텀 체스맨으로 추가한다.
+
+표시 이름 살라딘2(C)는 2026-12-23 사용자 지정이다.
+PC 원본 chrbody.txt의 이름은 살라딘(3)이다.
 
 원작 주사위의 잔영에는 없는 캐릭터다. PC 원본
 1111/Obs/Obs03.pak 안 SpriteCode 1185(1185.obs,
@@ -45,7 +48,7 @@ pink-side.gif) 방식이다. 칼이 스르륵 나온 뒤 분홍
   주사위 슬롯에 쓰지 않는다.
 
 추가 항목:
-  CHR/0510.chr          살라딘(3) 능력치
+  CHR/0510.chr          살라딘2(C) 능력치
   OBS/510.obs           1185 원본 프레임 변환본
   OBS/511.obs           1186 분홍 이펙트 변환본
   CardData/chm_510.gif  앞모습 원본 프레임 초상
@@ -79,7 +82,7 @@ except ImportError as exc:  # pragma: no cover
 
 CHAR_ID = 510
 EFFECT_ID = 511
-NAME = "살라딘(3)"
+NAME = "살라딘2(C)"
 # 칼 나오는 GIF 단계 수(완성 42번 포함 5단계).
 EMERGE_STEPS = 5
 
