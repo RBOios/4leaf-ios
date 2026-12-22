@@ -111,11 +111,11 @@ def main():
     path = pak_path()
     raw_pak = path.read_bytes()
     # 88-9 재포장본 고정.
-    assert len(raw_pak) == 30159882, len(raw_pak)
+    assert len(raw_pak) == 30169197, len(raw_pak)
     assert hashlib.md5(raw_pak).hexdigest() == \
-        "71cc93cae2fd7dc67bbac4e399e37946"
+        "dacfaf3d907d648117f8d120d6bfc6c6"
     items = read_4lpk(path)
-    assert len(items) == 1034
+    assert len(items) == 1035
     extracted = extracted_path()
 
     # 현재 pak 전 항목 본문 검증·파싱 통과.
@@ -143,7 +143,7 @@ def main():
                 for name, data in items.items()
                 if name.split("/")[0] in ("OBS", "OBS2", "OBS3")
                 and name.endswith(".obs"))
-    assert slots == 2570, slots
+    assert slots == 2573, slots
 
     # 88-9: 원본 SND2/2179에서 다시 만든 공격음과 일치.
     assert build_fast_attack_sound(items) == items["SND/312.snd"]
@@ -405,8 +405,8 @@ def main():
     for doc in ("DICE_DATA.md", "SPRITE_DATA.md",
                 "APP_SKELETON.md", "UI_RESOURCES.md"):
         text = read(doc)
-        assert "71cc93cae2fd7dc67bbac4e399e37946" in text, doc
-        assert "30,159,882" in text, doc
+        assert "dacfaf3d907d648117f8d120d6bfc6c6" in text, doc
+        assert "30,169,197" in text, doc
     assert "빈 896바이트 블록을" in read("SPRITE_DATA.md")
     print("83~96회차 자원/도구/문서/사운드 111건 확인 통과")
 

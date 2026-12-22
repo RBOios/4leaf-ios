@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""살라딘(3) 커스텀 체스맨과 칼 나오는 공격 검증.
+"""살라딘(3) 확정 GIF 공격 모션 검증.
 
 공격 슬롯 12는 39/40/41 뒤 GIF 마스크 칼 나오는
-5단계, 그 뒤 43~51 휘두르기 순서여야 하고, 칼
-나오는 단계는 불투명 픽셀이 단계마다 늘어야 한다.
-옆모습은 pak에서 거울상이라 저장본 칼은 왼쪽으로
-나오고 앱이 왼쪽 진영을 뒤집으면 GIF와 같은
-좌->우가 된다.
+5단계, 분홍 이펙트 1186(OBS/511 변이 0/1/2)과
+함께 43~51 휘두르기·찌르기, 그 뒤 휘두르기를
+되돌리지 않고 칼 나오는 5단계 역순으로 칼이 도로
+들어가는 순서여야 한다. 옆모습은 pak에서 거울상이라
+저장본 칼은 왼쪽으로 나오고 앱이 왼쪽 진영을
+뒤집으면 GIF와 같은 좌->우가 된다.
 """
 import hashlib
 import io
@@ -38,9 +39,9 @@ def main():
                     None)
     assert pak_path is not None, pak_candidates
     items = read_4lpk(pak_path)
-    assert len(items) == 1034, len(items)
+    assert len(items) == 1035, len(items)
     digest = hashlib.md5(pak_path.read_bytes()).hexdigest()
-    assert digest == "71cc93cae2fd7dc67bbac4e399e37946", digest
+    assert digest == "dacfaf3d907d648117f8d120d6bfc6c6", digest
 
     # CHR 510: 살라딘(3), OBS 510, 살라딘2 복제 능력치.
     chr_data = items["CHR/0510.chr"]
@@ -52,19 +53,30 @@ def main():
              for i in range(11)]
     assert stats[2:10] == [3, 1, 30, 1, 4, 2, 185, 1], stats
 
-    # OBS 510 공격 슬롯: 총 58틱, 단계 순서와 소리.
+    # OBS 510 공격 슬롯: 총 73틱, 단계 순서·분홍
+    # 이펙트 스폰·소리.
     obs = items["OBS/510.obs"]
     sprites, _ = parse_sprites(obs)
     animations = parse_animations(obs)
     assert len(animations) == 17
     attack = animations[12]
-    assert attack.total_ticks == 58, attack.total_ticks
+    assert attack.total_ticks == 73, attack.total_ticks
     starts = [step[0] for step in attack.frame_steps]
     durations = [step[1] for step in attack.frame_steps]
     assert starts == [0, 3, 6, 9, 15, 18, 21, 24, 30, 32,
-                      34, 36, 38, 40, 42, 44, 46], starts
+                      34, 36, 38, 40, 42, 44, 46, 58, 61,
+                      64, 67, 70], starts
     assert durations == [3, 3, 3, 6, 3, 3, 3, 6] + [2] * 8 \
-        + [12], durations
+        + [12] + [3] * 5, durations
+    # 마지막 5단계는 칼 나오는 단계의 정확한 역순이다
+    # (휘두르기 프레임 역재생이 아니다).
+    step_frames = [step[2] for step in attack.frame_steps]
+    assert step_frames[-5:] == step_frames[3:8][::-1], step_frames
+    effects = [(r[0], r[1], r[3], r[4], r[5], r[6])
+               for r in attack.records if r[2] == 2]
+    assert effects == [(30, 12, 511, 0, 0, 0),
+                       (38, 9, 511, 1, 0, 0),
+                       (44, 9, 511, 2, 0, 0)], effects
     sounds = [(r[0], r[1], r[3]) for r in attack.records
               if r[2] == 1]
     assert sounds == [(24, 30, 2175), (46, 30, 2176)], sounds
@@ -93,6 +105,21 @@ def main():
         counts
     assert left_counts[0] < left_counts[-1], left_counts
 
+    # OBS 511 분홍 이펙트 1186: 변이 0=13~16,
+    # 1=19~21, 2=23~25, 각 프레임 3틱.
+    effect_obs = items["OBS/511.obs"]
+    effect_sprites, _ = parse_sprites(effect_obs)
+    effect_animations = parse_animations(effect_obs)
+    assert len(effect_sprites[0].frames) == 10
+    assert [a.total_ticks for a in effect_animations] == \
+        [12, 9, 9]
+    assert [len(a.frame_steps) for a in effect_animations] == \
+        [4, 3, 3]
+    # 첫 프레임은 원본 13번(180x107, 앵커 -140,-91)이다.
+    first = effect_sprites[0].frames[0]
+    assert (first.width, first.height) == (180, 107)
+    assert (first.anchor_x, first.anchor_y) == (-140, -91)
+
     # 초상 규격.
     portrait = Image.open(
         io.BytesIO(items["CardData/chm_510.gif"]))
@@ -107,8 +134,8 @@ def main():
     assert "510: 510," in app
     for doc in ("APP_SKELETON.md", "SPRITE_DATA.md"):
         text = read_doc(doc)
-        assert "살라딘(3)" in text and "칼 나오는" in text, doc
-        assert "71cc93cae2fd7dc67bbac4e399e37946" in text, doc
+        assert "살라딘(3)" in text and "분홍 이펙트" in text, doc
+        assert "dacfaf3d907d648117f8d120d6bfc6c6" in text, doc
     print("test_saladin3: 전부 통과")
 
 

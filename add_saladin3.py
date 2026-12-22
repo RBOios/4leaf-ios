@@ -6,9 +6,12 @@
 chrbody.txt의 살라딘(3)) 원본 프레임만 주사위 OBS
 형식으로 변환한다. 새로 그린 그림은 없다.
 
-사용자 지정(2026-12-23): 공격 모션을 취할 때 칼이
-나오는 장면은 사용자가 확인한 GIF
-(saladin3-1185-blade-slide-out-side.gif) 방식이다.
+사용자 지정(2026-12-23, 확정): 공격 모션은 사용자가
+확인한 GIF(saladin3-1185-blade-out-stab-retract-
+pink-side.gif) 방식이다. 칼이 스르륵 나온 뒤 분홍
+이펙트(PC 원본 SpriteCode 1186)와 함께 휘두르고
+찌른 뒤, 휘두르는 동작은 되돌리지 않고 칼 나오는
+장면을 역재생해 칼만 도로 들어간다.
 옆 공격 39(손 올림) -> 40(팔 뻗음) -> 41(팔 거둠)
 뒤에, 42번 자세 그대로 가로 칼날은 몸 뒤쪽에서
 좌->우로 평평한 단면이 밀려 나오고 대각선 칼날도
@@ -16,8 +19,13 @@ chrbody.txt의 살라딘(3)) 원본 프레임만 주사위 OBS
 전에 얇은 검은 선이 먼저 뻗는다. 중간 단계는 GIF
 프레임의 알파 마스크를 원본 42번 픽셀에 적용해
 만들므로 색은 원본 그대로이고, 마지막 단계는 원본
-42번과 픽셀 단위로 일치한다. 그 뒤 43~51 휘두르기
-원본 프레임으로 이어진다.
+42번과 픽셀 단위로 일치한다. 그 뒤 43~51 휘두르기·
+찌르기 원본 프레임으로 이어지고, 분홍 이펙트
+1186의 옆모습 구간(첫 휘두르기 13~16, 두 번째
+찌르기 19~21, 세 번째 찌르기 23~25)을 각 궤적에
+맞춰 스폰한다. 찌른 뒤에는 휘두르기 프레임을
+역재생하지 않고 칼 나오는 5단계만 역순으로 재생해
+칼이 도로 들어간다.
 
 방향: 1185 옆모습 원본은 오른쪽을 본다. 주사위 OBS
 옆모습 규약은 왼쪽을 보고 앱이 왼쪽 진영만 거울상으로
@@ -39,6 +47,7 @@ chrbody.txt의 살라딘(3)) 원본 프레임만 주사위 OBS
 추가 항목:
   CHR/0510.chr          살라딘(3) 능력치
   OBS/510.obs           1185 원본 프레임 변환본
+  OBS/511.obs           1186 분홍 이펙트 변환본
   CardData/chm_510.gif  앞모습 원본 프레임 초상
   CHM2X/chm_510.png     초상 2배본
 
@@ -50,8 +59,10 @@ CHR/OBS 번호 510은 기존 dice.pak에 없는 번호다.
 import argparse
 import hashlib
 import io
+import re
 import struct
 import sys
+import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -67,6 +78,7 @@ except ImportError as exc:  # pragma: no cover
     raise SystemExit("Pillow가 필요하다: pip install Pillow") from exc
 
 CHAR_ID = 510
+EFFECT_ID = 511
 NAME = "살라딘(3)"
 # 칼 나오는 GIF 단계 수(완성 42번 포함 5단계).
 EMERGE_STEPS = 5
@@ -100,8 +112,19 @@ SLOTS = [
       (("emerge", 2), 3), (("emerge", 3), 3),
       (("emerge", 4), 6)] +
      [(frame, 2) for frame in range(43, 51)] +
-     [(51, 12)],
-     [], [(24, 30, 2175), (46, 30, 2176)]),
+     [(51, 12)] +
+     # 찌른 뒤 휘두르기는 되돌리지 않고, 칼 나오는
+     # 장면만 역재생해 칼이 도로 들어간다.
+     [(("emerge", i), 3)
+      for i in reversed(range(EMERGE_STEPS))],
+     # 분홍 이펙트 1186: 첫 휘두르기 변이 0(13~16),
+     # 두 번째 찌르기 변이 1(19~21), 세 번째 찌르기
+     # 변이 2(23~25). dx/dy=0이면 원본 앵커가 상대
+     # 쪽으로 뻗는 GIF 배치와 맞는다.
+     [(30, 12, EFFECT_ID, 0, 0, 0),
+      (38, 9, EFFECT_ID, 1, 0, 0),
+      (44, 9, EFFECT_ID, 2, 0, 0)],
+     [(24, 30, 2175), (46, 30, 2176)]),
     # 13 선행 연출: 옆 대기 26 + 작은 빛 1099 변이 1.
     ([(26, 24)], [(3, 10, 1099, 1, -25, -58)], []),
     # 14 어빌리티: 앞 특수 65~75 + 별빛 1118.
@@ -220,11 +243,21 @@ def build_obs(source_frames, emerges):
         [slot[2] for slot in slots]
     for slot, steps in enumerate(slot_steps):
         assert animations[slot].frame_steps == steps, slot
-    # 공격 순서: 39, 40, 41, 칼 나오는 5단계, 43~51.
+    # 공격 순서: 39, 40, 41, 칼 나오는 5단계, 43~51,
+    # 칼 나오는 단계 역순(칼 도로 들어감).
     attack_keys = [selected[s[2]][0] for s in slot_steps[12]]
     assert attack_keys == [39, 40, 41] + \
         [("emerge", i) for i in range(EMERGE_STEPS)] + \
-        list(range(43, 52)), attack_keys
+        list(range(43, 52)) + \
+        [("emerge", i)
+         for i in reversed(range(EMERGE_STEPS))], attack_keys
+    attack_effects = [(r[0], r[1], r[3], r[4], r[5], r[6])
+                      for r in animations[12].records
+                      if r[2] == 2]
+    assert attack_effects == \
+        [(30, 12, EFFECT_ID, 0, 0, 0),
+         (38, 9, EFFECT_ID, 1, 0, 0),
+         (44, 9, EFFECT_ID, 2, 0, 0)], attack_effects
     attack_sounds = [(r[0], r[1], r[3])
                      for r in animations[12].records if r[2] == 1]
     assert attack_sounds == [(24, 30, 2175), (46, 30, 2176)], \
@@ -238,6 +271,64 @@ def build_obs(source_frames, emerges):
             (anchor_x, anchor_y)
         rgba = decode_frame(frame, sprites[0].palette)
         assert_frame_pixels_equal(rgba, image, key)
+    return obs, len(selected), color_count
+
+
+# 분홍 이펙트 1186 옆모습 구간. 변이별 프레임 순서다.
+EFFECT_VARIANTS = [[13, 14, 15, 16], [19, 20, 21],
+                   [23, 24, 25]]
+
+
+def build_effect_obs(zip_path):
+    """1186 원본 프레임 PNG 묶음을 효과 OBS로 바꾼다.
+
+    zip 안 README의 프레임별 크기·앵커가 원본 값이다.
+    쓰는 프레임만 넣고 변이 0/1/2 슬롯에 각 3틱씩
+    재생한다. 그림은 원본 그대로이며 앱이 가산
+    합성으로 밝은 부분만 빛나게 그린다.
+    """
+    with zipfile.ZipFile(zip_path) as archive:
+        readme = archive.read("README.txt").decode("utf-8")
+        anchors = {}
+        for match in re.finditer(
+                r"^(\d{3}): (\d+)x(\d+), 앵커 "
+                r"\((-?\d+),(-?\d+)\)", readme, re.M):
+            anchors[int(match.group(1))] = (
+                (int(match.group(2)), int(match.group(3))),
+                int(match.group(4)), int(match.group(5)))
+        assert len(anchors) == 60, len(anchors)
+        selected = sorted({frame for variant in EFFECT_VARIANTS
+                           for frame in variant})
+        frames = []
+        for frame_id in selected:
+            image = Image.open(io.BytesIO(archive.read(
+                f"frame_{frame_id:03d}.png"))).convert("RGBA")
+            size, anchor_x, anchor_y = anchors[frame_id]
+            assert image.size == size, (frame_id, image.size)
+            frames.append((image, anchor_x, anchor_y))
+    index_of = {frame_id: i for i, frame_id in enumerate(selected)}
+    slot_steps = []
+    slots = []
+    for variant in EFFECT_VARIANTS:
+        steps = [(i * 3, 3, index_of[frame_id])
+                 for i, frame_id in enumerate(variant)]
+        slot_steps.append(steps)
+        slots.append((None, None, len(variant) * 3, None, [], []))
+    obs, color_count = encode_obs(frames, slot_steps, slots)
+    sprites, _ = parse_sprites(obs)
+    animations = parse_animations(obs)
+    assert len(sprites[0].frames) == len(selected)
+    assert [a.total_ticks for a in animations] == [12, 9, 9]
+    for slot, steps in enumerate(slot_steps):
+        assert animations[slot].frame_steps == steps, slot
+    for index, frame_id in enumerate(selected):
+        image, anchor_x, anchor_y = frames[index]
+        frame = sprites[0].frames[index]
+        assert (frame.width, frame.height) == image.size
+        assert (frame.anchor_x, frame.anchor_y) == \
+            (anchor_x, anchor_y)
+        rgba = decode_frame(frame, sprites[0].palette)
+        assert_frame_pixels_equal(rgba, image, frame_id)
     return obs, len(selected), color_count
 
 
@@ -285,6 +376,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--obs", help="1185.obs 원본 경로")
     parser.add_argument("--gif", help="칼 나오는 GIF 경로")
+    parser.add_argument("--effect-zip",
+                        help="1186 분홍 이펙트 PNG zip 경로")
     parser.add_argument("--pak", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--preview",
@@ -300,11 +393,18 @@ def main():
         "games/4leaf/ios-port/custom/saladin3/"
         "saladin3-1185-blade-slide-out-side.gif",
         "your_files/saladin3-1185-blade-slide-out-side.gif")
+    effect_path = Path(args.effect_zip) if args.effect_zip \
+        else find_custom_file(
+            "../ios-port/custom/saladin3/"
+            "saladin3-pink-effect-1186-png.zip",
+            "games/4leaf/ios-port/custom/saladin3/"
+            "saladin3-pink-effect-1186-png.zip",
+            "your_files/saladin3-pink-effect-1186-png.zip")
     for output in (args.out, args.preview):
         if not output:
             continue
         resolved = Path(output).resolve()
-        for input_path in (obs_path, gif_path):
+        for input_path in (obs_path, gif_path, effect_path):
             assert resolved != Path(input_path).resolve() \
                 and not is_same_file(output, input_path), \
                 f"출력 경로가 입력 원본과 같음: {output}"
@@ -324,6 +424,9 @@ def main():
     items = read_4lpk(Path(args.pak))
     items[f"CHR/{CHAR_ID:04d}.chr"] = build_chr(items)
     items[f"OBS/{CHAR_ID}.obs"] = obs
+    effect_obs, effect_frames, effect_colors = \
+        build_effect_obs(effect_path)
+    items[f"OBS/{EFFECT_ID}.obs"] = effect_obs
     portrait, portrait2x = build_portrait(source_frames)
     items[f"CardData/chm_{CHAR_ID}.gif"] = portrait
     items[f"CHM2X/chm_{CHAR_ID}.png"] = portrait2x
@@ -349,6 +452,8 @@ def main():
           f"md5 {digest}")
     print(f"OBS/{CHAR_ID}.obs: {len(obs)} bytes, "
           f"{frame_count} frames, {color_count} colors")
+    print(f"OBS/{EFFECT_ID}.obs: {len(effect_obs)} bytes, "
+          f"{effect_frames} frames, {effect_colors} colors")
     return 0
 
 
