@@ -1257,6 +1257,25 @@ def test_defeated_monster_hidden_during_followup_move():
     assert 3 + 6 + 4 + 2 > 3 + 6
 
 
+def test_monster_defeat_text_not_shown():
+    # 2026-12-22 사용자 지시: WIN/LOSE 결과 때
+    # "키퍼 ○○ 격파" 글씨를 화면에 띄우지 않는다.
+    # 엔진 로그와 격파 키퍼 제거 판정은 그대로다.
+    app = _swift_source("FourLeafApp.swift")
+    if app is None:
+        return
+    result = app.split(
+        "private func showBattleResultThenClose")[1].split(
+        "private func syncBattleScreenAfterPlayback")[0]
+    assert 'special?.contains("격파") == true' in result
+    assert "? nil" in result
+    # WIN/LOSE 그림·죽는 연출과 키퍼 제거는 유지된다.
+    assert "battle.resultWinSide = 1 - loserSide" in result
+    assert "defeatedKeeperIDsDuringPlayback.insert(keeperID)" in result
+    # 표시 단계에서도 격파 문구를 걸러낸다.
+    assert '|| $0.contains("격파") ? nil : $0' in app
+
+
 def test_chroma_argument_compiles():
     # 빌드 #75: DiceResourceImage(chroma: .purple/.green)
     # 호출은 있는데 chroma 인자가 없어 컴파일이 깨졌다.
@@ -1553,6 +1572,7 @@ if __name__ == "__main__":
     test_chained_battle_closes_previous_screen()
     test_board_card_effect_not_screen_blended_or_truncated()
     test_defeated_monster_hidden_during_followup_move()
+    test_monster_defeat_text_not_shown()
     test_chroma_argument_compiles()
     test_guard_trailing_closure_compiles()
     test_chessman_switch_via_ability_slot()

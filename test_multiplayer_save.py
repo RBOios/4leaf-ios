@@ -16,7 +16,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 from dice_parse import read_pak  # noqa: E402
 
-ROOT = Path(__file__).parents[1]
+# 4leaf 루트(repo/와 extracted/가 있는 곳)를 양쪽 배치에서 찾는다.
+ROOT = next(
+    (p for p in Path(__file__).resolve().parents
+     if (p / "repo/GameEngine.swift").exists()
+     and (p / "extracted/4LEAF/Dice").exists()),
+    Path(__file__).resolve().parents[1])
 
 
 def load_chessmen(dice):
@@ -250,8 +255,9 @@ def test_swift_sources():
         "settings.style == .team",
     ]:
         assert needle in multi, f"방 검증에 없음: {needle}"
+    # 셋업 검증·스냅샷 검증·게스트 준비 수락 세 곳.
     assert multi.count(
-        "플레이어끼리는 같은 체스맨을 중복 선택할 수") == 2
+        "플레이어끼리는 같은 체스맨을 중복 선택할 수") == 3
     # 게스트 패스워드를 UserDefaults 평문으로 쓰지 않는다.
     assert 'defaults.set(guestPassword' not in multi
     print("Swift 소스 정적 확인: 직렬화/슬롯/인원 설정 선언 존재")

@@ -4288,15 +4288,10 @@ final class RoomSession: NSObject, ObservableObject {
                 ?? RoomParticipant(slot: senderSlot)
             state.partyIDs = Self.cleanedRoster(
                 rosterIDs, validChessmanIDs: validChessmanIDs)
-            // 다른 사람 파티와 겹치면 준비 완료가 될 수 없다.
-            let overlaps = guestStates.contains { slot, other in
-                slot != senderSlot
-                    && !Set(other.partyIDs)
-                        .isDisjoint(with: state.partyIDs)
-            } || (isHost
-                  && !Set(myPartyIDs).isDisjoint(with: state.partyIDs))
+            // 플레이어끼리는 같은 체스맨을 중복 선택할 수
+            // 있어 상대 파티와 겹쳐도 준비 완료가 된다.
+            // 한 파티 안 중복은 cleanedRoster가 이미 거른다.
             state.ready = ready && partyIsValid(state.partyIDs)
-                && !overlaps
             if avatarIndex >= 0 {
                 state.avatarIndex = RoomLimits.sanitizedAvatar(
                     avatarIndex)
@@ -5186,29 +5181,20 @@ struct RoomLobbyView: View {
     private var rosterValid: Bool {
         PartyRules.isValid(roster: myRoster, budget: settings.budget)
     }
-    private var overlapIDs: Set<Int> {
-        // 슬롯 1번만이 아니라 다른 사람 전원과 겹침을 본다.
-        let mine = Set(myRoster.map(\.id))
-        var others = Set(session.peerPartyIDs)
-        for participant in session.participants
-        where !participant.isComputer
-            && participant.slot != session.localPlayerIndex {
-            others.formUnion(participant.partyIDs)
-        }
-        return mine.intersection(others)
-    }
     private var canReady: Bool {
-        session.isConnected && rosterValid && overlapIDs.isEmpty
+        // 상대와 같은 체스맨을 골라도 준비할 수 있다.
+        // 중복 검사는 한 파티 안에서만 한다.
+        session.isConnected && rosterValid
             && !session.fingerprintMismatch && session.fingerprintKnown
     }
     private var canStart: Bool {
-        // 사람 전원이 들어와 준비하고 파티가 서로 겹치지 않을 때만.
+        // 사람 전원이 들어와 준비했을 때만. 파티끼리
+        // 같은 체스맨이 겹쳐도 시작할 수 있다.
         guard session.isHost, canReady, session.myReady,
               session.allHumansConnected, session.allHumansReady,
               settings.mapID != 0 else { return false }
         let humans = session.participants.filter { !$0.isComputer }
         guard humans.count == settings.humanCount else { return false }
-        var seen = Set<Int>()
         for participant in humans {
             let ids = participant.slot == 0
                 ? myRoster.map(\.id) : participant.partyIDs
@@ -5216,9 +5202,7 @@ struct RoomLobbyView: View {
                   PartyRules.isValid(
                     roster: ids.compactMap { id in
                         store.chessmen().first { $0.id == id }
-                    }, budget: settings.budget),
-                  seen.isDisjoint(with: ids) else { return false }
-            seen.formUnion(ids)
+                    }, budget: settings.budget) else { return false }
         }
         return true
     }
@@ -5235,9 +5219,6 @@ struct RoomLobbyView: View {
         }
         if !rosterValid {
             return "파티가 소환수치 제한을 넘었어."
-        }
-        if !overlapIDs.isEmpty {
-            return "상대와 겹치는 체스맨이 있어 바꿔줘."
         }
         return "연결을 확인해줘."
     }

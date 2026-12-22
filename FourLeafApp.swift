@@ -8316,10 +8316,20 @@ struct BoardView: View {
             battle.resultWinSide = 1 - loserSide
             battle.deathSide = loserSide
             battle.deathStartedAt = Date()
-            battle.resultText = special
-                ?? (diff >= 7
-                    ? "차이 \(diff) · 시작 지점으로"
-                    : "차이 \(diff)만큼 후퇴")
+            // "키퍼 ○○ 격파" 같은 결과 글씨는 화면에
+            // 띄우지 않는다(2026-12-22 사용자 지시).
+            // 원본 전투 화면도 WIN/LOSE 그림과 죽는
+            // 연출만 있고 중앙 결과 문구가 없다.
+            // special 자체는 아래 격파 키퍼 제거 판정에
+            // 그대로 쓰므로 지우지 않는다. 격파일 때
+            // 차이 설명으로 대체하지도 않는다.
+            battle.resultText =
+                special?.contains("격파") == true
+                ? nil
+                : (special
+                    ?? (diff >= 7
+                        ? "차이 \(diff) · 시작 지점으로"
+                        : "차이 \(diff)만큼 후퇴"))
             battleScreen = battle
             store.audio.play(.lose)
             // video4: 구체 시작 후 약 0.24~0.32초에 진
@@ -8648,7 +8658,8 @@ struct BoardView: View {
                 // 원본에 없는 "차이 N만큼 후퇴" 설명은
                 // 띄우지 않는다. 특수 대사/배너만 보여준다.
                 if let text = (battle.resultText.flatMap {
-                        $0.contains("후퇴") ? nil : $0
+                        $0.contains("후퇴")
+                            || $0.contains("격파") ? nil : $0
                     } ?? battle.bannerText) {
                     Text(text)
                         .font(.system(size: 14, weight: .bold))

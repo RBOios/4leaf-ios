@@ -436,6 +436,24 @@ def test_hello_retry_and_ready_reason():
         assert marker in swift, marker
 
 
+def test_room_party_overlap_allowed():
+    swift = read("Multiplayer.swift")
+    # 방 대전에서도 플레이어끼리 같은 체스맨을 중복 선택할
+    # 수 있다(빌드 #108 실기기: 상대와 겹치면 READY가
+    # 잠기고 "상대와 겹치는 체스맨이 있어 바꿔줘."가 떴다).
+    # 한 파티 안 중복만 막는다.
+    assert "상대와 겹치는 체스맨" not in swift
+    assert "overlapIDs" not in swift
+    assert "let overlaps" not in swift
+    can_ready = swift.split("private var canReady", 1)[1]
+    can_ready = can_ready.split("private var canStart", 1)[0]
+    assert "rosterValid" in can_ready
+    can_start = swift.split("private var canStart", 1)[1]
+    can_start = can_start.split("private var readyBlockReason", 1)[0]
+    assert "isDisjoint" not in can_start
+    assert "PartyRules.isValid" in can_start
+
+
 def main():
     test_project_config()
     test_protocol_surface()
@@ -450,6 +468,7 @@ def main():
     test_room_info_rows_fit_panel()
     test_no_chessman_panel_before_entering_room()
     test_hello_retry_and_ready_reason()
+    test_room_party_overlap_allowed()
     print("방 대전 프로토콜/설정 검증 통과")
 
 
