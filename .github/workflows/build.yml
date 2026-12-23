@@ -17,7 +17,12 @@ jobs:
         uses: actions/checkout@v4
 
       - name: XcodeGen 설치
-        run: brew install xcodegen
+        run: |
+          curl -fsSL -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen
+          cd /tmp/xcodegen/xcodegen 2>/dev/null || cd /tmp/xcodegen
+          if [ -f install.sh ]; then sudo ./install.sh; else sudo cp -R bin share /usr/local/; fi
+          xcodegen --version
 
       - name: Xcode 프로젝트 생성
         run: xcodegen generate
