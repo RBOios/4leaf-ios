@@ -102,7 +102,7 @@ def main():
                  "add_card2x.py", "add_portrait2x.py"):
         assert "validate_png" in read(name), name
     # 11. 효과음 꺼짐 조기 반환
-    assert "guard soundEnabled else { return }" in sound
+    assert "guard soundEnabled, !isInterrupted else" in sound
     # 12. SPRITE_DATA 문서 정정
     sprite = read("SPRITE_DATA.md")
     assert "아직 재생하지 않는다" not in sprite
@@ -128,8 +128,8 @@ def main():
                 count += 1
         assert count == 172, count
         digest = hashlib.md5(pak_path.read_bytes()).hexdigest()
-        assert digest == "5c79d1d9739fa791341edbe938c8b3f4", digest
-        assert len(pak_path.read_bytes()) == 30_257_580
+        assert digest == "7ed84b34118a522c28fc5868e8ab8af3", digest
+        assert len(pak_path.read_bytes()) == 30_257_984
     print("test_audit_47_48: 전부 통과")
 
 

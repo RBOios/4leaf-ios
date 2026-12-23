@@ -765,6 +765,31 @@ def test_panel_hides_dice_results():
         assert marker in app, marker
 
 
+def test_peace_avoidance_log_before_tile():
+    """비둘기/Peace 착지 회피 이유가 타일 효과보다 먼저 나온다.
+
+    상대가 선 신의저주 칸에 정확히 착지했는데 전투 없이
+    저주만 받으면 전투 누락으로 보인다. 착지 처리에서
+    누구 효과로 누구를 피했는지 먼저 연출하고, 착지 뒤
+    battleAndEnd에서는 중복 로그를 내지 않아야 한다.
+    """
+    here = Path(__file__).resolve().parent
+    candidates = [here.parent, here.parents[1] / "repo"]
+    repo = next(p for p in candidates
+                if (p / "GameEngine.swift").exists())
+    engine = (repo / "GameEngine.swift").read_text(
+        encoding="utf-8")
+    land = engine.split("private mutating func land(player: Int) {", 1)[1]
+    land = land.split("private mutating func afterLandMerge", 1)[0]
+    assert land.index("logPeaceAvoidanceIfNeeded(player: player)") < \
+        land.index("var tile = tile(at: players[player].position)")
+    assert "비둘기 효과로" in engine
+    assert "의 Peace 효과로" in engine
+    assert 'label: "비둘기 전투 회피"' in engine
+    assert 'log("비둘기 효과로 전투를 피함", sound: .card)' not in engine
+    assert "peaceAvoidanceLogged" in engine
+
+
 def main():
     test_duplicate_coords_exist()
     test_placed_monsters_in_dmo()
@@ -779,6 +804,7 @@ def main():
     test_opponent_passing_vs_landing()
     test_battle_entry_sound_once()
     test_panel_hides_dice_results()
+    test_peace_avoidance_log_before_tile()
     print("test_encounter_fade_dice: 전부 통과")
     return 0
 

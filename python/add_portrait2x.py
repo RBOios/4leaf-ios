@@ -3,7 +3,8 @@
 
 원본 체스맨 초상은 메인 클라이언트 CardData.pak의
 chm_*.gif 97종(56x69)이고, 현재 dice.pak에만 있는
-베라모드(각성) 507과 나야트레이 509를 더해 총 99종이다.
+베라모드(각성) 507과 나야트레이 509를 더해 zip은
+99종이고, 살라딘2(C) 510까지 현재 pak 초상은 100종이다.
 사용자가 Waifu2x 2x로 키운 PNG 99장(112x138)을
 CHM2X/chm_<번호>.png 항목으로 추가한다. 앱은
 chessmanPortrait에서 이 PNG를 먼저 읽고 scale=2로 열어
@@ -44,12 +45,24 @@ def parse_portrait2x_name(name):
 def main():
     # 인자 개수를 검사한다. 없으면 IndexError, 여분은
     # 조용히 무시되던 것을 막는다(70회차).
-    if len(sys.argv) != 3:
-        print(f"사용법: {sys.argv[0]} <dice.pak> <zip>",
+    # --out을 주면 입력 pak을 덮지 않고 따로 쓴다
+    # (100회차). 기본은 기존 제자리 갱신이다.
+    argv = sys.argv[1:]
+    out_path = None
+    if len(argv) == 4 and argv[2] == "--out":
+        out_path = Path(argv[3])
+        argv = argv[:2]
+    if len(argv) != 2:
+        print(f"사용법: {sys.argv[0]} <dice.pak> <zip> "
+              "[--out <출력 pak>]",
               file=sys.stderr)
         return 2
-    pak_path = Path(sys.argv[1])
-    zip_path = Path(sys.argv[2])
+    pak_path = Path(argv[0])
+    zip_path = Path(argv[1])
+    if out_path is None:
+        out_path = pak_path
+    assert out_path.resolve() != zip_path.resolve(), \
+        "출력 pak과 zip 경로가 같음"
     assert pak_path.resolve() != zip_path.resolve(), \
         "pak과 zip 경로가 같음"
     items = read_4lpk(pak_path)
@@ -84,13 +97,18 @@ def main():
             added += 1
     assert added == 99 and seen == EXPECTED, (added, seen)
     # 접두사 잔류 항목을 지우고 보고한다(72회차).
-    removed = prune_prefix(items, "CHM2X/", {f"CHM2X/chm_{n}.png" for n in EXPECTED})
+    # 살라딘2(C) chm_510은 이 도구 zip에 없지만 pak에
+    # 이미 있으면 지우지 않는다(97회차).
+    keep = {f"CHM2X/chm_{n}.png" for n in EXPECTED}
+    if "CHM2X/chm_510.png" in items:
+        keep.add("CHM2X/chm_510.png")
+    removed = prune_prefix(items, "CHM2X/", keep)
     if removed:
         print(f"잔류 {len(removed)}개 제거: {removed}")
     items = dict(sorted(items.items()))
-    total = pack(items, pak_path)
-    assert read_4lpk(pak_path) == items, "round-trip mismatch"
-    print(f"{pak_path}: {before} -> {len(items)} entries "
+    total = pack(items, out_path)
+    assert read_4lpk(out_path) == items, "round-trip mismatch"
+    print(f"{out_path}: {before} -> {len(items)} entries "
           f"(+{added} CHM2X, " + replacement_summary(
               before_items, items, "CHM2X/") +
           f"), {total} bytes, round-trip OK")

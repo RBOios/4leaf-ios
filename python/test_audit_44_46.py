@@ -75,8 +75,8 @@ def main():
         items = read_4lpk(pak_path)
         assert len(items) == 1037
         digest = hashlib.md5(pak_path.read_bytes()).hexdigest()
-        assert digest == "5c79d1d9739fa791341edbe938c8b3f4", digest
-        assert len(pak_path.read_bytes()) == 30_257_580
+        assert digest == "7ed84b34118a522c28fc5868e8ab8af3", digest
+        assert len(pak_path.read_bytes()) == 30_257_984
     print("test_audit_44_46: 전부 통과")
 
 

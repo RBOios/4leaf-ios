@@ -39,13 +39,20 @@ def is_same_file(a, b):
 # 파일명으로 쓸 수 없다(85·89·92회차). 원본 PAK 56개
 # 엔트리 1,306개는 전부 ASCII라 무영향이다.
 _WINDOWS_RESERVED = (
-    {"CON", "PRN", "AUX", "NUL"}
+    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
     | {f"COM{i}" for i in range(1, 10)}
-    | {f"LPT{i}" for i in range(1, 10)})
+    | {f"LPT{i}" for i in range(1, 10)}
+    # 위첨자 숫자 예약 이름도 Windows가 막는다(103회차).
+    | {f"COM{c}" for c in "¹²³"}
+    | {f"LPT{c}" for c in "¹²³"})
 _BIDI_OR_ZERO_WIDTH = (
     set(range(0x200B, 0x2010)) | set(range(0x202A, 0x202F))
     | set(range(0x2060, 0x2065)) | set(range(0x2066, 0x2070))
-    | {0xFEFF, 0x00AD})
+    | {0xFEFF, 0x00AD, 0x034F, 0x180E, 0x2028, 0x2029,
+       0x0085}
+    | set(range(0xFFF9, 0xFFFC))
+    | set(range(0xFE00, 0xFE10))
+    | set(range(0xE0100, 0xE01F0)))
 
 
 def _validate_entry_name(path, name):
@@ -155,6 +162,13 @@ def main():
             # 대문자 .PAK도 찾는다(50회차). 숨김·심링크
             # PAK은 폴더 수집에서 조용히 넣지 않는다
             # (91회차). 직접 파일로 지정하면 허용한다.
+            # 심링크 하위 폴더는 rglob가 내려가지 않아 그 안
+            # PAK이 조용히 빠진다(107회차).
+            for q in p.rglob("*"):
+                if q.is_symlink() and q.is_dir():
+                    raise ValueError(
+                        f"{q}: 심링크 하위 폴더는 폴더에서 "
+                        "수집하지 않음")
             found = sorted(
                 q for q in p.rglob("*")
                 if q.suffix.lower() == ".pak"
@@ -176,7 +190,9 @@ def main():
     seen_paks = set()
     for pak in paks:
         key = str(pak.resolve()) if pak.exists() else str(pak)
-        if key in seen_paks:
+        # 하드링크 중복 입력도 한 번만 처리한다(102회차).
+        if key in seen_paks or any(
+                is_same_file(pak, seen) for seen in unique_paks):
             print(f"경고: 중복 입력 건너뜀 {pak}")
             continue
         seen_paks.add(key)
@@ -205,7 +221,11 @@ def main():
             # ..pak/...pak의 stem '.'/'..'를 출력 폴더로
             # 쓰면 의도 밖 위치에 추출된다(78회차).
             if pak.stem in ("", ".", "..") \
-                    or pak.stem != pak.stem.strip():
+                    or pak.stem != pak.stem.strip() \
+                    or pak.stem.startswith(".") \
+                    or pak.stem.endswith(".") \
+                    or pak.stem.split(".")[0].upper() \
+                    in _WINDOWS_RESERVED:
                 raise ValueError(
                     f"{pak}: 출력 폴더명으로 쓸 수 없는 stem")
             # 대소문자·NFC만 다른 stem도 같은 출력 폴더로

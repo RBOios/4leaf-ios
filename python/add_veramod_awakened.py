@@ -786,6 +786,21 @@ def load_pc_frames(path, expected_count, expected_max):
     assert len(data) >= 12, f"{path}: 너무 작음"
     sprite_count = struct.unpack_from("<H", data, 2)[0]
     assert sprite_count >= 1, path
+    # 선언 스프라이트 수와 표 항목을 대조한다(109회차).
+    # @4는 표 항목 수(=스프라이트 수-1), 표는 @12부터
+    # (id u16, 오프셋 u32)가 id 1부터 이어진다.
+    table_count = struct.unpack_from("<H", data, 4)[0]
+    assert table_count == sprite_count - 1, \
+        (path, sprite_count, table_count)
+    assert 12 + table_count * 6 <= len(data), path
+    table_offsets = []
+    for index in range(table_count):
+        entry_id, entry_offset = struct.unpack_from(
+            "<HI", data, 12 + index * 6)
+        assert entry_id == index + 1, (path, entry_id)
+        assert entry_offset < len(data), (path, entry_offset)
+        table_offsets.append(entry_offset)
+    assert table_offsets == sorted(table_offsets), path
     _, sprite_offset = struct.unpack_from("<HI", data, 6)
     assert sprite_offset + 7 + 768 <= len(data), \
         f"{path}: 스프라이트 오프셋/팔레트 범위 밖"
@@ -874,7 +889,8 @@ def validate_pcm_wav(data, label):
     assert len(data) >= 44, label
     assert data[:4] == b"RIFF" and data[8:12] == b"WAVE", label
     riff_size = struct.unpack_from("<I", data, 4)[0]
-    assert riff_size + 8 == len(data), (label, riff_size, len(data))
+    # 마지막 패딩 누락 허용(109회차).
+    assert riff_size + 8 in (len(data), len(data) + 1), (label, riff_size, len(data))
     fmt = None
     pcm = None
     pos = 12
@@ -897,7 +913,7 @@ def validate_pcm_wav(data, label):
             assert pcm is None, label
             pcm = body
         pos += 8 + size + (size & 1)
-    assert pos == len(data), label
+    assert pos in (len(data), len(data) + 1), label
     assert fmt is not None and pcm, label
     audio_format, channels, rate, byte_rate, align, bits = fmt
     assert audio_format == 1 and 1 <= channels <= 2 \
@@ -1008,6 +1024,13 @@ def build_chr(items):
     """기존 베라모드 CHR을 복제해 이름/능력치만 바꾼다."""
     data = bytearray(items["CHR/0136.chr"])
     assert len(data) == 472
+    # 복제 원본이 베라모드인지 본다(98회차).
+    from dice_parse import parse_chr
+    source = parse_chr(bytes(data))
+    assert source["name"] == "베라모드" \
+        and source["obs_id"] == "1210", source
+    assert source["stats"] == \
+        [0, 0, 2, 0, 24, 3, 3, 1, 167, 3, 0, 0], source
     put_cstring(data, 196, 64, NAME)
     put_cstring(data, 260, 64, str(CHAR_ID))
     struct.pack_into("<I", data, 388, 1)  # 분류
@@ -1024,6 +1047,14 @@ def build_chr(items):
 
 def build_abl(items):
     """GS ABL을 복제해 Destroy+Block으로 바꾼다."""
+    # 짧은 ABL에서 struct.error가 아니라 assert로 멈추고
+    # 복제 원본이 GS인지 본다(98회차).
+    assert len(items["ABL/0056.abl"]) == 344
+    from dice_parse import parse_abl
+    source_abl = parse_abl(items["ABL/0056.abl"])
+    assert source_abl["name"] == "GS" \
+        and source_abl["id"] == 56 \
+        and source_abl["gauge_cap"] == 74, source_abl
     data = bytearray(items["ABL/0056.abl"])
     struct.pack_into("<I", data, 252, 74)  # 게이지 최대치(GS와 동일)
     struct.pack_into("<I", data, 256, ABILITY_ID)
@@ -1163,6 +1194,7 @@ def main():
             assert resolved != input_path.resolve() \
                 and not is_same_file(output, input_path), \
                 f"출력 경로가 입력 원본과 같음: {output}"
+
     if args.preview:
         assert Path(args.preview).resolve() != \
             Path(args.pak).resolve() \
@@ -1186,6 +1218,27 @@ def main():
     vanish_sound = validate_pcm_wav(
         vanish_path.read_bytes(), vanish_path)
     items = read_4lpk(Path(args.pak))
+    items[f"CHR/{CHAR_ID:04d}.chr"] = build_chr(items)
+    items[f"OBS/{CHAR_ID}.obs"] = obs
+    items["OBS/508.obs"] = fire_obs
+    # 앱 playSoundID(309/311/310)는 SND/309.snd,
+    # SND/311.snd, SND/310.snd를 찾는다. 이전 소환 85는 뺀다.
+    items.pop("SND/85.snd", None)
+    items["SND/309.snd"] = summon_sound
+    items["SND/311.snd"] = swing_sound
+    items["SND/310.snd"] = vanish_sound
+    items[f"ABL/{ABILITY_ID:04d}.abl"] = build_abl(items)
+    # 초상 원본 chm_112의 주인 CHR 136이 베라모드인지
+    # 대조한다(98회차).
+    from dice_parse import parse_chr
+    owner = parse_chr(items["CHR/0136.chr"])
+    assert owner["name"] == "베라모드" \
+        and owner["obs_id"] == "1210", owner
+    items[f"CardData/chm_{CHAR_ID}.gif"] = \
+        items["CardData/chm_112.gif"]
+    items = dict(sorted(items.items()))
+    total = pack(items, Path(args.out))
+    assert read_4lpk(Path(args.out)) == items
     if args.preview:
         # 대기 앞 숨쉬기 6프레임, 대기 옆/뒤, 공격 중간,
         # 패배 옆을 나란히 보여준다.
@@ -1199,22 +1252,6 @@ def main():
             sheet.alpha_composite(
                 image, (i * 180 + 90 + anchor_x, 170 + anchor_y))
         sheet.convert("RGB").save(args.preview)
-
-    items[f"CHR/{CHAR_ID:04d}.chr"] = build_chr(items)
-    items[f"OBS/{CHAR_ID}.obs"] = obs
-    items["OBS/508.obs"] = fire_obs
-    # 앱 playSoundID(309/311/310)는 SND/309.snd,
-    # SND/311.snd, SND/310.snd를 찾는다. 이전 소환 85는 뺀다.
-    items.pop("SND/85.snd", None)
-    items["SND/309.snd"] = summon_sound
-    items["SND/311.snd"] = swing_sound
-    items["SND/310.snd"] = vanish_sound
-    items[f"ABL/{ABILITY_ID:04d}.abl"] = build_abl(items)
-    items[f"CardData/chm_{CHAR_ID}.gif"] = \
-        items["CardData/chm_112.gif"]
-    items = dict(sorted(items.items()))
-    total = pack(items, Path(args.out))
-    assert read_4lpk(Path(args.out)) == items
     digest = hashlib.md5(Path(args.out).read_bytes()).hexdigest()
     print(f"{args.out}: {len(items)} entries, {total} bytes, "
           f"md5 {digest}")

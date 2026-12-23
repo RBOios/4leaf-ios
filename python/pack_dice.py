@@ -20,6 +20,8 @@
 """
 import argparse
 import binascii
+import calendar
+import math
 import os
 import struct
 import tempfile
@@ -40,14 +42,22 @@ MAX_ENTRIES = 10000
 MAX_NAME_BYTES = 256
 MAX_ENTRY_BYTES = 64_000_000
 MAX_PAK_BYTES = 200_000_000
-# 해제 총량 상한(89회차). 현재 pak 해제 총량은
-# 49,214,485바이트다. 앱 DiceArchive와 같은 값이다.
+# 해제 총량 상한(89회차). 앱 DiceArchive와 같은 값이다.
+# 현재 pak 해제 총량은 재포장 때마다 달라지므로 고정
+# 수치를 적지 않는다(104회차).
 MAX_TOTAL_BYTES = 256_000_000
 
 _BIDI_OR_ZERO_WIDTH = (
     set(range(0x200B, 0x2010)) | set(range(0x202A, 0x202F))
     | set(range(0x2060, 0x2065)) | set(range(0x2066, 0x2070))
-    | {0xFEFF, 0x00AD})
+    # 결합 그래핌 조이너·몽골 모음 구분자·주석 문자·
+    # 변이 선택자·줄/단락 구분자도 보이지 않는 이름
+    # 차이를 만든다(105·109회차).
+    | {0xFEFF, 0x00AD, 0x034F, 0x180E, 0x2028, 0x2029,
+       0x0085}
+    | set(range(0xFFF9, 0xFFFC))
+    | set(range(0xFE00, 0xFE10))
+    | set(range(0xE0100, 0xE01F0)))
 
 # zip 항목 하나의 해제 상한. 2x PNG와 frames.json은 수 MB
 # 수준이라 64MB면 충분하고, 조작된 zip의 무제한 해제를 막는다
@@ -73,6 +83,12 @@ def check_zip_limits(archive, max_entries=10000,
     총량을 부풀릴 수 있다. 2x PNG zip은 수십 항목·수 MB다.
     """
     infos = archive.infolist()
+    # 암호화 항목은 읽을 때 RuntimeError로 죽고, 중복
+    # 이름은 뒤 항목만 조용히 채택된다(107회차).
+    names = [info.filename for info in infos]
+    assert len(names) == len(set(names)), "zip 중복 항목 이름"
+    assert not any(info.flag_bits & 0x1 for info in infos), \
+        "zip 암호화 항목은 지원하지 않음"
     assert len(infos) <= max_entries, (
         f"zip 항목 수 {len(infos)} > {max_entries}")
     total = sum(info.file_size for info in infos)
@@ -88,6 +104,9 @@ def replacement_summary(before, after, prefix):
     않는다.
     """
     new = replaced = same = 0
+    deleted = sum(
+        1 for name in before
+        if name.startswith(prefix) and name not in after)
     for name, data in after.items():
         if not name.startswith(prefix):
             continue
@@ -97,7 +116,8 @@ def replacement_summary(before, after, prefix):
             replaced += 1
         else:
             same += 1
-    return f"신규 {new} 교체 {replaced} 동일 {same}"
+    return (f"신규 {new} 교체 {replaced} 동일 {same} "
+            f"삭제 {deleted}")
 
 
 def prune_prefix(items, prefix, expected_keys):
@@ -125,9 +145,11 @@ CLIENT_REQUIRED = {
     "CardData.pak": {f"chm_{n}.gif" for n in
                      list(range(1, 64)) + list(range(101, 124))
                      + list(range(125, 136))},
-    "Setup.pak": {"Btn.gif", "Btn2.gif", "Dialog1.gif",
-                  "Dialog2.gif", "Dialog3.gif", "Dialog4.gif",
-                  "ScrollBar.GIF"},
+    # 앱이 실제로 읽는 것만 필수다(108회차). 나머지
+    # MainFrame/Setup 항목은 있으면 수집하되 없어도
+    # 재포장을 막지 않는다.
+    "MainFrame.pak": {"SnapLogo.gif"},
+    "Setup.pak": {"Dialog4.gif"},
 }
 CLIENT_ENTRIES = {
     # CardData/Setup도 지정 집합만 수집한다(84회차).
@@ -142,18 +164,22 @@ CLIENT_ENTRIES = {
     "Registry.pak": {f"SAva{n:02d}.gif" for n in
                      list(range(7)) + list(range(80, 87))},
     # Setup: 설정 화면 원본(Dialog4 배경음/효과음 크기 등).
-    "Setup.pak": CLIENT_REQUIRED["Setup.pak"],
+    # 수집은 기존 7종을 유지하고 필수 요구만 Dialog4로
+    # 줄인다(108회차).
+    "Setup.pak": {"Btn.gif", "Btn2.gif", "Dialog1.gif",
+                  "Dialog2.gif", "Dialog3.gif", "Dialog4.gif",
+                  "ScrollBar.GIF"},
 }
 
 # 재포장 결과에 반드시 있어야 하는 Dice 자원. 경로 오타로
 # 빈 폴더를 읽으면 여기서 멈춰 기존 pak을 덮지 않는다(54회차).
 # 앱 load가 실제로 읽는 접두사만 필수다(83·96회차).
-# Dialog/BNR/Map/Region/D1Region은 앱이 읽지 않아 필수에서
+# Dialog/BNR/Map/Region/D1Region/Room은 앱이 읽지 않아 필수에서
 # 뺐고, pack도 같은 기준을 요구한다. MIDI는 접두사가
 # 아니라 00~06번 곡(mp3/mid) 존재로 본다.
 REQUIRED_PREFIXES = ("CHR/", "ABL/", "CRD/", "DMP/", "TIS/",
                      "OBS/", "OBS2/", "OBS3/", "IMG/",
-                     "SND/", "SND2/", "SND3/", "Gif/", "Room/")
+                     "SND/", "SND2/", "SND3/", "Gif/")
 REQUIRED_ENTRIES = ("MapList.d1", "CRD/CardList.ini")
 
 
@@ -261,6 +287,15 @@ def _validate_item_path(name):
     _validate_entry_name(parts[-1])
 
 
+def _read_capped(path):
+    # 크기 상한을 먼저 보고 읽는다(105회차). 거대 파일을
+    # 전부 메모리에 올린 뒤에야 pack 상한에 닿지 않는다.
+    size = path.stat().st_size
+    assert size <= MAX_ENTRY_BYTES, \
+        f"항목이 너무 큼: {path} {size}바이트"
+    return path.read_bytes()
+
+
 def _assert_not_hardlink(path):
     # 하드링크는 심링크 검사를 통과해 입력 폴더 밖 파일을
     # 수집하게 한다(88회차). 원본 자원은 전부 링크 수 1이다.
@@ -284,8 +319,7 @@ def collect_client(client_dir: Path):
             if wanted is None or name in wanted:
                 found.add(name)
                 _add_item(items, f"{pak.stem}/{name}", data)
-        required = wanted if wanted is not None \
-            else CLIENT_REQUIRED.get(pak_name, set())
+        required = CLIENT_REQUIRED.get(pak_name, wanted or set())
         missing = sorted(required - found)
         assert not missing, \
             f"{pak_name} 지정 항목 누락: {missing}"
@@ -332,9 +366,11 @@ def collect(dice_dir: Path):
         # 않게 한다(57회차). 숨김 폴더 안 자원은 조용히
         # 버리지 않고 오류로 알린다(74회차).
         if extra.name.startswith("."):
+            # 중첩 숨김 폴더 안 자원도 조용히 버리지
+            # 않는다(105회차).
             if extra.is_dir() and any(
-                    not child.name.startswith(".")
-                    for child in extra.iterdir()):
+                    path.is_file()
+                    for path in extra.rglob("*")):
                 raise AssertionError(
                     f"숨김 폴더 안 자원은 수집하지 않음: {extra}")
             # 숨김 .pak은 조용히 건너뛰지 않는다(86회차).
@@ -349,7 +385,7 @@ def collect(dice_dir: Path):
                 continue  # 위에서 이미 풀었다
             _validate_entry_name(extra.name)
             _assert_not_hardlink(extra)
-            _add_item(items, extra.name, extra.read_bytes())
+            _add_item(items, extra.name, _read_capped(extra))
         elif extra.is_dir():
             # .pak 이름 폴더를 자원 폴더로 수집하지 않는다
             # (86회차). Fake.pak/2.obs 같은 도달 불가 항목 방지.
@@ -373,7 +409,7 @@ def collect(dice_dir: Path):
                 _validate_entry_name(f.name)
                 _assert_not_hardlink(f)
                 _add_item(items, f"{extra.name}/{f.name}",
-                          f.read_bytes())
+                          _read_capped(f))
         else:
             # FIFO 등 비정규 파일은 조용히 버리지 않는다
             # (66회차).
@@ -518,9 +554,10 @@ def validate_png(data: bytes, expected_size=None,
     trns = None
     chunk_index = 0
     seen_singletons = set()
+    splt_names = set()
     singletons = {
         b"PLTE", b"tRNS", b"gAMA", b"cHRM", b"sRGB", b"pHYs",
-        b"iCCP", b"bKGD", b"hIST", b"sBIT", b"sPLT", b"tIME",
+        b"iCCP", b"bKGD", b"hIST", b"sBIT", b"tIME",
         b"eXIf", b"sTER", b"oFFs", b"pCAL", b"sCAL",
     }
     # PLTE 앞에 와야 하는 청크와 뒤에 와야 하는 청크.
@@ -556,7 +593,7 @@ def validate_png(data: bytes, expected_size=None,
             # 텍스트 청크는 복수 허용이다(84회차). 그 밖의
             # 알려진 보조 청크와 미지 ancillary는 중복을
             # 거부한다(65·87회차).
-            if kind not in (b"tEXt", b"zTXt", b"iTXt"):
+            if kind not in (b"tEXt", b"zTXt", b"iTXt", b"sPLT"):
                 assert kind not in seen_singletons, \
                     f"PNG {kind!r} 중복"
                 seen_singletons.add(kind)
@@ -584,8 +621,11 @@ def validate_png(data: bytes, expected_size=None,
                 f"PNG 컬러타입 {color_type}"
             assert bit_depth in valid_depths[color_type], \
                 f"PNG 비트깊이 {bit_depth} 컬러타입 {color_type}"
-            assert 0 < width <= 20000 and 0 < height <= 20000 \
-                and width * height <= 64_000_000, \
+            # 현재 2x PNG 최대 150x206이다. 거대 치수는
+            # 해제·픽셀 루프 비용 상한을 사실상 없애므로
+            # 4096/800만 픽셀로 제한한다(107회차).
+            assert 0 < width <= 4096 and 0 < height <= 4096 \
+                and width * height <= 8_000_000, \
                 f"PNG 치수 과대 {(width, height)}"
         elif kind == b"PLTE":
             assert color_type in (2, 3, 6), \
@@ -630,6 +670,8 @@ def validate_png(data: bytes, expected_size=None,
                 assert length == 9, "PNG pHYs 길이 오류"
                 assert chunk[8] in (0, 1), "PNG pHYs 단위 오류"
                 ppux, ppuy = struct.unpack(">II", chunk[:8])
+                # 사용자 2x PNG가 pHYs(0,1,0)을 실제로 쓰므로 한쪽
+                # 0은 종횡비 표기로 허용한다(103회차 부분).
                 assert ppux or ppuy, "PNG pHYs 값 0"
             elif kind == b"sRGB":
                 assert length == 1 and chunk[0] <= 3, \
@@ -645,7 +687,13 @@ def validate_png(data: bytes, expected_size=None,
                     "PNG iCCP 압축 방식 오류"
                 profile = _png_decompress_capped(
                     rest[1:], "iCCP")
-                assert profile, "PNG iCCP 프로필 없음"
+                # ICC 헤더 선언 크기가 실제 길이와 같아야
+                # 한다(103회차).
+                assert len(profile) >= 128, "PNG iCCP 프로필 없음"
+                declared = struct.unpack_from(
+                    ">I", profile, 0)[0]
+                assert declared == len(profile), \
+                    f"PNG iCCP 선언 크기 {declared} != {len(profile)}"
             elif kind == b"gAMA":
                 assert length == 4, "PNG gAMA 길이 오류"
                 gamma = struct.unpack(">I", chunk)[0]
@@ -705,9 +753,22 @@ def validate_png(data: bytes, expected_size=None,
                 rest = rest[2:]
                 nul = rest.find(b"\0")
                 assert nul >= 0, "PNG iTXt 언어 태그 오류"
+                language = rest[:nul]
+                # 언어 태그는 ASCII 문자·숫자·하이픈만
+                # 허용한다(103회차).
+                assert all(
+                    48 <= c <= 57 or 65 <= c <= 90
+                    or 97 <= c <= 122 or c == 45
+                    for c in language), "PNG iTXt 언어 태그 오류"
                 rest = rest[nul + 1:]
                 nul = rest.find(b"\0")
                 assert nul >= 0, "PNG iTXt 번역 키워드 오류"
+                try:
+                    rest[:nul].decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    raise AssertionError(
+                        f"PNG iTXt 번역 키워드 UTF-8 오류: {exc}"
+                    ) from exc
                 text = rest[nul + 1:]
                 if chunk[chunk.find(b"\0") + 1] == 1:
                     text = _png_decompress_capped(text, "iTXt")
@@ -717,7 +778,11 @@ def validate_png(data: bytes, expected_size=None,
                     raise AssertionError(
                         f"PNG iTXt UTF-8 오류: {exc}") from exc
             elif kind == b"sPLT":
+                # 이름이 다르면 복수 sPLT를 허용한다(99회차).
                 _keyword, rest = _png_keyword(chunk, "sPLT")
+                assert _keyword not in splt_names, \
+                    "PNG sPLT 이름 중복"
+                splt_names.add(_keyword)
                 assert rest and rest[0] in (8, 16), \
                     "PNG sPLT 깊이 오류"
                 entry_size = 6 if rest[0] == 8 else 10
@@ -726,14 +791,27 @@ def validate_png(data: bytes, expected_size=None,
                     "PNG sPLT 길이 오류"
             elif kind == b"tIME":
                 assert length == 7, "PNG tIME 길이 오류"
-                _year, month, day, hour, minute, second = \
+                year, month, day, hour, minute, second = \
                     struct.unpack(">HBBBBB", chunk)
-                assert 1 <= month <= 12 and 1 <= day <= 31 \
+                assert year >= 1 and 1 <= month <= 12 \
+                    and 1 <= day <= calendar.monthrange(
+                        year, month)[1] \
                     and hour <= 23 and minute <= 59 \
                     and second <= 60, "PNG tIME 값 오류"
             elif kind == b"eXIf":
                 assert length >= 8 and chunk[:4] in (
                     b"II*\0", b"MM\0*"), "PNG eXIf 헤더 오류"
+                # IFD 오프셋·항목 수가 본문 안에 드는지
+                # 본다(103회차).
+                endian = "<" if chunk[:2] == b"II" else ">"
+                ifd = struct.unpack_from(
+                    endian + "I", chunk, 4)[0]
+                assert 8 <= ifd and ifd + 2 <= length, \
+                    "PNG eXIf IFD 오프셋 오류"
+                count = struct.unpack_from(
+                    endian + "H", chunk, ifd)[0]
+                assert ifd + 2 + count * 12 + 4 <= length, \
+                    "PNG eXIf IFD 잘림"
             elif kind == b"sTER":
                 assert length == 1 and chunk[0] in (0, 1), \
                     "PNG sTER 오류"
@@ -748,6 +826,16 @@ def validate_png(data: bytes, expected_size=None,
                 params = rest[10:].split(b"\0")
                 assert len(params) == equation + 2, \
                     "PNG pCAL 매개변수 수 오류"
+                for param in params:
+                    try:
+                        value = float(param.decode("ascii"))
+                    except (ValueError,
+                            UnicodeDecodeError) as exc:
+                        raise AssertionError(
+                            f"PNG pCAL 매개변수 오류: {exc}"
+                        ) from exc
+                    assert math.isfinite(value), \
+                        "PNG pCAL 매개변수 유한값 아님"
             elif kind == b"sCAL":
                 assert length >= 4 and chunk[0] in (1, 2), \
                     "PNG sCAL 오류"
@@ -759,7 +847,8 @@ def validate_png(data: bytes, expected_size=None,
                     except (ValueError, UnicodeDecodeError) as exc:
                         raise AssertionError(
                             f"PNG sCAL 값 오류: {exc}") from exc
-                    assert value > 0, "PNG sCAL 값 오류"
+                    assert math.isfinite(value) and value > 0, \
+                        "PNG sCAL 값 오류"
             elif kind in singletons:
                 pass
             else:
@@ -888,11 +977,72 @@ def validate_png(data: bytes, expected_size=None,
     return width, height
 
 
+def _gif_lzw_decode(payload, min_code, expected_pixels):
+    """GIF LZW를 실제로 디코딩해 픽셀 수를 검증한다.
+
+    서브블록만 건너뛰면 깨진 LZW가 통과한다(101회차).
+    """
+    clear = 1 << min_code
+    eoi = clear + 1
+    bit_pos = 0
+    total_bits = len(payload) * 8
+
+    def read_code(size):
+        nonlocal bit_pos
+        if bit_pos + size > total_bits:
+            return None
+        value = 0
+        for i in range(size):
+            byte = payload[(bit_pos + i) // 8]
+            value |= ((byte >> ((bit_pos + i) % 8)) & 1) << i
+        bit_pos += size
+        return value
+
+    table = None
+    code_size = min_code + 1
+    previous = None
+    pixels = 0
+    while True:
+        code = read_code(code_size)
+        assert code is not None, "GIF LZW 잘림"
+        if code == clear:
+            table = [[i] for i in range(clear)] + [[], []]
+            code_size = min_code + 1
+            previous = None
+            continue
+        assert table is not None, "GIF LZW 클리어 코드 없음"
+        if code == eoi:
+            break
+        if previous is None:
+            assert code < clear, "GIF LZW 첫 코드 오류"
+            entry = table[code]
+            pixels += len(entry)
+            previous = entry
+            continue
+        if code < len(table) and table[code]:
+            entry = table[code]
+        elif code == len(table):
+            entry = previous + [previous[0]]
+        else:
+            raise AssertionError(f"GIF LZW 코드 범위 밖 {code}")
+        pixels += len(entry)
+        assert pixels <= expected_pixels, "GIF LZW 픽셀 초과"
+        if len(table) < 4096:
+            table.append(previous + [entry[0]])
+            if len(table) == (1 << code_size) \
+                    and code_size < 12:
+                code_size += 1
+        previous = entry
+    assert pixels == expected_pixels, \
+        f"GIF LZW 픽셀 수 {pixels} != {expected_pixels}"
+
+
 def gif_frames(data: bytes):
     """GIF 논리 화면 크기와 이미지 디스크립터 목록을 읽는다.
 
     헤더·논리 화면·전역 색상표·확장/이미지 블록·트레일러를
-    끝까지 파싱한다(90·93회차). 반환: ((너비, 높이),
+    끝까지 파싱하고 LZW 픽셀까지 디코딩한다(90·93·101·
+    103·107회차). 반환: ((너비, 높이),
     [(left, top, 너비, 높이), ...]).
     """
     assert len(data) >= 14 and data[:6] in (
@@ -900,19 +1050,34 @@ def gif_frames(data: bytes):
     width, height = struct.unpack_from("<HH", data, 6)
     assert width > 0 and height > 0, (width, height)
     packed = data[10]
+    background = data[11]
+    aspect = data[12]
+    # 배경색 인덱스는 전역 색상표 안, 종횡비는 규격
+    # 범위(0 또는 1~255 중 실제 비율값)여야 한다.
+    # 현재 GIF는 전부 배경 인덱스가 표 안·종횡비 0이다
+    # (107회차).
+    if packed & 0x80:
+        assert background < 2 ** ((packed & 0x07) + 1), \
+            "GIF 배경색 인덱스 범위 밖"
+    else:
+        assert background == 0, "GIF 배경색 인덱스 오류"
+    assert aspect == 0 or 1 <= aspect <= 255
     pos = 13
     if packed & 0x80:
         pos += 3 * (2 ** ((packed & 0x07) + 1))
+        assert pos <= len(data), "GIF 전역 색상표 잘림"
     frames = []
 
-    def sub_blocks(pos):
+    def sub_block_data(pos):
+        chunks = []
         while True:
             assert pos < len(data), "GIF 서브블록 잘림"
             size = data[pos]
             pos += 1
             if size == 0:
-                return pos
+                return b"".join(chunks), pos
             assert pos + size <= len(data), "GIF 서브블록 잘림"
+            chunks.append(data[pos:pos + size])
             pos += size
 
     while pos < len(data):
@@ -924,14 +1089,56 @@ def gif_frames(data: bytes):
             return (width, height), frames
         if marker == 0x21:  # 확장
             assert pos < len(data), "GIF 확장 잘림"
-            pos += 1  # 레이블
-            pos = sub_blocks(pos)
+            label = data[pos]
+            pos += 1
+            # 라벨별 구조를 검증한다(103회차). 미지 라벨은
+            # 디코더마다 처리가 갈려 거부한다.
+            if label == 0xF9:  # 그래픽 제어
+                assert pos < len(data) and data[pos] == 4, \
+                    "GIF GCE 크기 오류"
+                assert pos + 6 <= len(data), "GIF GCE 잘림"
+                gce_packed = data[pos + 1]
+                assert gce_packed & 0xE0 == 0, \
+                    "GIF GCE 예약 비트"
+                assert (gce_packed >> 2) & 0x07 <= 3, \
+                    "GIF GCE disposal 범위 밖"
+                if gce_packed & 0x01:
+                    # 투명 인덱스는 색상표 범위 안이어야
+                    # 한다(전역 표가 있을 때).
+                    if packed & 0x80:
+                        assert data[pos + 4] < 2 ** (
+                            (packed & 0x07) + 1), \
+                            "GIF 투명 인덱스 범위 밖"
+                assert data[pos + 5] == 0, "GIF GCE 종료 오류"
+                pos += 6
+            elif label == 0xFF:  # 애플리케이션
+                assert pos < len(data) and data[pos] == 11, \
+                    "GIF 애플리케이션 확장 크기 오류"
+                assert pos + 12 <= len(data), \
+                    "GIF 애플리케이션 확장 잘림"
+                pos += 12
+                _payload, pos = sub_block_data(pos)
+            elif label == 0x01:  # 플레인 텍스트
+                assert pos < len(data) and data[pos] == 12, \
+                    "GIF 플레인 텍스트 크기 오류"
+                assert pos + 13 <= len(data), \
+                    "GIF 플레인 텍스트 잘림"
+                pos += 13
+                _payload, pos = sub_block_data(pos)
+            elif label == 0xFE:  # 주석
+                _payload, pos = sub_block_data(pos)
+            else:
+                raise AssertionError(
+                    f"GIF 미지 확장 라벨 {label:#x}")
         elif marker == 0x2C:  # 이미지 디스크립터
             assert pos + 9 <= len(data), "GIF 디스크립터 잘림"
             left, top, frame_w, frame_h = struct.unpack_from(
                 "<HHHH", data, pos)
             frame_packed = data[pos + 8]
             pos += 9
+            # 예약 비트(0x18)는 0이어야 한다(107회차).
+            assert frame_packed & 0x18 == 0, \
+                "GIF 디스크립터 예약 비트"
             assert frame_w > 0 and frame_h > 0, (frame_w, frame_h)
             assert left + frame_w <= width \
                 and top + frame_h <= height, \
@@ -939,9 +1146,13 @@ def gif_frames(data: bytes):
             frames.append((left, top, frame_w, frame_h))
             if frame_packed & 0x80:
                 pos += 3 * (2 ** ((frame_packed & 0x07) + 1))
+                assert pos <= len(data), "GIF 지역 색상표 잘림"
             assert pos < len(data), "GIF LZW 잘림"
-            assert 2 <= data[pos] <= 8, "GIF LZW 최소 코드 오류"
-            pos = sub_blocks(pos + 1)
+            min_code = data[pos]
+            assert 2 <= min_code <= 8, "GIF LZW 최소 코드 오류"
+            payload, pos = sub_block_data(pos + 1)
+            _gif_lzw_decode(payload, min_code,
+                            frame_w * frame_h)
         else:
             raise AssertionError(f"GIF 블록 마커 {marker:#x}")
     raise AssertionError("GIF 트레일러 없음")
@@ -957,6 +1168,160 @@ def validate_gif(data: bytes, expected_size=None,
         # 통과시키지 않는다(90회차).
         assert frames == [(0, 0, size[0], size[1])], frames
     return size
+
+
+
+def validate_bmp(data: bytes, name: str):
+    """BMP 헤더와 픽셀 데이터 범위를 검증한다(98회차)."""
+    assert len(data) >= 54 and data[:2] == b"BM", \
+        f"BMP 아님: {name}"
+    # 파일 크기 필드는 원본 scrollButton.bmp처럼 실제와
+    # 다를 수 있어 강제하지 않는다.
+    data_offset = struct.unpack_from("<I", data, 10)[0]
+    dib_size = struct.unpack_from("<I", data, 14)[0]
+    assert dib_size >= 40, (name, dib_size)
+    width, height, planes, bpp, compression = \
+        struct.unpack_from("<iiHHI", data, 18)
+    assert width > 0 and height != 0 and planes == 1, \
+        (name, width, height, planes)
+    assert bpp in (1, 4, 8, 16, 24, 32), (name, bpp)
+    assert compression in (0, 3), (name, compression)
+    assert 14 + dib_size <= data_offset < len(data), \
+        (name, data_offset)
+    row_bytes = ((bpp * width + 31) // 32) * 4
+    assert data_offset + row_bytes * abs(height) <= len(data), \
+        f"BMP 픽셀 데이터 잘림: {name}"
+
+
+_MP3_BITRATES = {
+    ("1", 1): [32, 64, 96, 128, 160, 192, 224, 256, 288,
+               320, 352, 384, 416, 448],
+    ("1", 2): [32, 48, 56, 64, 80, 96, 112, 128, 160, 192,
+               224, 256, 320, 384],
+    ("1", 3): [32, 40, 48, 56, 64, 80, 96, 112, 128, 160,
+               192, 224, 256, 320],
+    ("2", 1): [32, 48, 56, 64, 80, 96, 112, 128, 144, 160,
+               176, 192, 224, 256],
+    ("2", 2): [8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112,
+               128, 144, 160],
+    ("2", 3): [8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112,
+               128, 144, 160],
+}
+_MP3_RATES = {"1": [44100, 48000, 32000],
+              "2": [22050, 24000, 16000],
+              "2.5": [11025, 12000, 8000]}
+
+
+def validate_mp3(data: bytes, name: str):
+    """MPEG 오디오 프레임을 끝까지 걷는다(98회차)."""
+    pos = 0
+    if data[:3] == b"ID3":
+        assert len(data) >= 10 and data[3] in (2, 3, 4), name
+        size_bytes = data[6:10]
+        assert all(b < 0x80 for b in size_bytes), name
+        tag_size = ((size_bytes[0] << 21)
+                    | (size_bytes[1] << 14)
+                    | (size_bytes[2] << 7) | size_bytes[3])
+        pos = 10 + tag_size
+        if data[3] == 4 and data[5] & 0x10:
+            pos += 10
+        assert pos <= len(data), name
+    end = len(data)
+    if end - pos > 128 and data[end - 128:end - 125] == b"TAG":
+        end -= 128
+    frames = 0
+    while pos < end:
+        assert pos + 4 <= end, f"MP3 프레임 헤더 잘림: {name}"
+        header = struct.unpack_from(">I", data, pos)[0]
+        assert header >> 21 == 0x7FF, \
+            f"MP3 프레임 동기 없음 @{pos}: {name}"
+        version_bits = (header >> 19) & 0x3
+        assert version_bits != 1, name
+        version = {3: "1", 2: "2", 0: "2.5"}[version_bits]
+        layer_bits = (header >> 17) & 0x3
+        assert layer_bits != 0, name
+        layer = 4 - layer_bits
+        bitrate_index = (header >> 12) & 0xF
+        assert 1 <= bitrate_index <= 14, name
+        rate_index = (header >> 10) & 0x3
+        assert rate_index < 3, name
+        padding = (header >> 9) & 0x1
+        group = "1" if version == "1" else "2"
+        bitrate = _MP3_BITRATES[(group, layer)][
+            bitrate_index - 1] * 1000
+        rate = _MP3_RATES[version][rate_index]
+        if layer == 1:
+            frame_size = (12 * bitrate // rate + padding) * 4
+        elif layer == 3 and version != "1":
+            frame_size = 72 * bitrate // rate + padding
+        else:
+            frame_size = 144 * bitrate // rate + padding
+        assert frame_size >= 4 and pos + frame_size <= end, \
+            f"MP3 프레임 잘림 @{pos}: {name}"
+        pos += frame_size
+        frames += 1
+    assert frames > 0 and pos == end, name
+
+
+def validate_snd_wav(data: bytes, name: str):
+    """SND(WAV) fmt 필드와 청크 순회를 검증한다.
+
+    fact가 fmt보다 앞선 파일도 받아들이고(99회차), 마지막
+    패딩이 빠진 홀수 청크도 허용하며(109회차), 후행
+    쓰레기는 거부한다(98·103·104회차).
+    """
+    assert len(data) >= 44 and data[:4] == b"RIFF" \
+        and data[8:12] == b"WAVE", f"SND WAV 아님: {name}"
+    riff_size = struct.unpack_from("<I", data, 4)[0]
+    assert riff_size + 8 in (len(data), len(data) + 1), name
+    pos = 12
+    fmt = None
+    seen_data = seen_fact = False
+    while pos + 8 <= len(data):
+        chunk = data[pos:pos + 4]
+        size = struct.unpack_from("<I", data, pos + 4)[0]
+        body = pos + 8
+        assert body + size <= len(data) + 1, name
+        if chunk == b"fmt ":
+            assert fmt is None and size >= 16, name
+            fmt = struct.unpack_from("<HHIIHH", data, body)
+            code, channels, rate, byte_rate, block_align, \
+                bits = fmt
+            assert code in (1, 2, 3, 6, 7, 0x11, 0xFFFE), \
+                f"SND 형식 코드 {code}: {name}"
+            assert channels in (1, 2), f"SND 채널: {name}"
+            assert 8000 <= rate <= 192000, \
+                f"SND 샘플레이트: {name}"
+            if code in (1, 3, 6, 7):
+                expected_bits = {1: (8, 16, 24, 32),
+                                 3: (32, 64),
+                                 6: (8,), 7: (8,)}[code]
+                assert bits in expected_bits, \
+                    f"SND 비트: {name}"
+                assert block_align == channels * bits // 8, \
+                    f"SND blockAlign: {name}"
+                assert byte_rate == rate * block_align, \
+                    f"SND byteRate: {name}"
+            elif code in (0x11, 2):
+                assert bits == 4, f"SND ADPCM 비트: {name}"
+                assert block_align >= channels * 4, name
+            elif code == 0xFFFE:
+                assert size >= 40, name
+                sub = struct.unpack_from(
+                    "<H", data, body + 24)[0]
+                assert sub in (1, 2, 3, 6, 7, 0x11), \
+                    f"SND extensible SubFormat: {name}"
+        elif chunk == b"fact":
+            assert not seen_fact and size >= 4, name
+            seen_fact = True
+        elif chunk == b"data":
+            assert fmt is not None and not seen_data \
+                and size > 0, name
+            seen_data = True
+        pos = body + size + (size & 1)
+    assert pos in (len(data), len(data) + 1), \
+        f"SND 후행 쓰레기: {name}"
+    assert fmt is not None and seen_data, name
 
 
 def validate_resource_content(name, data):
@@ -975,57 +1340,46 @@ def validate_resource_content(name, data):
     elif lower.endswith(".gif"):
         validate_gif(data)
     elif lower.endswith(".bmp"):
-        assert len(data) >= 26 and data[:2] == b"BM", \
-            f"BMP 아님: {name}"
-        data_offset = struct.unpack_from("<I", data, 10)[0]
-        dib_size = struct.unpack_from("<I", data, 14)[0]
-        assert dib_size >= 40 and 14 + dib_size <= len(data), name
-        bmp_w, bmp_h = struct.unpack_from("<ii", data, 18)
-        planes, bpp = struct.unpack_from("<HH", data, 26)
-        assert bmp_w != 0 and bmp_h != 0 \
-            and abs(bmp_w) <= 8192 and abs(bmp_h) <= 8192, name
-        assert planes == 1 and bpp in (1, 4, 8, 16, 24, 32), name
-        assert 0 < data_offset < len(data), name
+        validate_bmp(data, name)
     elif lower.endswith(".mp3"):
-        pos = 0
-        if data[:3] == b"ID3":
-            assert len(data) >= 10 and data[3] in (2, 3, 4), name
-            size = 0
-            for byte in data[6:10]:
-                assert byte < 0x80, name
-                size = (size << 7) | byte
-            pos = 10 + size
-            if data[5] & 0x10:  # 푸터
-                pos += 10
-        assert pos + 2 <= len(data) \
-            and data[pos] == 0xFF and data[pos + 1] & 0xE0 == 0xE0, \
-            f"MP3 프레임 동기 없음: {name}"
+        validate_mp3(data, name)
     elif lower.endswith(".snd"):
-        assert len(data) >= 44 and data[:4] == b"RIFF" \
-            and data[8:12] == b"WAVE", f"SND WAV 아님: {name}"
-        riff_size = struct.unpack_from("<I", data, 4)[0]
-        assert abs(riff_size + 8 - len(data)) <= 1, name
-        pos = 12
-        seen_fmt = seen_data = False
-        while pos + 8 <= len(data):
-            chunk = data[pos:pos + 4]
-            size = struct.unpack_from("<I", data, pos + 4)[0]
-            assert pos + 8 + size <= len(data), name
-            if chunk == b"fmt ":
-                assert not seen_fmt and size >= 16, name
-                code = struct.unpack_from(
-                    "<H", data, pos + 8)[0]
-                assert code in (1, 2, 3, 6, 7, 0xFFFE), \
-                    f"SND 형식 코드 {code}: {name}"
-                seen_fmt = True
-            elif chunk == b"data":
-                assert seen_fmt and not seen_data and size > 0, name
-                seen_data = True
-            pos += 8 + size + (size & 1)
-        assert seen_fmt and seen_data, name
-
+        validate_snd_wav(data, name)
+    elif lower.endswith((".obs", ".spr", ".chr", ".abl",
+                         ".tis", ".dmp", ".dmo", ".mve")) \
+            or (lower.endswith(".crd")
+                and name.startswith("CRD/")):
+        # 핵심 게임 자원도 내용 구조를 검증한다(107회차).
+        # 루트 G3P1.crd는 카드 형식이 아니라 제외한다.
+        from dice_parse import (parse_abl, parse_chr,
+                                parse_crd, parse_dmo,
+                                parse_dmp, parse_mve,
+                                parse_tis)
+        from sprite_decode import parse_sprites
+        try:
+            if lower.endswith((".obs", ".spr")):
+                parse_sprites(data)
+            elif lower.endswith(".chr"):
+                parse_chr(data)
+            elif lower.endswith(".abl"):
+                parse_abl(data)
+            elif lower.endswith(".crd"):
+                parse_crd(data)
+            elif lower.endswith(".tis"):
+                parse_tis(data)
+            elif lower.endswith(".dmp"):
+                parse_dmp(data)
+            elif lower.endswith(".dmo"):
+                parse_dmo(data)
+            elif lower.endswith(".mve"):
+                parse_mve(data)
+        except AssertionError as exc:
+            raise AssertionError(f"{name}: {exc}") from exc
 
 def read_4lpk(path: Path):
+    # 파일 크기를 먼저 보고 읽는다(105회차).
+    assert path.stat().st_size <= MAX_PAK_BYTES, \
+        f"4LPK가 너무 큼: {path}"
     raw = path.read_bytes()
     assert len(raw) >= 12 and raw[:4] == MAGIC, "bad magic"
     version, count = struct.unpack_from("<II", raw, 4)

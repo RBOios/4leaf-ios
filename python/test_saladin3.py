@@ -49,7 +49,7 @@ def main():
     items = read_4lpk(pak_path)
     assert len(items) == 1037, len(items)
     digest = hashlib.md5(pak_path.read_bytes()).hexdigest()
-    assert digest == "5c79d1d9739fa791341edbe938c8b3f4", digest
+    assert digest == "7ed84b34118a522c28fc5868e8ab8af3", digest
 
     # CHR 510: 살라딘2(C), OBS 510. 속성은 사용자
     # 지정대로 속성은 살라딘2와 동일(소드·순간이동),
@@ -98,8 +98,8 @@ def main():
     assert step_frames[-6:] == step_frames[3:9][::-1], step_frames
     effects = [(r[0], r[1], r[3], r[4], r[5], r[6])
                for r in attack.records if r[2] == 2]
-    assert effects == [(30, 12, 511, 0, 0, 0),
-                       (45, 9, 511, 1, 0, 0),
+    assert effects == [(30, 15, 511, 0, 0, 0),
+                       (45, 12, 511, 1, 0, 0),
                        (60, 9, 511, 2, 0, 0)], effects
     sounds = [(r[0], r[1], r[3]) for r in attack.records
               if r[2] == 1]
@@ -218,18 +218,18 @@ def main():
     defeat = frames[defeat_frames[0]]
     assert (defeat.width, defeat.height) == (44, 63)
     assert (defeat.anchor_x, defeat.anchor_y) == (-21, -52)
-    assert len(frames) == 53, len(frames)
+    assert len(frames) == 55, len(frames)
 
-    # OBS 511 분홍 이펙트 1186: 변이 0=13~16,
-    # 1=19~21, 2=23~25, 각 프레임 3틱.
+    # OBS 511 분홍 이펙트 1186: 변이 0=13~17,
+    # 1=19~22, 2=23~25(페이드 프레임 포함), 각 3틱.
     effect_obs = items["OBS/511.obs"]
     effect_sprites, _ = parse_sprites(effect_obs)
     effect_animations = parse_animations(effect_obs)
-    assert len(effect_sprites[0].frames) == 10
+    assert len(effect_sprites[0].frames) == 12
     assert [a.total_ticks for a in effect_animations] == \
-        [12, 9, 9]
+        [15, 12, 9]
     assert [len(a.frame_steps) for a in effect_animations] == \
-        [4, 3, 3]
+        [5, 4, 3]
     # 첫 프레임은 원본 13번(180x107, 앵커 -140,-91)이다.
     first = effect_sprites[0].frames[0]
     assert (first.width, first.height) == (180, 107)
@@ -255,7 +255,7 @@ def main():
     for doc in ("APP_SKELETON.md", "SPRITE_DATA.md"):
         text = read_doc(doc)
         assert "살라딘2(C)" in text and "분홍 이펙트" in text, doc
-        assert "5c79d1d9739fa791341edbe938c8b3f4" in text, doc
+        assert "7ed84b34118a522c28fc5868e8ab8af3" in text, doc
     print("test_saladin3: 전부 통과")
 
 

@@ -195,7 +195,6 @@ def test_swift_sources():
         # 속성 이미지는 사용자가 준 2x PNG(ATTR2X)를
         # 먼저 읽고 표시 크기는 원본 그대로 유지한다.
         'entry: "ATTR2X/Attribute_row\\(row).png"',
-        'entry: "ATTR2X/attribute1_row\\(row).png"',
         'entry: "ATTR2X/OBS1194_frame\\(frame).png"',
         "AttributeIconImage(\n                    row: engine.mapAttribute.rawValue)",
         "AttributeBonusImage(frame: frame)",

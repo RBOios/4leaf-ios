@@ -11,7 +11,9 @@ chrbody.txt의 살라딘(3)) 원본 프레임만 주사위 OBS
 
 사용자 지정(2026-12-23, 확정): 공격 모션은 사용자가
 확인한 GIF(saladin3-1185-blade-out-stab-retract-
-pink-side.gif) 방식이다. 칼이 스르륵 나온 뒤 분홍
+pink-side.gif) 방식이다. 도구 입력 마스크 GIF는
+261x216인 saladin3-1185-blade-slide-out-side.gif이며
+확정 GIF(다른 크기)와 이름이 다르다(97회차). 칼이 스르륵 나온 뒤 분홍
 이펙트(PC 원본 SpriteCode 1186)와 함께 휘두르고
 찌른 뒤, 휘두르는 동작은 되돌리지 않고 칼 나오는
 장면을 역재생해 칼만 도로 들어간다.
@@ -98,7 +100,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 from add_veramod_awakened import (assert_frame_pixels_equal,
                                    encode_obs, put_cstring,
                                    load_pc_frames as _load_pc_frames)  # noqa: E402
-from pack_dice import is_same_file, pack, read_4lpk  # noqa: E402
+from pack_dice import (check_zip_limits, is_same_file,  # noqa: E402
+                       pack, read_4lpk, read_zip_entry)
 from sprite_decode import decode_frame, parse_animations, parse_sprites  # noqa: E402
 
 try:
@@ -149,12 +152,14 @@ LEG_COLOR = (40, 32, 32, 255)
 # 6~8 패배 뒤/옆/앞, 9~11 상태이상 뒤/옆/앞,
 # 12 공격, 13 선행 연출, 14~16 어빌리티/승리다.
 SLOTS = [
-    ([(0, 12), (1, 12)], [], []),
+    # 대기 뒤/앞은 원본 3프레임 순환(000~002/052~054)을
+    # 전부 쓴다(97회차). 총 24틱은 그대로다.
+    ([(0, 8), (1, 8), (2, 8)], [], []),
     # 1 옆 대기(전투 롤 전 자세): 사용자 사진 지정대로
     # 손을 얼굴 쪽으로 올린 원본 039다. 026/027은 팔을
     # 앞으로 내민 자세라 전투 대기로 쓰지 않는다.
     ([(39, 12), (39, 12)], [], []),
-    ([(52, 12), (53, 12)], [], []),
+    ([(52, 8), (53, 8), (54, 8)], [], []),
     ([(frame, 5) for frame in range(6, 12)], [], []),
     ([(frame, 5) for frame in range(32, 38)], [], []),
     ([(frame, 5) for frame in range(58, 64)], [], []),
@@ -199,12 +204,12 @@ SLOTS = [
       for i, duration in zip(
           reversed(range(EMERGE_STEPS)),
           (3, 3, 3, 2, 2, 2))],
-     # 분홍 이펙트 1186: 첫 휘두르기 변이 0(13~16),
-     # 두 번째 찌르기 변이 1(19~21), 세 번째 찌르기
+     # 분홍 이펙트 1186: 첫 휘두르기 변이 0(13~17),
+     # 두 번째 찌르기 변이 1(19~22), 세 번째 찌르기
      # 변이 2(23~25). dx/dy=0이면 원본 앵커가 상대
      # 쪽으로 뻗는 GIF 배치와 맞는다.
-     [(30, 12, EFFECT_ID, 0, 0, 0),
-      (45, 9, EFFECT_ID, 1, 0, 0),
+     [(30, 15, EFFECT_ID, 0, 0, 0),
+      (45, 12, EFFECT_ID, 1, 0, 0),
       (60, 9, EFFECT_ID, 2, 0, 0)],
      [(15, 23, DRAW_SOUND_ID), (31, 30, 2175),
       (46, 30, 2175), (61, 30, 2176),
@@ -407,8 +412,8 @@ def build_obs(source_frames, emerges):
         [0, 3, 6, 9, 15, 18, 21, 24, 27, 30, 34, 38,
          42, 45, 50, 55, 60, 63, 75, 78, 81, 84, 86, 88]
     assert attack_effects == \
-        [(30, 12, EFFECT_ID, 0, 0, 0),
-         (45, 9, EFFECT_ID, 1, 0, 0),
+        [(30, 15, EFFECT_ID, 0, 0, 0),
+         (45, 12, EFFECT_ID, 1, 0, 0),
          (60, 9, EFFECT_ID, 2, 0, 0)], attack_effects
     attack_sounds = [(r[0], r[1], r[3])
                      for r in animations[12].records if r[2] == 1]
@@ -431,7 +436,10 @@ def build_obs(source_frames, emerges):
 
 
 # 분홍 이펙트 1186 옆모습 구간. 변이별 프레임 순서다.
-EFFECT_VARIANTS = [[13, 14, 15, 16], [19, 20, 21],
+# 페이드 프레임 17·22까지 포함해 밝은 상태에서
+# 갑자기 꺼지지 않게 한다(97회차).
+EFFECT_VARIANTS = [[13, 14, 15, 16, 17],
+                   [19, 20, 21, 22],
                    [23, 24, 25]]
 
 
@@ -444,7 +452,9 @@ def build_effect_obs(zip_path):
     합성으로 밝은 부분만 빛나게 그린다.
     """
     with zipfile.ZipFile(zip_path) as archive:
-        readme = archive.read("README.txt").decode("utf-8")
+        check_zip_limits(archive)
+        readme = read_zip_entry(
+            archive, "README.txt").decode("utf-8")
         anchors = {}
         for match in re.finditer(
                 r"^(\d{3}): (\d+)x(\d+), 앵커 "
@@ -457,7 +467,8 @@ def build_effect_obs(zip_path):
                            for frame in variant})
         frames = []
         for frame_id in selected:
-            image = Image.open(io.BytesIO(archive.read(
+            image = Image.open(io.BytesIO(read_zip_entry(
+                archive,
                 f"frame_{frame_id:03d}.png"))).convert("RGBA")
             size, anchor_x, anchor_y = anchors[frame_id]
             assert image.size == size, (frame_id, image.size)
@@ -474,7 +485,7 @@ def build_effect_obs(zip_path):
     sprites, _ = parse_sprites(obs)
     animations = parse_animations(obs)
     assert len(sprites[0].frames) == len(selected)
-    assert [a.total_ticks for a in animations] == [12, 9, 9]
+    assert [a.total_ticks for a in animations] == [15, 12, 9]
     for slot, steps in enumerate(slot_steps):
         assert animations[slot].frame_steps == steps, slot
     for index, frame_id in enumerate(selected):
@@ -528,6 +539,13 @@ def build_chr(items):
     """
     data = bytearray(items["CHR/0137.chr"])
     assert len(data) == 472
+    # 복제 원본이 정말 살라딘2인지 본다(97회차).
+    from dice_parse import parse_chr
+    source = parse_chr(bytes(data))
+    assert source["name"] == "살라딘2" \
+        and source["obs_id"] == "1211", source
+    assert source["stats"] == \
+        [0, 0, 3, 1, 30, 1, 4, 2, 185, 1, 0, 0], source
     struct.pack_into("<H", data, 460, 5)
     struct.pack_into("<H", data, 464, 205)
     put_cstring(data, 196, 64, NAME)
@@ -546,6 +564,12 @@ def build_portrait(items):
     그림은 없고 앱 초상 표(510: 510)도 그대로라
     dice.pak 교체만으로 반영된다.
     """
+    # 초상 원본 정체성: CHR 137의 초상 표 연결이
+    # chm_113인지 이름·OBS로 대조한다(97회차).
+    from dice_parse import parse_chr
+    owner = parse_chr(items["CHR/0137.chr"])
+    assert owner["name"] == "살라딘2" \
+        and owner["obs_id"] == "1211", owner
     portrait = items["CardData/chm_113.gif"]
     portrait2x = items["CHM2X/chm_113.png"]
     assert Image.open(io.BytesIO(portrait)).size == (56, 69)
@@ -559,6 +583,10 @@ def find_custom_file(*relative_paths):
     for relative in relative_paths:
         candidates += [
             here / relative,
+            # repo/python 배치와 ios-port/tools 배치 양쪽에서
+            # ios-port/custom을 찾는다(97회차).
+            here / ".." / ".." / "ios-port" / relative,
+            here / ".." / relative,
             Path.home() / "workspace" / relative,
         ]
     for candidate in candidates:
@@ -584,29 +612,29 @@ def main():
     args = parser.parse_args()
 
     obs_path = Path(args.obs) if args.obs else find_custom_file(
-        "../ios-port/custom/saladin3/1185.obs",
+        "custom/saladin3/1185.obs",
         "games/4leaf/ios-port/custom/saladin3/1185.obs")
     gif_path = Path(args.gif) if args.gif else find_custom_file(
-        "../ios-port/custom/saladin3/"
+        "custom/saladin3/"
         "saladin3-1185-blade-slide-out-side.gif",
         "games/4leaf/ios-port/custom/saladin3/"
         "saladin3-1185-blade-slide-out-side.gif",
         "your_files/saladin3-1185-blade-slide-out-side.gif")
     effect_path = Path(args.effect_zip) if args.effect_zip \
         else find_custom_file(
-            "../ios-port/custom/saladin3/"
+            "custom/saladin3/"
             "saladin3-pink-effect-1186-png.zip",
             "games/4leaf/ios-port/custom/saladin3/"
             "saladin3-pink-effect-1186-png.zip",
             "your_files/saladin3-pink-effect-1186-png.zip")
     draw_path = Path(args.draw_sound) if args.draw_sound \
         else find_custom_file(
-            "../ios-port/custom/saladin3/0057.snd",
+            "custom/saladin3/0057.snd",
             "games/4leaf/ios-port/custom/saladin3/0057.snd",
             "your_files/saladin2c-blade-draw-0057.snd")
     retract_path = Path(args.retract_sound) \
         if args.retract_sound else find_custom_file(
-            "../ios-port/custom/saladin3/0057-reverse.snd",
+            "custom/saladin3/0057-reverse.snd",
             "games/4leaf/ios-port/custom/saladin3/"
             "0057-reverse.snd",
             "your_files/"
@@ -646,8 +674,12 @@ def main():
     portrait, portrait2x = build_portrait(items)
     items[f"CardData/chm_{CHAR_ID}.gif"] = portrait
     items[f"CHM2X/chm_{CHAR_ID}.png"] = portrait2x
+    items = dict(sorted(items.items()))
+    total = pack(items, Path(args.out))
+    assert read_4lpk(Path(args.out)) == items
     if args.preview:
-        # 공격 순서 미리보기: 39, 40, 41, 칼 나오는
+        # 공격 순서 미리보기: pak 포장 성공 뒤에만 쓴다
+        # (105회차). 39, 40, 41, 칼 나오는
         # 단계, 43, 45, 51을 저장본(원본 방향) 그대로 둔다.
         picks = [39, 40, 41] + \
             [("emerge", i) for i in range(EMERGE_STEPS)] + \
@@ -660,9 +692,6 @@ def main():
             sheet.alpha_composite(
                 image, (i * 150 + 75 + anchor_x, 115 + anchor_y))
         sheet.convert("RGB").save(args.preview)
-    items = dict(sorted(items.items()))
-    total = pack(items, Path(args.out))
-    assert read_4lpk(Path(args.out)) == items
     digest = hashlib.md5(Path(args.out).read_bytes()).hexdigest()
     print(f"{args.out}: {len(items)} entries, {total} bytes, "
           f"md5 {digest}")

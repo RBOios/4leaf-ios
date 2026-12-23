@@ -164,15 +164,15 @@ def main():
         assert replacement_summary(
             {"CRD2X/a": b"1", "CRD2X/b": b"2"},
             {"CRD2X/a": b"1", "CRD2X/b": b"3",
-             "CRD2X/c": b"4"}, "CRD2X/") == "신규 1 교체 1 동일 1"
+             "CRD2X/c": b"4"}, "CRD2X/") == "신규 1 교체 1 동일 1 삭제 0"
 
     # 빌드 #102 오류 회귀: 세이브 검증 주사위 대조 블록은
     # attackerUnit을 attackUnit으로 바인딩해야 하고(범위 밖
     # 참조 금지), 고정 효과 종류는 명시 타입으로 비교한다.
     assert "if let attackUnit = attackerUnit {\n                func baseDice" in engine
     assert "if let attackUnit {\n                func baseDice" not in engine
-    assert "$0.kind == TimedEffect.Kind.fixedAttack" in engine
-    assert "$0.kind == TimedEffect.Kind.fixedDefense" in engine
+    assert "effect.kind == .fixedAttack" in engine
+    assert "effect.kind == .fixedDefense" in engine
 
     # dice.pak 현재본: 1,037항목·MD5. 못 찾으면 실패한다.
     pak_candidates = [HERE.parent / "dice.pak",
@@ -181,9 +181,9 @@ def main():
     assert pak_path is not None, f"dice.pak 없음: {pak_candidates}"
     items = read_4lpk(pak_path)
     assert len(items) == 1037, len(items)
-    assert pak_path.stat().st_size == 30_257_580
+    assert pak_path.stat().st_size == 30_257_984
     digest = hashlib.md5(pak_path.read_bytes()).hexdigest()
-    assert digest == "5c79d1d9739fa791341edbe938c8b3f4", digest
+    assert digest == "7ed84b34118a522c28fc5868e8ab8af3", digest
     print("test_audit_52_64: 전부 통과")
 
 

@@ -9,6 +9,8 @@ GameEngine.swift의 합류 규칙(이동 중 지나가는 모든 칸에서 합�
 게임 데이터는 포함하지 않는다.
 """
 
+from pathlib import Path
+
 MAX_PARTY = 3
 START_POS = 0
 
@@ -187,6 +189,28 @@ def main():
     check("시작 지점 밖에서는 합류",
           p.unit.members == ["C", "A"] and p.prompts == 1
           and len(p.units) == 2)
+
+    # 13) 합류 연출 표시 스냅샷 회귀 검증.
+    # 2026-12-23 실기기 로그: 얀지슈카가 흑태자 칸에
+    # 도착해 합류했지만, 행동 전 표시 스냅샷이 그대로라
+    # 남은 이동에서 흑태자만 움직이고 얀지슈카는 합류
+    # 칸에 남아 다음 행동에야 파티가 함께 움직였다.
+    # 합류 이벤트 순간 말 구성만 최종 엔진에 맞춰야 한다.
+    here = Path(__file__).resolve().parent
+    candidates = [here.parent, here.parents[1] / "repo"]
+    repo = next(p for p in candidates
+                if (p / "GameEngine.swift").exists())
+    engine = (repo / "GameEngine.swift").read_text(
+        encoding="utf-8")
+    app = (repo / "FourLeafApp.swift").read_text(
+        encoding="utf-8")
+    check("합류 표시 스냅샷 말 구성 동기화 함수",
+          "func presentationSnapshotAfterJoin(" in engine
+          and "unit.members = members" in engine)
+    check("합류 이벤트에서 표시 스냅샷 갱신",
+          "presentation.kind == .join" in app
+          and ".presentationSnapshotAfterJoin(final: engine)"
+          in app)
 
     print("전부 통과")
 
