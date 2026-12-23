@@ -28,13 +28,13 @@ from sprite_decode import parse_sprites  # noqa: E402
 
 PATTERNS = [
     (re.compile(
-        r"Attribute_row(\d)_[^/]*?_(\d+)x(\d+)_"),
+        r"Attribute_row([0-9])_[^/]*?_([0-9]+)x([0-9]+)_.+(?i:\.png)"),
      "ATTR2X/Attribute_row{}.png", set(range(5))),
     (re.compile(
-        r"attribute1_row(\d)_[^/]*?_(\d+)x(\d+)_"),
+        r"attribute1_row([0-9])_[^/]*?_([0-9]+)x([0-9]+)_.+(?i:\.png)"),
      "ATTR2X/attribute1_row{}.png", set(range(5))),
     (re.compile(
-        r"OBS1194_frame(\d)_[^/]*?_(\d+)x(\d+)_"),
+        r"OBS1194_frame([0-9])_[^/]*?_([0-9]+)x([0-9]+)_.+(?i:\.png)"),
      "ATTR2X/OBS1194_frame{}.png", set(range(4))),
 ]
 
@@ -47,11 +47,11 @@ def parse_attribute2x_name(name):
     치수 토큰이 여럿이면 탐욕 매칭으로 뒤 토큰을 잡지
     않고 모호한 이름으로 거부한다(93회차).
     """
-    base = name.rsplit("/", 1)[-1]
-    dims = re.findall(r"_(\d+)x(\d+)_", base)
+    base = name.replace("\\", "/").rsplit("/", 1)[-1]
+    dims = re.findall(r"_([0-9]+)x([0-9]+)_", base)
     assert len(dims) == 1, f"치수 토큰 {len(dims)}개: {name}"
     for index, (pattern, _entry, _frames) in enumerate(PATTERNS):
-        m = pattern.match(base)
+        m = pattern.fullmatch(base)
         if m:
             return (index, int(m.group(1)),
                     int(m.group(2)), int(m.group(3)))

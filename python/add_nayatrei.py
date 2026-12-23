@@ -285,6 +285,8 @@ def build_fast_attack_sound(items):
     assert fmt is not None and pcm
     audio_format, channels, rate, _, _, bits = fmt
     assert (audio_format, channels, bits) == (1, 1, 16), fmt
+    # 저역 차단 5kHz는 원본 22050Hz 전제다(127회차).
+    assert rate == 22050, fmt
     assert len(pcm) % 2 == 0, len(pcm)
     samples = struct.unpack(f"<{len(pcm) // 2}h", pcm)
     # 2배속 데시메이션 전에 저역 통과를 건다(88회차).
@@ -376,8 +378,11 @@ def build_abl(items):
     struct.pack_into("<I", data, 252, GAUGE_CAP)
     struct.pack_into("<I", data, 256, ABILITY_ID)
     put_cstring(data, 260, 64, "재굴림")
-    # GS 꼬리 필드(트리거/효과 타입/보정량) 잔존 제거.
+    # GS 꼬리 필드 잔존 제거. 지속값과 미확인 필드도
+    # 명시한다(133회차): 재굴림 지속 2, @328은 0.
+    struct.pack_into("<H", data, 324, 2)
     struct.pack_into("<H", data, 326, 0)
+    struct.pack_into("<H", data, 328, 0)
     struct.pack_into("<H", data, 330, 0)
     struct.pack_into("<I", data, 332, 0)
     return bytes(data)
@@ -392,6 +397,10 @@ def build_portrait(face_path):
         # 거부한다(94회차).
         assert getattr(opened, "n_frames", 1) == 1, \
             "얼굴 사진은 단일 프레임이어야 함"
+        # 거대 사진이 수 GB를 할당하지 않게 픽셀 상한을
+        # 둔다(127회차).
+        assert opened.width * opened.height \
+            <= 64_000_000, opened.size
         transposed = ImageOps.exif_transpose(opened)
         # 알파를 버리고 RGB로 바꾸면 투명 픽셀 색이 그대로
         # 나온다. 흰 배경에 합성한다(94회차).
@@ -427,7 +436,8 @@ def find_custom_file(*relative_paths):
             Path.home() / "workspace" / relative,
         ]
     for candidate in candidates:
-        if candidate.exists():
+        # 디렉터리를 파일로 채택하지 않는다(127회차).
+        if candidate.is_file():
             return candidate
     raise SystemExit(f"파일을 찾지 못했다: {candidates}")
 

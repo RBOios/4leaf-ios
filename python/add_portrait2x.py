@@ -34,10 +34,12 @@ def parse_portrait2x_name(name):
 
     치수 토큰이 여럿이면 모호한 이름으로 거부한다(93회차).
     """
-    base = name.rsplit("/", 1)[-1]
-    dims = re.findall(r"_(\d+)x(\d+)_", base)
+    base = name.replace("\\", "/").rsplit("/", 1)[-1]
+    dims = re.findall(r"_([0-9]+)x([0-9]+)_", base)
     assert len(dims) == 1, f"치수 토큰 {len(dims)}개: {name}"
-    m = re.match(r"chm_(\d+)_[^/]*_56x69_", base)
+    m = re.fullmatch(
+        r"chm_([0-9]+)_[^/]*_56x69_.+\.png",
+        base, re.IGNORECASE)
     assert m, name
     return int(m.group(1))
 

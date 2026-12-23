@@ -199,8 +199,9 @@ final class DiceArchive {
             // 압축크기 0 항목과 해제 총량 상한을 Python
             // read_4lpk와 같이 본다(88·89회차). 현재 pak
             // 해제 총량은 재포장 때마다 달라진다(104회차).
+            // 0바이트 항목은 거부한다(123회차 13번 앱 쪽).
             guard entry.offset >= 0, entry.compressedSize > 0,
-                  entry.size >= 0, entry.size <= 64_000_000,
+                  entry.size > 0, entry.size <= 64_000_000,
                   entry.offset <= data.count,
                   entry.compressedSize <= data.count - entry.offset else {
                 throw ArchiveError.truncated
@@ -254,6 +255,12 @@ final class DiceArchive {
             .replacingOccurrences(of: "ﬅ", with: "st")
             .replacingOccurrences(of: "ﬆ", with: "st")
             .replacingOccurrences(of: "ς", with: "σ")
+            // 아르메니아 리거처(123회차 10번).
+            .replacingOccurrences(of: "ﬓ", with: "մն")
+            .replacingOccurrences(of: "ﬔ", with: "մե")
+            .replacingOccurrences(of: "ﬕ", with: "մի")
+            .replacingOccurrences(of: "ﬖ", with: "վն")
+            .replacingOccurrences(of: "ﬗ", with: "մխ")
     }
 
     // 항목 경로 검증. pack_dice._validate_item_path와 같은
@@ -486,8 +493,13 @@ enum DiceParser {
         guard !tileNames.contains(""),
               tileNames.count == tiles.count,
               Set(tileFiles).count == tileFiles.count,
+              // 타일 파일명은 NNNN.tis 정규형만
+              // (125회차 13번).
               tileFiles.allSatisfy({
-                  $0.hasSuffix(".tis") && $0.count > 4
+                  $0.count == 8 && $0.hasSuffix(".tis")
+                      && $0.prefix(4).allSatisfy({
+                          $0.isASCII && $0.isNumber
+                      })
               }),
               cells.allSatisfy({
                   $0.isEmpty || tileNames.contains($0)
@@ -520,6 +532,25 @@ enum DiceParser {
                        cells: cells, objects: objects)
     }
 
+    // 노드 방향값과 좌표 델타 일치(131회차 9번).
+    // 원본 25맵 전수: 1=(0,-1), 4=(0,1),
+    // 0=(-1,0/-1), 2=(1,0/-1), 3=(1,1/0), 5=(-1,1/0),
+    // 12=점프형이라 델타 자유, 13=본경로 첫 노드뿐.
+    static func directionMatches(
+        _ direction: Int, dx: Int, dy: Int
+    ) -> Bool {
+        switch direction {
+        case 0: return dx == -1 && (dy == 0 || dy == -1)
+        case 1: return dx == 0 && dy == -1
+        case 2: return dx == 1 && (dy == 0 || dy == -1)
+        case 3: return dx == 1 && (dy == 1 || dy == 0)
+        case 4: return dx == 0 && dy == 1
+        case 5: return dx == -1 && (dy == 1 || dy == 0)
+        case 12: return true
+        default: return false
+        }
+    }
+
     // MVE 이동 경로 그래프. 분기 헤더 8개 u32 뒤에 (총수-1)개 노드가 온다.
     static func parseRoutes(mve: Data, map: MapData) throws -> RouteGraph {
         guard mve.count >= 12, mve.count % 4 == 0 else {
@@ -534,8 +565,14 @@ enum DiceParser {
             throw ArchiveError.parseFailed("MVE 경로 수 범위 초과")
         }
         var pos = 12
-        func takeNodes(_ count: Int) throws -> [RouteNode] {
+        var routeDirections: [[Int]] = []
+        func takeNodes(
+            _ count: Int,
+            previous: (x: Int, y: Int)? = nil
+        ) throws -> [RouteNode] {
             var nodes: [RouteNode] = []
+            var directions: [Int] = []
+            var prev = previous
             for _ in 0..<count {
                 guard pos + 24 <= mve.count else {
                     throw ArchiveError.parseFailed("MVE 노드 부족")
@@ -548,6 +585,13 @@ enum DiceParser {
                 // 전부 0이다(85회차, 원본 전수).
                 guard [0, 1, 2, 3, 4, 5, 12, 13]
                         .contains(direction),
+                      // 방향값·델타 일치(131회차 9번).
+                      // 13은 이전 노드 없는 첫 노드뿐이다.
+                      prev.map({
+                          directionMatches(
+                              direction,
+                              dx: x - $0.x, dy: y - $0.y)
+                      }) ?? (direction == 13),
                       [0, 10, 11, 12, 14].contains(linkType),
                       x < map.width, y < map.height,
                       ![0, 12].contains(linkType)
@@ -560,6 +604,8 @@ enum DiceParser {
                 // 변환은 RouteGraph.linkTarget에서만 한다.
                 // 그래프를 정규화해 버리면 구버전 저장의
                 // 그래프와 달라져 이어하기가 거부된다.
+                directions.append(direction)
+                prev = (x, y)
                 nodes.append(RouteNode(
                     x: x, y: y,
                     tile: TileKind(tileName: map.cells[y * map.width + x]),
@@ -568,6 +614,7 @@ enum DiceParser {
                     linkNode: mve.u32(at: pos + 20)))
                 pos += 24
             }
+            routeDirections.append(directions)
             return nodes
         }
         let mainCount = mve.u32(at: 8)
@@ -607,14 +654,19 @@ enum DiceParser {
                   routes[parentRoute].indices
                     .contains(parentIndex),
                   routes[parentRoute][parentIndex].x == startX,
-                  routes[parentRoute][parentIndex].y == startY
+                  routes[parentRoute][parentIndex].y == startY,
+                  // 분기 헤더[2]=부모 노드 방향
+                  // (122회차 10번 앱 쪽).
+                  mve.u32(at: pos + 8)
+                    == routeDirections[parentRoute][parentIndex]
             else {
                 throw ArchiveError.parseFailed("MVE 분기 헤더 오류")
             }
             branchParents[routeIndex] = (
                 parentRoute, parentIndex, startX, startY)
             pos += 32
-            routes.append(try takeNodes(total - 1))
+            routes.append(try takeNodes(
+                total - 1, previous: (startX, startY)))
         }
         guard pos == mve.count else {
             throw ArchiveError.parseFailed("MVE 말미 불일치")
@@ -720,7 +772,14 @@ enum DiceParser {
                   nodeCoords[parentRoute][parentIndex].x
                     == startX,
                   nodeCoords[parentRoute][parentIndex].y
-                    == startY else { return [] }
+                    == startY,
+                  // 헤더[2]=부모 방향(122회차 10번 앱 쪽).
+                  routes.indices.contains(parentRoute),
+                  routes[parentRoute].indices
+                    .contains(parentIndex),
+                  mve.u32(at: pos + 8)
+                    == routes[parentRoute][parentIndex]
+            else { return [] }
             branchParents[routeIndex] = (
                 parentRoute, parentIndex, startX, startY)
             pos += 32
@@ -729,6 +788,26 @@ enum DiceParser {
             routes.append(branch)
         }
         guard pos == mve.count else { return [] }
+        // 방향값·델타 일치(131회차 9번).
+        for (routeIndex, coords) in nodeCoords.enumerated() {
+            var prev: (x: Int, y: Int)?
+            if routeIndex > 0,
+               let parent = branchParents[routeIndex] {
+                prev = (parent.x, parent.y)
+            }
+            for (nodeIndex, coord) in coords.enumerated() {
+                let direction = routes[routeIndex][nodeIndex]
+                if let prev {
+                    guard directionMatches(
+                        direction, dx: coord.x - prev.x,
+                        dy: coord.y - prev.y)
+                    else { return [] }
+                } else {
+                    guard direction == 13 else { return [] }
+                }
+                prev = coord
+            }
+        }
         for (routeIndex, links) in nodeLinks.enumerated() {
             for (nodeIndex, link) in links.enumerated()
             where link.type == 11 {
@@ -1637,7 +1716,51 @@ final class ArchiveStore: ObservableObject {
             throw ArchiveError.parseFailed(
                 "필수 자원이 빠진 dice.pak이야")
         }
-        _ = try archive.entryData("CRD/CardList.ini")
+        // 카드 풀은 정확히 21종이어야 한다
+        // (133회차 7번).
+        let cardFiles = DiceParser.parseCardList(
+            try archive.entryData("CRD/CardList.ini"))
+        guard cardFiles.count == 21,
+              cardFiles.allSatisfy({ file in
+                  guard let data = try? archive.entryData(
+                      "CRD/" + file),
+                      let id = Int(file.dropLast(4))
+                  else { return false }
+                  return !DiceParser.parseCard(
+                      data, id: id).name.isEmpty
+              }) else {
+            throw ArchiveError.parseFailed(
+                "카드 풀이 21종이 아닌 dice.pak이야")
+        }
+        // 맵 자원 내용과 DMO 참조 대상까지 본다
+        // (122회차 16번, 131회차 10번).
+        for map in maps {
+            let base = String(format: "DMP/%04d", map.id)
+            let mapData = try DiceParser.parseMap(
+                dmp: archive.entryData(base + ".dmp"),
+                dmo: archive.entryData(base + ".dmo"))
+            _ = try DiceParser.parseRoutes(
+                mve: archive.entryData(base + ".mve"),
+                map: mapData)
+            guard mapData.tiles.allSatisfy({
+                      archive.contains("TIS/" + $0.file)
+                  }),
+                  mapData.objects.allSatisfy({ object in
+                      ["OBS", "OBS2", "OBS3"].contains {
+                          archive.contains(
+                              "\($0)/\(object.objectID).obs")
+                              || archive.contains(String(
+                                  format: "\($0)/%04d.obs",
+                                  object.objectID))
+                      } && (object.value == 0
+                            || archive.contains(String(
+                                format: "CHR/%04d.chr",
+                                object.value)))
+                  }) else {
+                throw ArchiveError.parseFailed(
+                    "맵 참조 자원이 빠진 dice.pak이야")
+            }
+        }
         // 전 항목을 압축 해제·CRC까지 확인한 뒤에만
         // 교체한다(80·93회차). 단 앱이 읽지 않는 원본
         // 묶음(BNR/Map/Region/D1Region/Dialog/Room)은
@@ -1651,9 +1774,87 @@ final class ArchiveStore: ObservableObject {
         where !unusedPrefixes.contains(where: {
             name.hasPrefix($0)
         }) {
-            _ = try archive.entryData(name)
+            // CRC만이 아니라 자원 내용도 파싱한다
+            // (122회차 16번).
+            let data = try archive.entryData(name)
+            try validateEntryContent(name: name, data: data)
         }
         return (archive, maps)
+    }
+
+    // 불러오기 내용 검증(122회차 16번). 앱이 읽는
+    // 형식은 실제 파서로, 이미지는 서명으로 본다.
+    private nonisolated static func validateEntryContent(
+        name: String, data: Data
+    ) throws {
+        func fail() throws {
+            throw ArchiveError.parseFailed(
+                "자원 내용이 깨진 dice.pak이야: \(name)")
+        }
+        let lower = name.lowercased()
+        let stem = name.split(separator: "/").last
+            .map(String.init) ?? ""
+        func numericID(_ ext: String) -> Int? {
+            guard stem.count == 4 + ext.count,
+                  stem.hasSuffix(ext),
+                  stem.prefix(4).allSatisfy({
+                      $0.isASCII && $0.isNumber
+                  }) else { return nil }
+            return Int(stem.prefix(4))
+        }
+        if lower.hasSuffix(".chr") {
+            guard let id = numericID(".chr"),
+                  (try? DiceParser.parseChessman(
+                      data, id: id)) != nil
+            else { try fail(); return }
+        } else if lower.hasSuffix(".abl") {
+            guard let id = numericID(".abl"),
+                  data.count == 336 || data.count == 344,
+                  data.u32(at: 256) == id,
+                  !cString(data, at: 260, length: 64).isEmpty
+            else { try fail(); return }
+        } else if name.hasPrefix("CRD/")
+                    && lower.hasSuffix(".crd") {
+            guard let id = numericID(".crd"),
+                  !DiceParser.parseCard(data, id: id)
+                      .name.isEmpty
+            else { try fail(); return }
+        } else if lower.hasSuffix(".obs")
+                    || lower.hasSuffix(".tis")
+                    || lower.hasSuffix(".spr") {
+            guard SpriteDecoder.frameCount(in: data) > 0
+            else { try fail(); return }
+        } else if lower.hasSuffix(".snd") {
+            guard WavConverter.playableWav(from: data) != nil
+            else { try fail(); return }
+        } else if lower.hasSuffix(".gif") {
+            guard data.count >= 13,
+                  Array(data.prefix(6)) == Array("GIF87a".utf8)
+                      || Array(data.prefix(6))
+                          == Array("GIF89a".utf8)
+            else { try fail(); return }
+        } else if lower.hasSuffix(".png") {
+            guard Array(data.prefix(8)) == [
+                0x89, 0x50, 0x4E, 0x47,
+                0x0D, 0x0A, 0x1A, 0x0A]
+            else { try fail(); return }
+        } else if lower.hasSuffix(".bmp") {
+            guard data.count >= 26,
+                  data[0] == 0x42, data[1] == 0x4D
+            else { try fail(); return }
+        } else if lower.hasSuffix(".mp3") {
+            guard data.count >= 3,
+                  Array(data.prefix(3)) == Array("ID3".utf8)
+                      || (data[0] == 0xFF
+                          && data[1] & 0xE0 == 0xE0)
+            else { try fail(); return }
+        } else if lower.hasSuffix(".mid") {
+            guard Array(data.prefix(4))
+                    == Array("MThd".utf8)
+            else { try fail(); return }
+        }
+        // dmp/dmo/mve는 맵별로 위에서 파싱했고,
+        // ini 등 나머지는 0바이트 거부로 충분하다.
     }
 
     private nonisolated static func readCapped(
@@ -1839,9 +2040,19 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
             return cached
         }
         if failedChessmanNames.contains(name) { return nil }
-        // 커스텀 체스맨 507·509·510도 이름 조회에 닿게
-        // 한다(86회차, 살라딘2(C) 510 추가).
-        let candidateIDs = Array(1...220) + [507, 509, 510]
+        // pak에 있는 CHR 전부에서 이름 조회한다.
+        // 커스텀 ID 하드코딩 없음(132회차 10번).
+        let candidateIDs = (archive?.entryNames ?? [])
+            .compactMap { name -> Int? in
+                guard name.hasPrefix("CHR/"),
+                      name.hasSuffix(".chr") else { return nil }
+                let stem = name.dropFirst(4).dropLast(4)
+                guard stem.count == 4,
+                      stem.allSatisfy({
+                          $0.isASCII && $0.isNumber
+                      }) else { return nil }
+                return Int(stem)
+            }.sorted()
         // 소환 키퍼 이름으로 원본 CHR/OBS를 찾는다.
         // 정확 일치를 먼저 본다(79회차). 예전에는 접두
         // 일치가 앞질러 "마리아"가 CHR068 마리아애슬린으로
@@ -2203,7 +2414,11 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
     // scale=2로 열면 표시 크기가 원본 56x69 그대로다.
     // 비율도 그대로다.
     func chessmanPortrait(_ chessman: Chessman) -> UIImage? {
-        guard let number = Self.portraitNumbers[chessman.id] else {
+        // 표에 없는 커스텀 ID는 같은 번호 초상을 쓴다
+        // (132회차 10번).
+        guard let number = Self.portraitNumbers[chessman.id]
+            ?? (chessman.id > 220 ? chessman.id : nil)
+        else {
             return nil
         }
         let entry = "CHM2X/chm_\(number).png"
@@ -2219,6 +2434,9 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
            let archive, archive.contains(entry),
            let data = try? archive.entryData(entry),
            let image = UIImage(data: data, scale: 2),
+           // eXIf 방향 태그로 회전 표시되는 초상은
+           // 원본 gif로 폴백한다(131회차 13번 앱 쪽).
+           image.imageOrientation == .up,
            let cgImage = image.cgImage,
            // 원본 56x69의 정확히 2배만 쓴다(47회차).
            cgImage.width == 112, cgImage.height == 138 {
@@ -3380,7 +3598,8 @@ enum SaveStore {
 
     @discardableResult
     static func save(_ snapshot: GameSaveSnapshot,
-                     slot: Int) -> Bool {
+                     slot: Int,
+                     rotateBackup: Bool = true) -> Bool {
         guard let url = fileURL(slot: slot),
               let backupURL = fileURL(slot: slot, backup: true)
         else { return false }
@@ -3389,21 +3608,39 @@ enum SaveStore {
                 at: url.deletingLastPathComponent(),
                 withIntermediateDirectories: true)
             let data = try JSONEncoder().encode(snapshot)
+            // 상태 변화 없는 중복 저장은 백업 세대를
+            // 소모하지 않는다(131회차 7번).
+            if let existing = try? decode(url),
+               sameState(existing, snapshot) {
+                return true
+            }
             // 덮어쓰기 전에 직전 저장을 백업으로 남긴다.
             // 깨진 본 파일을 백업으로 복사해 멀쩡한
             // 백업을 오염시키지 않는다. 임시 파일에 먼저
             // 복사하고 성공했을 때만 백업을 교체한다.
-            if FileManager.default.fileExists(atPath: url.path),
+            // 검증 실패 본 파일은 백업에 복사하지 않는다
+            // (128회차 4번). 호출 쪽이 rotateBackup으로
+            // 알린다.
+            if rotateBackup,
+               FileManager.default.fileExists(atPath: url.path),
                (try? decode(url)) != nil {
                 let tempURL = backupURL
                     .appendingPathExtension("tmp")
                 try? FileManager.default.removeItem(at: tempURL)
                 if (try? FileManager.default.copyItem(
                     at: url, to: tempURL)) != nil {
-                    try? FileManager.default.removeItem(
-                        at: backupURL)
-                    try? FileManager.default.moveItem(
-                        at: tempURL, to: backupURL)
+                    // 삭제 후 이동이 아니라 원자 교체
+                    // (129회차 1번).
+                    if FileManager.default.fileExists(
+                        atPath: backupURL.path) {
+                        _ = try? FileManager.default
+                            .replaceItemAt(
+                                backupURL,
+                                withItemAt: tempURL)
+                    } else {
+                        try? FileManager.default.moveItem(
+                            at: tempURL, to: backupURL)
+                    }
                 }
             }
             try data.write(to: url, options: [.atomic])
@@ -3415,6 +3652,30 @@ enum SaveStore {
             // 저장 실패로 게임을 멈추지 않는다.
             return false
         }
+    }
+
+    // savedAt·elapsedSeconds만 다른 같은 상태인지
+    // (131회차 7번).
+    private static func sameState(
+        _ a: GameSaveSnapshot, _ b: GameSaveSnapshot
+    ) -> Bool {
+        func normalized(_ snapshot: GameSaveSnapshot)
+            -> Data? {
+            guard let data = try? JSONEncoder()
+                    .encode(snapshot),
+                  var root = (try? JSONSerialization
+                      .jsonObject(with: data))
+                      as? [String: Any]
+            else { return nil }
+            root["savedAt"] = nil
+            root["elapsedSeconds"] = nil
+            return try? JSONSerialization.data(
+                withJSONObject: root, options: [.sortedKeys])
+        }
+        guard let left = normalized(a),
+              let right = normalized(b)
+        else { return false }
+        return left == right
     }
 
     private static func decode(_ url: URL) throws
@@ -4129,7 +4390,9 @@ struct ContentView: View {
                     resumeSlot = slot
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("슬롯 \(slot) · \(snapshot.mapName)")
+                        // 표시 이름은 현재 맵 이름으로
+                        // (130회차 3번).
+                        Text("슬롯 \(slot) · \(info.name)")
                             .font(.subheadline.bold())
                         Text("\(snapshot.engine.players.count)명 · \(snapshot.engine.turn)턴 · \(snapshot.savedAt.formatted(date: .abbreviated, time: .shortened))")
                             .font(.caption)
@@ -6771,7 +7034,24 @@ struct BoardView: View {
         snapshot.elapsedSeconds = gameStartedAt.map {
             max(0, Date().timeIntervalSince($0))
         }
-        let saved = SaveStore.save(snapshot, slot: saveSlot)
+        // 기존 본 파일이 검증 실패 상태면 백업을
+        // 덮지 않는다(128회차 4번).
+        var rotateBackup = true
+        if let graph,
+           let existing = SaveStore.load(
+               slot: saveSlot).snapshot,
+           existing.mapID == info.id,
+           existing.validationError(
+               currentGraph: graph,
+               chessmanCatalog: store.chessmen(),
+               cardCatalog: store.cardPool(),
+               placedKeepers: store.placedMonsterKeepers(
+                   mapID: existing.mapID)) != nil {
+            rotateBackup = false
+        }
+        let saved = SaveStore.save(
+            snapshot, slot: saveSlot,
+            rotateBackup: rotateBackup)
         saveError = saved ? nil : "자동 저장 실패"
         GameLogStore.record(
             "자동 저장 \(saved ? "성공" : "실패"): "
@@ -7184,6 +7464,31 @@ struct BoardView: View {
                     + "budget=\(budget) rosters=\(rosters.map { $0.map(\.name) })")
             return
         }
+        // 컴퓨터 파티·카드 풀을 먼저 구성해 빈 파티와
+        // 21종 미만 풀로 시작하지 않는다
+        // (130회차 1번, 133회차 7번).
+        let seed = UInt64.random(in: 1...UInt64.max)
+        var usedIDs = Set(rosters.flatMap { $0.map(\.id) })
+        var parties: [[Chessman]] = rosters
+        for index in humanCount..<playerCount {
+            let computer = PartyRules.computerRoster(
+                from: store.chessmen(), budget: budget,
+                seed: seed &+ UInt64(index) &* 0x9E37_79B9,
+                excluding: usedIDs)
+            usedIDs.formUnion(computer.map(\.id))
+            parties.append(computer)
+        }
+        let cardPool = store.cardPool()
+        guard parties.allSatisfy({ !$0.isEmpty }),
+              cardPool.count == 21 else {
+            loadError = parties.contains(where: { $0.isEmpty })
+                ? "컴퓨터 파티를 구성할 체스맨이 부족해"
+                : "카드 풀이 21종이 아니야"
+            GameLogStore.record(
+                "게임 시작 거부: parties=\(parties.map(\.count)) "
+                    + "cardPool=\(cardPool.count)")
+            return
+        }
         lastRoster = rosters.first ?? []
         lastHumanRosters = rosters
         lastBudget = budget
@@ -7210,26 +7515,13 @@ struct BoardView: View {
         defeatedKeeperIDsDuringPlayback = []
         visibleEventLimit = nil
         displayPositions = [:]
-        let seed = UInt64.random(in: 1...UInt64.max)
-        // 컴퓨터 파티는 사람 파티들과 먼저 짜인 컴퓨터 파티를
-        // 피해 같은 체스맨이 중복되지 않게 구성한다.
-        var usedIDs = Set(rosters.flatMap { $0.map(\.id) })
-        var parties: [[Chessman]] = rosters
-        for index in humanCount..<lastPlayerCount {
-            let computer = PartyRules.computerRoster(
-                from: store.chessmen(), budget: budget,
-                seed: seed &+ UInt64(index) &* 0x9E37_79B9,
-                excluding: usedIDs)
-            usedIDs.formUnion(computer.map(\.id))
-            parties.append(computer)
-        }
         engine = GameEngine(
             graph: graph,
             playerKinds: Array(repeating: .human, count: humanCount)
                 + Array(repeating: .computer,
                         count: lastPlayerCount - humanCount),
             parties: parties,
-            cardPool: store.cardPool(),
+            cardPool: cardPool,
             seed: seed,
             playerNames: (0..<lastPlayerCount).map { index in
                 if index < humanCount {
@@ -10870,17 +11162,38 @@ struct BoardView: View {
             if candidate.mapID != info.id {
                 return "이 슬롯은 다른 맵의 저장이야"
             }
-            if !candidate.archiveFingerprint.isEmpty,
-               let current = store.archive?.fingerprint,
-               candidate.archiveFingerprint != current {
-                return "저장할 때와 dice.pak이 달라. 같은 dice.pak으로 불러와줘."
+            // 맵 이름·저장 시각 대조(130회차 3번).
+            if candidate.mapName != info.name {
+                return "저장된 맵 이름이 지금 맵과 달라"
             }
+            let now = Date()
+            if candidate.savedAt
+                < Date(timeIntervalSince1970: 1_577_836_800)
+                || candidate.savedAt
+                    > now.addingTimeInterval(86_400) {
+                return "저장 시각이 올바르지 않아"
+            }
+            // 빈 카탈로그는 세이브 손상과 구분한다
+            // (130회차 4번).
+            if store.chessmen().isEmpty {
+                return "체스맨 카탈로그를 불러오지 못했어"
+            }
+            if store.cardPool().count != 21 {
+                return "카드 풀이 21종이 아니야"
+            }
+            // 배치 몬스터 기준을 못 만들면 거부한다
+            // (133회차 8번).
+            guard let placed = store.placedMonsterKeepers(
+                mapID: candidate.mapID) else {
+                return "배치 몬스터 기준을 만들지 못했어"
+            }
+            // 지문이 달라도 그래프·체스맨·카드가 맞으면
+            // 경고 후 이어한다(126회차 7번).
             return candidate.validationError(
                 currentGraph: graph,
                 chessmanCatalog: store.chessmen(),
                 cardCatalog: store.cardPool(),
-                placedKeepers: store.placedMonsterKeepers(
-                    mapID: candidate.mapID))
+                placedKeepers: placed)
         }
         if let error = check(snapshot) {
             // 본 세이브 검증 실패 시에도 백업을 시도한다.
@@ -10984,7 +11297,20 @@ struct BoardView: View {
                 && snapshot.engine.players[$0].kind == .human
                 ? $0 : nil
         } ?? 0
-        selectedUnit = 0
+        // 선택 말은 저장된 활성 말로 맞춘다
+        // (129회차 4번).
+        let activePlayer = snapshot.engine.currentPlayer
+            .flatMap {
+                snapshot.engine.players.indices.contains($0)
+                    ? $0 : nil
+            } ?? lastHumanPlayerID
+        selectedUnit = snapshot.engine.players.indices
+            .contains(activePlayer)
+            ? min(max(0, snapshot.engine.players[activePlayer]
+                .activeUnitIndex),
+                  max(0, snapshot.engine.players[activePlayer]
+                      .units.count - 1))
+            : 0
         battleAbilityPlayerID = nil
         syncDisplayPositions()
         markBoardEntry(skipEntry: true,
@@ -10997,6 +11323,14 @@ struct BoardView: View {
             GameLogStore.record(
                 "이어하기 백업 사용: 슬롯 \(slot) \(message)")
             saveError = message
+        } else if !snapshot.archiveFingerprint.isEmpty,
+                  let current = store.archive?.fingerprint,
+                  snapshot.archiveFingerprint != current {
+            // 지문 불일치 경고(126회차 7번).
+            saveError = "저장할 때와 dice.pak이 달라. "
+                + "맵·체스맨·카드가 맞아 이어했어."
+            GameLogStore.record(
+                "이어하기 지문 불일치 경고: 슬롯 \(slot)")
         }
         GameLogStore.record(
             "이어하기 시작: 슬롯 \(slot) 맵 id=\(info.id) "

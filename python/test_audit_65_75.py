@@ -62,7 +62,7 @@ def main():
         "return forced || kind != .attack",
         "let curseCanReverse: Bool =",
         "!graph.isDummyConnector(position)",
-        "engine.branchChargesGauge == false\n                          ? 4 : 30",
+        "128회차 2번: 잔여는 그 말의 실제 최대",
         "submittedEffects[nullifiedBy]\n                        == CardKind.Effect.duckFeet.rawValue")
 
     # 68회차: 조우 이동 아마게돈·디스크, Raider 도달 범위,
@@ -127,7 +127,7 @@ def main():
         "오라는 워프 칸에서도 발동된다(73회차)",
         "if allJailed, shoesUnit.jailedTurns >= 2",
         "맵 변환 후보 풀 평균으로",
-        "if opponent.battle > own.battle { margin -= 2 }",
+        "margin += max(-4, min(4, own.battle - opponent.battle))",
         "unit.history.count <= 128,")
 
     # 74회차: 잔여 짧은 효과 재발동 위협, 워프 출발 일반 상대,

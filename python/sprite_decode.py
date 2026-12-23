@@ -13,7 +13,10 @@
   이후 반복: u8 count>>2, u8 count&3, 팔레트 인덱스 count개,
   u16 커서 전진량(다음 구간까지 건너뛸 픽셀 수).
   마지막 구간 뒤 전진량은 없을 수 있고, 00 00 종료 구간이 올 수 있다.
-  건너뛴 영역이 투명하다. 리터럴 픽셀은 인덱스와 무관하게 불투명하다.
+  건너뛴 영역이 투명하다. Python 디코더는 리터럴 픽셀을
+  인덱스와 무관하게 불투명하게 찍지만, 앱은 팔레트[@17]
+  색상과 같은 리터럴 픽셀을 투명으로 건너뛴다(131회차.
+  TIS/0012·0019에서 6,624픽셀 차이).
 - OBS: u32 스프라이트 수(빈 896바이트 블록 포함, 94회차
   실측) + 스프라이트 여러 개 + 애니메이션 테이블 꼬리.
   첫 u32가 실제 스프라이트 수와 어긋나는 8개 파일은 전부
@@ -125,6 +128,11 @@ def _parse_sprite_at(data, base):
         if width <= 0 or height <= 0 \
                 or pos + 12 + size > len(data):
             return None
+        # 앵커 극단값은 스프라이트를 화면 밖으로 밀어낸다
+        # (124회차). 현재 프레임 8,108개 앵커는
+        # x -320~152·y -240~168이다.
+        if not (-640 <= ax <= 640 and -640 <= ay <= 640):
+            return None
         frames.append(Frame(size, width, height, ax, ay,
                             data[pos + 12:pos + 12 + size]))
         pos += 12 + size
@@ -224,7 +232,7 @@ def decode_frame(frame, palette):
 
     구간 헤더 둘째 바이트는 count&3이라 0~3만 허용하고
     (66회차), 선언 구간 수는 실제 구간 수와 같거나 종료
-    구간 포함 +1이어야 하며(69회차, 현재 pak 8,056프레임
+    구간 포함 +1이어야 하며(69회차, 현재 pak 8,108프레임
     전수 분포), 프레임 밖 픽셀은 조용히 버리지 않고
     거부한다(75회차).
     """
@@ -423,7 +431,7 @@ def _parse_animation_table(data, start, sprite_frame_counts):
                     and r[4] >= sprite_frame_counts[r[3]]:
                 return None
             # 총 틱 밖에서 시작하는 레코드는 루프에서 영원히
-            # 닿지 않는다(75회차). 현재 pak 2,553슬롯 전수 0건.
+            # 닿지 않는다(75회차). 현재 pak 2,573슬롯 전수 0건.
             if total > 0 and r[0] >= total:
                 return None
             # 프레임 구간이 총 틱을 넘으면 루프 경계에서
@@ -468,7 +476,7 @@ def parse_animations(data):
     sprite_frame_counts = [len(s.frames) for s in sprites]
     # OBS 첫 u32는 빈 블록 포함 스프라이트 수다(90·94회차).
     # 어긋나면 테이블을 찾지 않은 것으로 본다. 현재 pak
-    # OBS 계열 248개가 전부 이 대조를 통과한다.
+    # OBS 계열 250개가 전부 이 대조를 통과한다.
     declared = struct.unpack_from("<I", data, 0)[0] \
         if is_obs and len(data) >= 4 else None
     for blocks in range(9):
@@ -575,10 +583,13 @@ def main(argv=None):
             "OBS 애니메이션 테이블 파싱 실패"
         print(f"애니메이션 슬롯 {len(animations)}개")
         for i, anim in enumerate(animations):
-            frames = [f for _, _, f in anim.frame_steps]
+            # 스프라이트 번호를 버리지 않는다(133회차).
+            frames = [(sprite, f) for _, _, sprite, f
+                      in anim.sprite_steps]
             events = [(r[0], r[1], r[2], r[3]) for r in anim.records
                       if r[2] != 0]
-            print(f"  {i}: 총 {anim.total_ticks}틱 프레임 {frames}"
+            print(f"  {i}: 총 {anim.total_ticks}틱 "
+                  f"(스프라이트,프레임) {frames}"
                   f" 이벤트 {events}")
         return 0
 
@@ -622,6 +633,10 @@ def main(argv=None):
         frame = sprite.frames[args.frame]
         rgba = decode_frame(frame, sprite.palette)
         output = args.output or "sprite.png"
+        # 기존 PNG를 경고 없이 덮지 않는다(123회차).
+        assert not _Path(output).exists() \
+            and not _Path(output).is_symlink(), \
+            f"기존 파일이 있어 덮지 않음: {output}"
         write_png(output, frame.width, frame.height, rgba, args.scale)
         print(f"{output}: {frame.width}x{frame.height} "
               f"앵커=({frame.anchor_x},{frame.anchor_y})")

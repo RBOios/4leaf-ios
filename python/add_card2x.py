@@ -30,10 +30,12 @@ def parse_card2x_name(name):
     """
     # frame 토큰은 파일명에서만 센다(96회차). 폴더명에
     # frame 토큰이 있어도 정상 파일을 거부하지 않는다.
-    base = name.rsplit("/", 1)[-1]
+    base = name.replace("\\", "/").rsplit("/", 1)[-1]
     tokens = re.findall(r"_frame([01])_", base)
     assert len(tokens) == 1, f"frame 토큰 {len(tokens)}개: {name}"
-    m = re.match(r"(\d{4})_[^/]*_frame([01])_", base)
+    m = re.fullmatch(
+        r"([0-9]{4})_[^/]*_frame([01])_.+\.png",
+        base, re.IGNORECASE)
     assert m, name
     return m.group(1), int(m.group(2))
 
@@ -81,7 +83,7 @@ def main():
     # 않는다(96회차). NNNN.crd 정규형만 카드로 센다.
     crd_entries = [k for k in items
                    if k.startswith("CRD/") and k.endswith(".crd")]
-    assert all(re.fullmatch(r"CRD/\d{4}\.crd", k)
+    assert all(re.fullmatch(r"CRD/[0-9]{4}\.crd", k)
                for k in crd_entries), crd_entries
     card_ids = sorted(k[4:8] for k in crd_entries)
     assert len(card_ids) == len(set(card_ids)), card_ids

@@ -28,10 +28,16 @@ def parse_avatar2x_name(name):
     치수 토큰이 여럿이면 첫 토큰만 잡지 않고 모호한
     이름으로 거부한다(93회차).
     """
-    base = name.rsplit("/", 1)[-1]
-    dims = re.findall(r"_(\d+)x(\d+)_", base)
+    # 역슬래시 폴더 경로도 받는다(122회차). 숫자는
+    # ASCII만 허용한다(123회차).
+    base = name.replace("\\", "/").rsplit("/", 1)[-1]
+    dims = re.findall(r"_([0-9]+)x([0-9]+)_", base)
     assert len(dims) == 1, f"치수 토큰 {len(dims)}개: {name}"
-    m = re.match(r"OBS1187_frame(\d{2})_(\d+)x(\d+)_", base)
+    # 파일명 끝까지 앵커한다(126회차). 접미사는 Waifu2x
+    # 출력 표기 등 임의 문자열을 허용하되 .png로 끝나야 한다.
+    m = re.fullmatch(
+        r"OBS1187_frame([0-9]{2})_([0-9]+)x([0-9]+)_.+\.png",
+        base, re.IGNORECASE)
     assert m, name
     return int(m.group(1)), int(m.group(2)), int(m.group(3))
 

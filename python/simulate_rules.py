@@ -246,7 +246,13 @@ def simulate_game(tiles, routes, dist, rng, player_count,
                             if q != player
                             and coord(routes, positions[q])
                             == coord(routes, positions[player])]
-                        if opponents:
+                        # 워프 도착 칸 상대가 여럿이면 차례로
+                        # 전부 싸운다(130·133회차).
+                        battle_attempts = 0
+                        while opponents and not lost:
+                            battle_attempts += 1
+                            if battle_attempts > 100:
+                                break
                             battle_rounds = 0
                             while True:
                                 battle_rounds += 1
@@ -274,6 +280,14 @@ def simulate_game(tiles, routes, dist, rng, player_count,
                             if loser == player:
                                 lost = True
                                 break
+                            opponents = [
+                                q for q in range(player_count)
+                                if q != player
+                                and coord(routes, positions[q])
+                                == coord(
+                                    routes, positions[player])]
+                        if lost:
+                            break
                         continue
                     elif tile == "3칸전진":
                         steps = 3
@@ -308,6 +322,9 @@ def main():
     # 게임 수 0 이하는 "실패: 0"으로 성공 종료하지 않는다
     # (60회차).
     assert games > 0, f"게임 수는 1 이상이어야 함: {games}"
+    # 판수 상한(129회차). 맵 25개x인원 3조합을 전부
+    # 돌리므로 거대 입력은 사실상 끝나지 않는다.
+    assert games <= 5000, f"게임 수 상한 5000: {games}"
     maps = parse_maplist((dice / "MapList.d1").read_bytes())
     pak = read_pak(dice / "DMP.pak")
     failures = 0
@@ -321,8 +338,10 @@ def main():
         for player_count in (2, 4, 8):
             rounds = []
             for seed in range(games):
+                # 맵마다 다른 시드 열을 쓴다(127회차).
                 rng = random.Random(
-                    seed * 100 + player_count)
+                    seed * 1_000_000 + info["id"] * 10
+                    + player_count)
                 result = simulate_game(
                     tiles, routes, dist, rng, player_count)
                 if result is None:
