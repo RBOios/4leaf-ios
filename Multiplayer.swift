@@ -5153,11 +5153,20 @@ extension RoomSession: MCNearbyServiceBrowserDelegate {
 // 강제하면 방제·패스워드 입력이 안 보인다.
 private struct RoomInputField: ViewModifier {
     func body(content: Content) -> some View {
+        // roundedBorder는 고유 높이가 약 34라 행 pitch보다
+        // 커서 위아래 박스가 겹쳤다(실기기 사진). 흰 바탕을
+        // 직접 그려 높이를 글자+여백 24로 고정한다.
         content
-            .textFieldStyle(.roundedBorder)
+            .textFieldStyle(.plain)
             .foregroundStyle(.black)
             .tint(.black)
             .environment(\.colorScheme, .light)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 6)
+                .fill(.white))
+            .overlay(RoundedRectangle(cornerRadius: 6)
+                .stroke(Color.gray.opacity(0.45), lineWidth: 1))
     }
 }
 
@@ -5329,26 +5338,30 @@ struct RoomLobbyView: View {
             VStack(spacing: 0) {
                 topBar.frame(height: 40)
                 HStack(alignment: .top, spacing: 10) {
+                    // ROOM INFO 행 pitch를 컨트롤 높이(약 29)에
+                    // 맞추려면 패널이 240 필요하다. PLAYER를
+                    // 204로 줄이고 START·하단에서 16을 가져와
+                    // 가운데를 452로 넓힌다(40+452+32+76=600).
                     VStack(spacing: 8) {
-                        playerPanel.frame(height: 212)
-                        roomInfoPanel.frame(height: 216)
+                        playerPanel.frame(height: 204)
+                        roomInfoPanel.frame(height: 240)
                     }
                     .frame(width: 317, alignment: .leading)
                     .clipped()
                     rightPanel
                         .frame(width: max(463, stageWidth - 337),
-                               height: 436)
+                               height: 452)
                 }
                 .padding(.horizontal, 5)
-                .frame(height: 436)
-                startRow.frame(height: 40)
+                .frame(height: 452)
+                startRow.frame(height: 32)
                 HStack(spacing: 8) {
                     chatPanel.frame(
                         width: max(532, stageWidth - 268))
                     participantPanel.frame(width: 252)
                 }
                 .padding(.horizontal, 4)
-                .frame(height: 84)
+                .frame(height: 76)
             }
         }
         .frame(width: stageWidth,
@@ -5402,7 +5415,7 @@ struct RoomLobbyView: View {
 
     private var playerPanel: some View {
         roomPanel(title: "PLAYER") {
-            VStack(spacing: 2) {
+            VStack(spacing: 1) {
                 HStack(spacing: 4) {
                     Text("ID").frame(width: 132, alignment: .leading)
                     Text("소환").frame(width: 58)
@@ -5443,7 +5456,8 @@ struct RoomLobbyView: View {
                         .foregroundStyle(.white)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
-                        .frame(width: 138, height: 22)
+                        .frame(width: 138, height: 24)
+                        .clipped()
                         .background(RoundedRectangle(cornerRadius: 6)
                             .fill(DiceTheme.panelDark.opacity(0.85)))
                         // 원본 콤보박스 화살표(D1CmbBtn.gif
@@ -5476,7 +5490,7 @@ struct RoomLobbyView: View {
                             .roomInputField()
                             .autocorrectionDisabled(true)
                             .font(.system(size: 13))
-                            .frame(width: 118, height: 22)
+                            .frame(width: 118, height: 24)
                     }
                 }
                 roomInfoRow(label: "사람") {
@@ -5495,7 +5509,7 @@ struct RoomLobbyView: View {
                             .roomInputField()
                             .autocorrectionDisabled(true)
                             .font(.system(size: 13))
-                            .frame(width: 208, height: 22)
+                            .frame(width: 208, height: 24)
                             .onSubmit { applyRoomFields() }
                     } else {
                         pill(settings.title.isEmpty ? "방제 없음" : settings.title,
@@ -5543,7 +5557,7 @@ struct RoomLobbyView: View {
                             .roomInputField()
                             .autocorrectionDisabled(true)
                             .font(.system(size: 13))
-                            .frame(width: 108, height: 22)
+                            .frame(width: 108, height: 24)
                             .onSubmit { applyRoomFields() }
                     } else {
                         pill(settings.visibility == .private
@@ -5598,7 +5612,10 @@ struct RoomLobbyView: View {
             content()
             Spacer(minLength: 0)
         }
-        .frame(height: 22)
+        // Stepper/세그먼트/메뉴 피커 고유 높이가 약 29라
+        // 행 22+간격 2에서는 박스가 겹쳤다(실기기 사진).
+        // 행 27+간격 2로 pitch를 29로 맞춘다.
+        .frame(height: 27)
     }
 
     private func pill(_ text: String, width: CGFloat) -> some View {
@@ -5606,7 +5623,7 @@ struct RoomLobbyView: View {
             .font(.system(size: 13, weight: .semibold))
             .foregroundStyle(.white)
             .lineLimit(1)
-            .frame(width: width, height: 22)
+            .frame(width: width, height: 24)
             .background(RoundedRectangle(cornerRadius: 6)
                 .fill(DiceTheme.panelDark.opacity(0.85)))
     }
@@ -5671,12 +5688,13 @@ struct RoomLobbyView: View {
     }
 
     private var chessmanContent: some View {
-        // 파티 선택과 같은 와이드 표 확대. 늘어난 행 높이만큼
-        // 목록 높이를 줄여 선택 파티·상대 상태가 패널 아래로
-        // 가려지지 않게 한다.
+        // 파티 선택과 같은 와이드 표 확대. 목록 길이는 선택
+        // 파티 창 전체(✕ 칸 포함)에 맞추고, 스크롤 높이는
+        // 행 경계에 정확히 맞춰(와이드 6행 190, 태블릿 원본
+        // 대기실처럼 8행 214) 다음 행이 잘려 보이지 않게 한다.
         let layout = ChessmanTableLayout.forStageWidth(stageWidth)
         return VStack(alignment: .leading, spacing: 4) {
-            ChessmanTableHeader(layout: layout)
+            ChessmanTableHeader(layout: layout.listLayout)
             ScrollView {
                 LazyVStack(spacing: 2) {
                     ForEach(sortedChessmen) { chessman in
@@ -5696,7 +5714,7 @@ struct RoomLobbyView: View {
                                 dimmed: !myRoster
                                     .contains(chessman)
                                     && !canAddToLobby(chessman),
-                                layout: layout)
+                                layout: layout.listLayout)
                         }
                         .buttonStyle(.plain)
                         .disabled(!myRoster.contains(chessman)
@@ -5704,7 +5722,7 @@ struct RoomLobbyView: View {
                     }
                 }
             }
-            .frame(height: layout.isWide ? 176 : 200)
+            .frame(height: layout.isWide ? 190 : 214)
             // 사용량 표시와 오른쪽 선택 버튼은 두지 않는다.
             // 파티는 체스맨 행을 눌러 이 화면에서 바로
             // 고르고, 못 고르는 행은 흐리게 잠근다. 이
@@ -5850,7 +5868,7 @@ struct RoomLobbyView: View {
                     Text("방 만들기")
                         .font(.system(size: 17, weight: .heavy))
                         .foregroundStyle(.white)
-                        .frame(width: 150, height: 36)
+                        .frame(width: 150, height: 30)
                         .background(RoundedRectangle(cornerRadius: 8)
                             .fill(DiceTheme.pink.opacity(0.9)))
                 }
@@ -5862,7 +5880,7 @@ struct RoomLobbyView: View {
                     Text("방 찾기")
                         .font(.system(size: 17, weight: .heavy))
                         .foregroundStyle(.white)
-                        .frame(width: 150, height: 36)
+                        .frame(width: 150, height: 30)
                         .background(RoundedRectangle(cornerRadius: 8)
                             .fill(DiceTheme.panelLight.opacity(0.9)))
                 }
@@ -5875,7 +5893,7 @@ struct RoomLobbyView: View {
                     .lineLimit(2)
                     .frame(width: 300, alignment: .leading)
                 Spacer()
-                DieView(value: 1, size: 34)
+                DieView(value: 1, size: 30)
                 Button {
                     startGame()
                 } label: {
@@ -5887,7 +5905,7 @@ struct RoomLobbyView: View {
                                          height: 36),
                             upscale2x: true)
                             .scaledToFit()
-                            .frame(width: 150, height: 34)
+                            .frame(width: 150, height: 30)
                         if store.uiImage(entry: "Gif/D1BtnStart.gif")
                             == nil {
                             Text("START")
@@ -6026,9 +6044,9 @@ struct RoomLobbyView: View {
             }
             .frame(height: 30)
         }
-        .padding(10)
+        .padding(8)
         .frame(width: max(532, stageWidth - 268),
-               height: 84, alignment: .topLeading)
+               height: 76, alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: 6).fill(.white))
         .overlay(RoundedRectangle(cornerRadius: 6)
             .stroke(DiceTheme.panelLight, lineWidth: 1.5))
@@ -6057,8 +6075,8 @@ struct RoomLobbyView: View {
                     .lineLimit(1)
             }
         }
-        .padding(10)
-        .frame(width: 252, height: 84, alignment: .topLeading)
+        .padding(6)
+        .frame(width: 252, height: 76, alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: 6).fill(.white))
         .overlay(RoundedRectangle(cornerRadius: 6)
             .stroke(DiceTheme.panelLight, lineWidth: 1.5))
@@ -6159,8 +6177,9 @@ struct RoomLobbyView: View {
                 }
                 .pickerStyle(.menu)
                 .labelsHidden()
-                .frame(width: 104)
-                .controlSize(.small)
+                .frame(width: 104, height: 17)
+                .clipped()
+                .controlSize(.mini)
             } else {
                 HStack {
                     Text(active
@@ -6174,7 +6193,7 @@ struct RoomLobbyView: View {
         .font(.system(size: 13, weight: .semibold))
         .foregroundStyle(.white)
         .padding(.horizontal, 6)
-        .frame(height: 19)
+        .frame(height: 17)
         .background(RoundedRectangle(cornerRadius: 5)
             .fill(DiceTheme.panelDark.opacity(active ? 0.78 : 0.45)))
     }

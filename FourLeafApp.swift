@@ -12154,12 +12154,20 @@ struct RoomPanel<Content: View>: View {
 // 기존 고정 폭 421·행 높이 25를 그대로 쓰고, 스마트폰 와이드
 // (약 1120)에서는 패널 안쪽 폭까지 표를 넓히고 행 높이도
 // 30으로 키워 양옆 여백이 비지 않게 한다. 선택 파티 행은
-// 오른쪽 ✕ 칸(24+간격 2)까지 합쳐 패널 안쪽 폭을 채운다.
+// 오른쪽 ✕ 칸(24+간격 2)까지 합쳐 패널 안쪽 폭을 채우고,
+// 위 목록 표도 그 전체 길이에 맞춰 ✕ 칸만큼 더 넓힌다
+// (실기기 사진: 목록이 선택 파티 창보다 짧았다).
 struct ChessmanTableLayout {
     var tableWidth: CGFloat = 421
     var rowHeight: CGFloat = 25
 
     var isWide: Bool { rowHeight > 25 }
+    // 목록 표는 선택 파티 행 전체(표+간격 2+✕ 24)와 같은 길이.
+    var listLayout: ChessmanTableLayout {
+        var copy = self
+        copy.tableWidth += 26
+        return copy
+    }
     var fontSize: CGFloat { 13 * rowHeight / 25 }
     var headerHeight: CGFloat { rowHeight * 0.8 }
     var columnWidths: [CGFloat] {
@@ -12544,26 +12552,42 @@ struct PartySelectionView: View {
             // 두고 표는 패널이 직접 그린다.
             DiceTheme.deep
             VStack(spacing: 0) {
+                // 와이드에서는 상단·START를 40으로 줄여 가운데
+                // 패널에 20을 넘긴다. 목록에서 잘리던 다음 행
+                // (살라딘)이 온전히 보이게 하기 위해서다.
                 RoomTopBar(status: roomMode
                     ? "방 대전 파티"
                     : (humanCount > 1
                         ? "플레이어 \(selectingHuman + 1) 파티 선택"
-                        : "컴퓨터 대전")) {
+                        : "컴퓨터 대전"),
+                    height: ChessmanTableLayout
+                        .forStageWidth(stageWidth).isWide ? 40 : 50) {
                     dismiss()
                 }
                 HStack(alignment: .top, spacing: 10) {
                     VStack(spacing: 8) {
-                        playerPanel.frame(height: 181)
-                        roomInfoPanel.frame(height: 211)
+                        playerPanel.frame(
+                            height: ChessmanTableLayout
+                                .forStageWidth(stageWidth).isWide
+                                ? 191 : 181)
+                        roomInfoPanel.frame(
+                            height: ChessmanTableLayout
+                                .forStageWidth(stageWidth).isWide
+                                ? 221 : 211)
                     }
                     .frame(width: 317)
                     chessmanPanel
                         .frame(width: max(463, stageWidth - 337),
-                               height: 400)
+                               height: ChessmanTableLayout
+                                   .forStageWidth(stageWidth).isWide
+                                   ? 420 : 400)
                 }
                 .padding(.horizontal, 5)
-                .frame(height: 400)
-                startRow.frame(height: 50)
+                .frame(height: ChessmanTableLayout
+                    .forStageWidth(stageWidth).isWide ? 420 : 400)
+                startRow.frame(
+                    height: ChessmanTableLayout
+                        .forStageWidth(stageWidth).isWide ? 40 : 50)
                 bottomRow.frame(height: 100)
             }
         }
@@ -12753,10 +12777,10 @@ struct PartySelectionView: View {
             content()
             Spacer(minLength: 0)
         }
-        // 행 높이 20보다 Stepper/세그먼트 컨트롤이 커서
-        // 위아래 박스가 겹쳤다. 행 26+간격 2로 컨트롤
-        // 높이(미니 약 24)보다 pitch를 크게 잡는다.
-        .frame(height: 26)
+        // 행 높이보다 Stepper/세그먼트 컨트롤(미니 약 29)이
+        // 커서 위아래 박스가 겹쳤다(실기기 사진). 행 27+간격
+        // 2로 pitch 29를 컨트롤 높이와 같게 잡는다.
+        .frame(height: 27)
     }
 
     private func pill(_ text: String, width: CGFloat) -> some View {
@@ -12771,14 +12795,15 @@ struct PartySelectionView: View {
 
     private var chessmanPanel: some View {
         // 스마트폰 와이드에서는 표를 패널 안쪽 폭까지 넓히고
-        // 행을 키워 양옆 여백을 없앤다. 늘어난 행 높이만큼
-        // 목록 스크롤 높이를 줄여 사용량·선택 파티가 패널
-        // 아래로 밀리지 않게 한다(선택 파티 윗변은 사용량
-        // 바로 아래, 목록 윗변은 제목 바로 아래에 붙는다).
+        // 행을 키워 양옆 여백을 없앤다. 목록 스크롤 높이는
+        // 행 경계에 정확히 맞춰(와이드 6행 190, 태블릿 7행
+        // 187) 다음 행이 반쯤 잘려 보이지 않게 한다. 늘어난
+        // 높이는 상단·START를 줄여 가운데 패널에 넘긴 몫과
+        // 간격·사용량 행을 줄인 몫으로 충당한다.
         let layout = ChessmanTableLayout.forStageWidth(stageWidth)
         return RoomPanel(title: "CHESSMAN INFO") {
-            VStack(alignment: .leading, spacing: 4) {
-                ChessmanTableHeader(layout: layout)
+            VStack(alignment: .leading, spacing: 2) {
+                ChessmanTableHeader(layout: layout.listLayout)
                 ScrollView {
                     LazyVStack(spacing: 2) {
                         ForEach(visibleChessmen) { chessman in
@@ -12792,7 +12817,7 @@ struct PartySelectionView: View {
                                     leader: selected.first == chessman,
                                     dimmed: !selected.contains(chessman)
                                         && !canAdd(chessman),
-                                    layout: layout)
+                                    layout: layout.listLayout)
                             }
                             .buttonStyle(.plain)
                             .disabled(
@@ -12801,19 +12826,19 @@ struct PartySelectionView: View {
                         }
                     }
                 }
-                .frame(height: layout.isWide ? 162 : 186)
+                .frame(height: layout.isWide ? 190 : 187)
                 HStack(spacing: 10) {
                     Text("사용량")
                         .font(.system(size: 16, weight: .heavy))
                         .foregroundStyle(DiceTheme.pink)
                     Text("\(totalPoint)/\(effectiveBudget)")
                         .font(.system(size: 15, weight: .bold))
-                        .frame(width: 110, height: 26)
+                        .frame(width: 110, height: 24)
                         .background(RoundedRectangle(cornerRadius: 8)
                             .fill(DiceTheme.panelDark.opacity(0.9)))
                     Spacer()
                 }
-                .frame(height: 30)
+                .frame(height: 28)
                 SelectedPartyRows(
                     roster: selected,
                     onRemove: { toggle($0) },

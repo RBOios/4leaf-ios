@@ -346,7 +346,7 @@ def test_room_info_rows_fit_panel():
     panel = panel.split("private func roomInfoRow", 1)[0]
     # MAP: 분류 62 + 간격 8 + 맵 이름 138 = 208, 한 줄 고정
     assert "pill(mapCategoryLabel, width: 62)" in panel
-    assert ".frame(width: 138, height: 22)" in panel
+    assert ".frame(width: 138, height: 24)" in panel
     assert ".lineLimit(1)" in panel
     # 사람 행에 방번호까지 넣으면 390으로 넘쳐 패널이
     # 가운데 정렬로 왼쪽으로 밀린다. 방번호는 아래 행으로.
@@ -390,7 +390,7 @@ def test_no_chessman_panel_before_entering_room():
     chessman = swift.split("private var chessmanContent", 1)[1]
     chessman = chessman.split("private var foundRoomsContent", 1)[0]
     assert "foundRoomsContent" not in chessman
-    assert "ChessmanTableHeader(layout: layout)" in chessman
+    assert "ChessmanTableHeader(layout: layout.listLayout)" in chessman
     # 방 안 체스맨 패널에도 사용량 표시와 오른쪽 선택 버튼은
     # 두지 않는다. 파티는 체스맨 행을 눌러 로비에서 바로
     # 고르고(별도 화면을 밑에서 올리지 않는다), 준비는
@@ -467,21 +467,38 @@ def test_wide_phone_layout_and_start_light():
     assert "tableWidth: panelWidth - 16 - 26, rowHeight: 30" in app
     assert app.count("ChessmanTableLayout.forStageWidth(stageWidth)") == 1
     assert swift.count("ChessmanTableLayout.forStageWidth(stageWidth)") == 1
-    # 파티 선택: 늘어난 행 높이만큼 목록을 줄여 사용량 아래
-    # 선택 파티가 패널 밖으로 밀리지 않는다.
-    assert ".frame(height: layout.isWide ? 162 : 186)" in app
-    assert ".frame(height: layout.isWide ? 176 : 200)" in swift
-    # ROOM INFO 겹침: 행 pitch가 컨트롤 높이보다 크고 미니 크기.
-    assert ".frame(height: 26)" in app
+    # 목록 표 길이는 선택 파티 창 전체(표+간격 2+✕ 24)와
+    # 같아야 한다(실기기 사진: 목록이 더 짧았다).
+    assert "copy.tableWidth += 26" in app
+    assert app.count("layout: layout.listLayout") == 2
+    assert swift.count("layout: layout.listLayout") == 2
+    # 목록 스크롤 높이는 행 경계에 정확히 맞춘다. 와이드
+    # 6행=6*30+5*2=190이라 잘리던 다음 행(살라딘)이 온전히
+    # 보이고, 태블릿 파티 7행=187, 로비 8행=214다.
+    assert ".frame(height: layout.isWide ? 190 : 187)" in app
+    assert ".frame(height: layout.isWide ? 190 : 214)" in swift
+    # 파티 선택 와이드는 상단·START 40+가운데 420+하단
+    # 100=600, 왼쪽 191+8+221=420이다.
+    for marker in ("? 191 : 181)", "? 221 : 211)",
+                   "? 420 : 400)", "? 40 : 50)"):
+        assert marker in app, marker
+    # ROOM INFO 겹침: 행 27+간격 2=pitch 29가 컨트롤 고유
+    # 높이(약 29)와 같고, 입력칸은 roundedBorder(약 34)
+    # 대신 흰 바탕을 직접 그려 높이 24로 고정한다.
+    assert ".frame(height: 27)" in app
+    assert ".frame(height: 27)" in swift
+    assert ".textFieldStyle(.plain)" in swift
+    assert ".textFieldStyle(.roundedBorder)" not in swift
     assert app.count(".controlSize(.mini)") >= 4
     assert swift.count(".controlSize(.mini)") >= 5
-    # 로비 높이 합계 40+436+40+84=600, 왼쪽 212+8+216=436이라
+    # 로비 높이 합계 40+452+32+76=600, 왼쪽 204+8+240=452라
     # PLAYER 8행과 ROOM INFO 다시만들기가 가려지지 않는다.
     for marker in ("topBar.frame(height: 40)",
-                   "playerPanel.frame(height: 212)",
-                   "roomInfoPanel.frame(height: 216)",
-                   ".frame(height: 436)",
-                   "startRow.frame(height: 40)"):
+                   "playerPanel.frame(height: 204)",
+                   "roomInfoPanel.frame(height: 240)",
+                   ".frame(height: 452)",
+                   "startRow.frame(height: 32)",
+                   ".frame(height: 76)"):
         assert marker in swift, marker
     # 상대가 들어와 레디하면 방장 READY 없이도 START가 켜지고,
     # 누르는 것 자체가 방장 준비로 처리된다.
