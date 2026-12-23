@@ -481,8 +481,19 @@ def test_swift_source():
     assert "battleAttackTotalTicks" in swift
     assert ") / 30.0" in swift
     # 전투 주사위 확정 간격은 약 0.96초(video4, 18회차).
-    assert "0.96 * playbackSpeed" in swift
-    assert "await wait(0.96)" in swift
+    # CPU 연출 배속을 적용하면 회전까지 빨라지므로 실제
+    # 시간으로 기다리고 진행도도 0.96초로 나눈다.
+    # 2인전 CPU 행동 자체도 원본 속도(1배)다.
+    assert "case 5...:" in swift
+    assert "playbackSpeed = 0.55" in swift
+    assert "case 3...4:" in swift
+    assert "playbackSpeed = 0.75" in swift
+    assert "probe.players.count > 4 ? 0.55 : 0.75" not in swift
+    assert "realTime: Bool = false" in swift
+    assert "rawSeconds * (realTime ? 1 : playbackSpeed)" in swift
+    assert "await wait(0.96, realTime: true)" in swift
+    assert "now.timeIntervalSince(started) / 0.96" in swift
+    assert "0.96 * playbackSpeed" not in swift
     assert "battleAttackEffectView" in swift
     assert "battleEffectSteps" in swift
     # 맵 주사위는 통통 튀는 3000, 전투 주사위는 원본
