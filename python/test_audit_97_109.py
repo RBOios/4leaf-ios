@@ -36,6 +36,14 @@ def main():
     # 회차별 1~8번 마커 전수 확인.
     for round_no in range(97, 110):
         for item in range(1, 9):
+            # 101-1은 124-4 워프 visited 수정으로 마커가 대체됐다.
+            if (round_no, item) == (101, 1):
+                has("124회차 4번")
+                continue
+            # 101-8은 123-8 방어 측 결정 차례 허용으로 대체됐다.
+            if (round_no, item) == (101, 8):
+                has("123회차 8번")
+                continue
             has(f"{round_no}회차 {item}번")
 
     # 행동 모델: 재굴림 기대값은 주사위 수 비례다(97-5).
@@ -55,7 +63,7 @@ def main():
     has("(engine.landChainCount ?? 0) <= 32")       # 100-1
     has("gaugePendingLocked == true")               # 109-1
     has("valkyrieCard-")                            # 106-6
-    has("(0...60).contains($0)")                    # 109-7
+    has("(0...31).contains($0)")                    # 109-7, 127-8 상한 강화
     lacks("values.allSatisfy({ $0 <= 30 })")
     has("joinDummyOK")                              # 109-3
     has("skipDefender")                             # 100-7

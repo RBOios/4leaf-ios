@@ -27,6 +27,13 @@ def cstr(buf: bytes) -> str:
     # 깨진 CP949를 대체 문자로 수용하지 않는다(87회차).
     # Swift cString도 실패하면 빈 문자열이라 이름 검사에서
     # 걸린다. 원본 문자열은 전부 CP949로 디코딩된다.
+    # NUL 종료가 없는 고정폭 문자열은 손상이다(128회차).
+    # 현재 CHR/ABL 이름 필드는 전부 NUL이 있다. 단
+    # 16바이트 필드는 원본 TIS/0020 타일 이름
+    # "계속 바뀌는 랜덤"처럼 꽉 차 NUL이 없을 수 있어
+    # 32바이트 이상 필드에만 요구한다.
+    assert len(buf) < 32 or b"\0" in buf, \
+        "NUL 종료 없는 문자열 필드"
     try:
         return buf.split(b"\0")[0].decode("cp949")
     except UnicodeDecodeError as exc:
@@ -39,7 +46,8 @@ def parse_maplist(data: bytes):
     뒤쪽은 0xCC 패딩과 이전 문자열 잔재)."""
     assert len(data) >= 4, len(data)
     count = struct.unpack_from("<I", data, len(data) - 4)[0]
-    assert count >= 1, count
+    # 앱 parseMapList 상한과 맞춘다(133회차).
+    assert 1 <= count <= 1000, count
     assert len(data) == count * 1048 + 4, len(data)
     maps = []
     seen_ids = set()
@@ -62,6 +70,17 @@ def parse_maplist(data: bytes):
         assert name not in seen_names, f"중복 맵 이름 {name}"
         seen_names.add(name)
         assert all(description), f"빈 맵 설명 ID {map_id}"
+        # 앞뒤 공백·제어문자가 든 맵 이름은 표시까지
+        # 그대로 가므로 거부한다(130회차). 설명은 원본에
+        # 줄바꿈용 끝 공백·탭이 있어 제어문자(탭 제외)만
+        # 거부한다.
+        assert name == name.strip() and all(
+            ord(ch) >= 32 and ord(ch) != 127
+            for ch in name), f"맵 이름 오류 {name!r}"
+        for text in description:
+            assert all(
+                ch == "\t" or 32 <= ord(ch) != 127
+                for ch in text), f"맵 설명 오류 {text!r}"
         maps.append({
             "id": map_id,
             "category": category,
@@ -140,7 +159,8 @@ def parse_dmo(data: bytes, width=None, height=None):
 def parse_mve(data: bytes):
     """이동 경로. u32 경로수 A, u32 0, u32 본경로 노드수 C, 본경로 노드 C개.
     이후 분기 경로 (A-1)개: 8 x u32 헤더(경로ID, 공유 시작노드
-    포함 총수, ?, 시작x, 시작y, 15, 부모 경로, 부모 노드 번호)
+    포함 총수, 부모 노드 방향, 시작x, 시작y, 15, 부모 경로,
+    부모 노드 번호)
     + (총수-1)개 노드. 부모가 본경로면 부모 노드 번호가 저장
     인덱스와 같고, 부모가 분기면 공유 시작 포함 번호라 저장
     인덱스는 번호-1이다(98·101회차 실측).
@@ -215,6 +235,9 @@ def parse_mve(data: bytes):
         parent_node = parent_nodes[parent_index]
         assert (parent_node["x"], parent_node["y"]) == \
             (hdr[3], hdr[4]), hdr
+        # 헤더[2]는 부모 노드 방향값과 전수 일치한다
+        # (122회차, 분기 76개 실측).
+        assert hdr[2] == parent_node["dir"], hdr
         routes.append({"id": hdr[0],
                        "start_node": parent_index,
                        "parent_route": parent_route,
@@ -251,6 +274,33 @@ def parse_mve(data: bytes):
                              else nd["raw_link_node"])
                     assert index < len(
                         routes[nd["link_route"]]["nodes"]), nd
+    # 방향값 0~5는 들어오는 이동 델타와 전수 일치한다
+    # (131회차). 분기 첫 노드는 부모 공유 노드 기준이다.
+    # 방향 12는 점프형이 대부분이지만 인접 대각 델타도
+    # 원본에 있어 델타를 강제하지 않는다.
+    _delta_dirs = {
+        0: {(-1, 0), (-1, -1)}, 1: {(0, -1)},
+        2: {(1, 0), (1, -1)}, 3: {(1, 0), (1, 1)},
+        4: {(0, 1)}, 5: {(-1, 0), (-1, 1)}}
+    for route_index, route in enumerate(routes):
+        if route_index == 0:
+            previous = None
+        else:
+            previous = routes[route["parent_route"]][
+                "nodes"][route["start_node"]]
+        for nd in route["nodes"]:
+            if previous is not None:
+                delta = (nd["x"] - previous["x"],
+                         nd["y"] - previous["y"])
+                if nd["dir"] in _delta_dirs:
+                    assert delta in _delta_dirs[nd["dir"]], \
+                        (nd, delta)
+                elif nd["dir"] == 12:
+                    pass
+                else:
+                    raise AssertionError(
+                        f"시작 방향 13이 경로 중간에 있음: {nd}")
+            previous = nd
     return routes
 
 
@@ -263,7 +313,7 @@ def reachable_goals(dmp, routes):
     # (68회차).
     for route in routes:
         for nd in route["nodes"]:
-            assert nd["x"] < w and nd["y"] < h, nd
+            assert 0 <= nd["x"] < w and 0 <= nd["y"] < h, nd
     adj = {}
     for ri, route in enumerate(routes):
         for i, nd in enumerate(route["nodes"]):
@@ -302,7 +352,7 @@ def parse_chr(data: bytes):
         "stats": list(struct.unpack_from("<12H", data, 448)),
     }
     # 수치·이름 범위를 본다(84회차). 원본 CHR 119개와
-    # 커스텀 507·509 전수 분포이며 Swift parseChessman과
+    # 커스텀 507·509·510 전수 분포이며 Swift parseChessman과
     # 같은 기준이다. stat0/1/11은 전부 0, stat5 0~5,
     # stat10 0~2, 플래그[0] 분류 0~4, 나머지는 성공 눈
     # 마스크 0/1이다.
@@ -327,7 +377,7 @@ def parse_chr(data: bytes):
 
 
 def parse_abl(data: bytes):
-    """336바이트(20개)/344바이트(14개). char[64] 작성자@0, 날짜@64, 버전@128,
+    """336바이트(원본 20개)/344바이트(원본 14개+커스텀 2개). char[64] 작성자@0, 날짜@64, 버전@128,
     u32 게이지 최대치@252, u32 ID@256(파일명 번호와 일치),
     char[64] 이름@260, u16 지속@324, u16 트리거@326,
     u16 효과 타입@330, u32 보정량@332(Dice.dll 로더 확정).
@@ -352,6 +402,12 @@ def parse_abl(data: bytes):
     # (95회차). 커스텀 900·901도 0이다.
     assert struct.unpack_from("<H", data, 328)[0] in (0, 2), \
         struct.unpack_from("<H", data, 328)[0]
+    # 344바이트형 마지막 8바이트는 현재 16개 전부
+    # 64 00 00 00 00 00 00 00(u32 100, u32 0)이다
+    # (124회차). 읽지 않고 통과시키지 않는다.
+    if len(data) == 344:
+        assert data[336:] == \
+            b"\x64\0\0\0\0\0\0\0", data[336:].hex()
     return {
         "size": len(data), "author": cstr(data[0:64]),
         "gauge_cap": struct.unpack_from("<I", data, 252)[0],
@@ -362,6 +418,8 @@ def parse_abl(data: bytes):
         "effect_type": struct.unpack_from("<H", data, 330)[0],
         "correction": struct.unpack_from("<I", data, 332)[0],
         "stats_u16_tail": list(struct.unpack_from("<6H", data, 324)),
+        "extra_tail": list(struct.unpack_from("<2I", data, 336))
+        if len(data) == 344 else [],
     }
 
 
@@ -400,6 +458,11 @@ def parse_tis(data: bytes):
     result["width"], result["height"] = \
         struct.unpack_from("<2H", data, 272)
     result["tile_id"] = struct.unpack_from("<H", data, 282)[0]
+    # @276/@278은 현재 TIS 32장 전부 65/17이다(126회차).
+    result["field276"], result["field278"] = \
+        struct.unpack_from("<2H", data, 276)
+    assert (result["field276"], result["field278"]) == \
+        (65, 17), result
     # 원본 너비 0/145·높이 97·tile_id 0~123이다.
     assert result["sprite"] and result["tile_name"], result
     assert result["width"] in (0, 145), result
@@ -479,6 +542,13 @@ def main():
                        if nd["x"] < w and nd["y"] < dmp["height"]
                        and cells[nd["y"] * w + nd["x"]])
         goals, reached, visited = reachable_goals(dmp, routes)
+        # 종료 셀 0개·도달 불가·좌표 불일치 맵을 성공으로
+        # 보고하지 않는다(122회차). 원본 25맵은 전부
+        # coord_match 전수·종료 전부 도달이다.
+        assert coord_ok == node_total, \
+            f"{map_id:04d} coord_match {coord_ok}/{node_total}"
+        assert goals and len(reached) == len(goals), \
+            f"{map_id:04d} goals {len(reached)}/{len(goals)}"
         if args.verify:
             print(f"{map_id:04d}: {w}x{dmp['height']} tiles={len(dmp['tiles'])} "
                   f"objects={len(dmo)} routes={len(routes)} nodes={node_total} "

@@ -467,11 +467,16 @@ def build_effect_obs(zip_path):
                            for frame in variant})
         frames = []
         for frame_id in selected:
-            image = Image.open(io.BytesIO(read_zip_entry(
-                archive,
-                f"frame_{frame_id:03d}.png"))).convert("RGBA")
             size, anchor_x, anchor_y = anchors[frame_id]
-            assert image.size == size, (frame_id, image.size)
+            # convert 전에 헤더 치수부터 본다(128회차).
+            with Image.open(io.BytesIO(read_zip_entry(
+                    archive,
+                    f"frame_{frame_id:03d}.png"))) as opened:
+                assert opened.size == size, \
+                    (frame_id, opened.size)
+                assert getattr(opened, "n_frames", 1) == 1, \
+                    frame_id
+                image = opened.convert("RGBA")
             frames.append((image, anchor_x, anchor_y))
     index_of = {frame_id: i for i, frame_id in enumerate(selected)}
     slot_steps = []
@@ -590,7 +595,7 @@ def find_custom_file(*relative_paths):
             Path.home() / "workspace" / relative,
         ]
     for candidate in candidates:
-        if candidate.exists():
+        if candidate.is_file():
             return candidate
     raise SystemExit(f"파일을 찾지 못했다: {candidates}")
 

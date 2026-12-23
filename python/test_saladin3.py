@@ -49,7 +49,7 @@ def main():
     items = read_4lpk(pak_path)
     assert len(items) == 1037, len(items)
     digest = hashlib.md5(pak_path.read_bytes()).hexdigest()
-    assert digest == "7ed84b34118a522c28fc5868e8ab8af3", digest
+    assert digest == "6e016e8526f54170fd10aefe6d1513f7", digest
 
     # CHR 510: 살라딘2(C), OBS 510. 속성은 사용자
     # 지정대로 속성은 살라딘2와 동일(소드·순간이동),
@@ -250,12 +250,12 @@ def main():
 
     # 앱 등록 지점과 문서 지문.
     app = read_doc("FourLeafApp.swift")
-    assert "[507, 509, 510]" in app
+    assert "507: 507" in app and "509: 509" in app and "510: 510" in app
     assert "510: 510," in app
     for doc in ("APP_SKELETON.md", "SPRITE_DATA.md"):
         text = read_doc(doc)
         assert "살라딘2(C)" in text and "분홍 이펙트" in text, doc
-        assert "7ed84b34118a522c28fc5868e8ab8af3" in text, doc
+        assert "6e016e8526f54170fd10aefe6d1513f7" in text, doc
     print("test_saladin3: 전부 통과")
 
 

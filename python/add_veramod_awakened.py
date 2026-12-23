@@ -30,73 +30,38 @@
 최근접으로 줄인 것뿐이다.
 공격 슬롯 12만 오라를 끈다(2026-12-21 사용자 지시).
 선행 연출 슬롯 13과 그 밖의 슬롯은 오라를 그대로
-두른다. 공격 연출은 사용자가 준 동영상 기준으로
-옆모습 한 번 휘두르기다(2026-12-21 사용자 지시).
-손을 똑바로 치켜든 frame_068에서 검이 손 위로
-일직선으로 솟아 스르륵 나타나게 하고(처음 준 검
-등장 영상 기준), 수직으로 쥐고 유지한 뒤 이전
-영상(기본 베라모드와 동일했던 빌드)의 휘두르기
-frame_058~063으로 한 번 휘두르고, 다시 손을
-똑바로 치켜들어 수직 검을 위부터 단계적으로 지워
-스르륵 사라지게 한다.
-검 등장 영상 프레임 대조(10fps): 0.3초 손을 수직으로
-치켜들고, 0.4~0.7초 불 검이 손잡이부터 위로 자라며,
-0.8~1.1초 손과 검이 일직선 수직으로 유지되고,
-1.2초부터 검만 조금씩 기울어 1.4초 대각선이 된 뒤
-휘두르기로 넘어간다. frame_068 원본 검은 이미
-왼쪽으로 약 30도 기울어 있어 그대로 드러내면
-소환 구간부터 틀어져 보인다. 그래서 손·팔은
-수직으로 둔 채 검날(y<44)만 손잡이 (34, 46)를
-축으로 -30도 돌려 중심선을 손 위 x≈32에 일직선으로
-세운 뒤 단계적으로 드러내고, 휘두르기 직전에만
--20도 -> -10도 -> frame_068(0도) -> +12도 ->
-frame_067 순서로 기울인다. 귀환은 역순이다.
-등장·소멸 중간 프레임은 새로 그린 그림이 아니라
-frame_068 원본 검 픽셀을 돌리고 위쪽부터 잘라낸
-것이며, 앵커를 옮겨 손·발밑 위치를 유지한다.
-원래 75틱에서 사용자 지시로 속도를 약 10% 늦춰
-총 82틱(약 2.73초) 한 번만 재생한다. 불 효과는
-PC게임 OBS 0508 원본 프레임만 쓴다(2026-12-21
-사용자 지시). 검 소환 구간은 손 똑바로 들고 검이
-일직선 위로 서므로, 옆모습 25~26의 비스듬한 작은
-불꽃이 아니라 정면 50 수직 불기둥이 검 각도와
-맞는다. 정면 51은 대각선으로 기울고 52는 대각선
-쐐기 모양이라 소환 구간에 미리 나오면 검보다 먼저
-대각선 불꽃이 보인다(2026-12-21 실기기 사진).
-그래서 소환·소멸은 수직인 50만 밝기 단계로 쓰고,
-중심을 수직 검 중심선 x≈38에, 윗변을 검 끝
-y=-142에 맞춘 (dx,dy)=(48,-46)으로 스폰한다.
-검 스르륵 나오는 것처럼 불도 밝기
-25% -> 50% -> 65% -> 85% -> 100%로 스르륵
-나오고, 검 사라질 때도 85% -> 65% -> 50% ->
-25%로 역순으로 줄어 82틱에 꺼져 검 소멸과
-함께 스르륵 사라지게 한다(2026-12-21 사용자 지시).
-밝기는 원본 픽셀 색을 같은 비율로 낮춘 것이며
-가산 합성에서 그대로 페이드로 보인다.
-휘두르기 궤적은 옆모습 슬롯 3 프레임 25~36이다.
-원본 PC 0507 슬롯 43에서 첫 휘두르기
-frame_058~063에 0508 슬롯 3을, 두 번째
-frame_064~068에 슬롯 4(37~44)를, 세 번째
-frame_069~071에 슬롯 5(45~49)를 스폰하므로,
-37~49는 지금의 한 번 휘두르기에는 맞지 않는다.
-슬롯 3은 검 휘두르는 속도와 똑같이 맞춘다
-(2026-12-21 사용자 지시). 33틱에 시작하면
-frame_060에서 불꽃 궤적이 검보다 앞서 나가므로
-(2026-12-21 실기기 사진), 휘두르기 첫 자세
-frame_058이 시작되는 30틱에 시작해 자세별로
-25=58, 26=59, 27=60, 28=61, 29=62,
-30~36=63 마무리 유지에 맞춘 23틱 동안 재생하고,
-검 귀환이 시작되는 53틱에 끝난다(dx=0, dy=0).
-소환 불기둥은 30틱까지 이어진다.
-0508 슬롯 3~8 레코드에는 소리 이벤트가 없다.
-소리는 사용자가 정확히 찾아준 PC게임 원본으로,
-검 소환 시작 0틱에 309(SND/309.snd)를 한 번,
-휘두르기 구간 33틱에 311(SND/311.snd)을 한 번,
-검 소멸 시작 66틱에 310(SND/310.snd)을 한 번만
-직접 둔다(2026-12-21 사용자 정정). 이전 소환
-85와 기본 베라모드 휘두르기 2178은 쓰지 않는다. 잔상 OBS 0512/0513은 캐릭터 복제본이라
-주사위 앱의 가산 합성에서는 밝은 복제본으로
-보일 수 있어 테스트 범위에서 제외한다.
+두른다. 공격 연출은 2026-12-23 사용자가 확정해
+dice.pak에 넣으라고 한 샘플 GIF
+veramod-awakened-empty-hand-summon-side.gif 기준이다.
+빈손으로 수직 치켜든 frame_118에서 불이 주먹 위에
+자라고, 그 안에서 틀어진 칼날이 수직으로 서며 넓은
+가드 아래 주먹이 붙고 손잡이 뒷부분은 보이지 않는다.
+수직 검은 옆모습 frame_068의 큰 검(넓은 가드·두꺼운
+틀어진 칼날)을 주먹 축으로 30도 돌려 수직으로 세운
+것이며, 사진 픽셀을 가져다 쓴 게 아니라 원본 프레임
+합성이다. frame_035의 작은 검을 얹으면 실기기에서
+칼날이 가늘고 가드가 작아 기준 사진과 달라 보였다
+(2026-12-24 실기기 사진). 유지 뒤
+검만 12도·24도·30도 기울여 frame_067 대각선으로
+넘어가 frame_058~063으로 한 번 휘두르고, 잔불이
+남은 마무리 뒤 frame_063 잔상(체커보드 반투명)을
+뒤에 남긴 채 수직 자세로 돌아와 불 속에서 검이
+사라지고 빈손으로 끝난다. 샘플 31프레임·약 3.68초를
+30틱/초로 바꿔 총 112틱 한 번만 재생한다.
+불 효과는 PC게임 OBS 0508 원본 프레임만 쓴다.
+소환·소멸 불은 정면 50을 17x60으로 맞춰 밝은 줄
+중심이 검 중심축 x≈41·윗변 y=-142·밑동 주먹에
+붙이고, 위쪽을 28/10/4/0/8px 잘라낸 단계로
+아래에서 위로 자라며 검 안에서 잦아들게 한다.
+수직 유지 구간에서는 불을 반복하지 않는다. 정면
+50은 어두운 몸통과 밝은 줄이 나뉜 그림이라 가산
+합성으로 유지 구간 내내 반복하면 칼날 옆에 불이
+두 줄기로 갈려 보였다(2026-12-24 실기기 사진). 휘두르기 궤적은 옆모습
+프레임 27~36을 frame_060 시작에 맞춰 23틱 재생한다.
+소리는 PC게임 원본으로, 불 소환 시작 7틱에
+309(SND/309.snd), 휘두르기 궤적 시작 58틱에
+311(SND/311.snd), 검 소멸 시작 86틱에
+310(SND/310.snd)을 한 번씩 직접 둔다.
 오라 색상은 사용자가 준 사진처럼 검은 외곽선 없는 연한
 분홍 네온으로 바꾼다(2026-12-21 사용자 지시). 처음 준
 진한 마젠타는 사진보다 많이 진하다고 해 채도를 낮췄다.
@@ -181,114 +146,75 @@ AURA_TICKS = 5
 # 함께 이만큼 위아래로 움직인다(합성 앵커 기준 dy). 한 바퀴
 # 30틱(1초)이며 이웃 프레임 차이는 최대 1px다.
 IDLE_BOB = [-1, -2, -1, 0, 1, 0]
-# 공격은 옆모습 한 번 휘두르기다. 검 등장은 처음 준
-# 영상 기준, 휘두르기는 이전 영상(기본 베라모드와
-# 동일했던 frame_058~063) 기준이다.
-# 손 똑바로 치켜든 frame_068에서 검을 일직선 수직으로
-# 드러내는 등장 단계 -> 수직 유지 -> 검만 단계적으로
-# 기울이기 -> frame_067 대각선 -> frame_058~062
-# 휘두르기(각 3틱) -> frame_063 마무리 유지 ->
-# 역순으로 다시 수직 -> 검날을 위부터 지우는 소멸
-# 단계 순서다. frame_068 원본 검은 왼쪽으로 약 30도
-# 기울어 있어, ('tilt', -30)이 손·팔은 수직으로 둔 채
-# 검날만 손잡이 축으로 돌려 일직선으로 세운 포즈다.
-# 등장·소멸 포즈 ('reveal', 임계값)은 그 수직 검을
-# 임계값 위쪽만 잘라낸 것이다. 임계값은 수직 검
-# 끝(y≈-7)까지 10px씩 드러나는 값이다.
-# 원래 총 75틱을 사용자 지시로 약 10% 늦춘다.
-# 각 단계 경계를 1.1배로 누적 반올림해 총 82틱,
-# 휘두르기 시작은 30틱이다.
+# 공격은 2026-12-23 확정 샘플 GIF 기준이다.
+# 빈손 frame_118(22틱, 불이 자라는 동안) ->
+# 수직 검 유지(18틱) -> 검만 12/24/30도 기울이기
+# (각 3틱) -> frame_067 대각선(3틱) ->
+# frame_058~062 휘두르기(각 3틱) -> frame_063
+# 마무리·잔불(14틱) -> frame_063 잔상 뒤 수직
+# 복귀(5틱) -> 수직 검 소멸 구간(14틱) ->
+# 빈손(12틱), 총 112틱이다. 샘플 프레임 길이
+# (220/130/130/120/110/110/150/320/90...ms)를
+# 30틱/초로 반올림해 같은 자세끼리 합쳤다.
+# 수직 검은 frame_068의 큰 검을 주먹 (40,-83)
+# 축으로 30도 돌려 세운 합성이고, 기울기는 그
+# 검만 같은 축으로 되돌린 것이다. 기울기 30도면
+# frame_068 대각선 자세 그대로가 된다.
 # 앱은 공격 슬롯 12를 loop 없이 한 번만 재생한다.
-SWORD_VERTICAL_ANGLE = -30
-SWORD_REVEAL_THRESHOLDS = [36, 26, 16, 6, -4]
+SWORD_TILT_ANGLES = [12, 24, 30]
 ATTACK_STEPS = (
-    [(('reveal', threshold), 3)
-     for threshold in SWORD_REVEAL_THRESHOLDS]
-    + [(('tilt', SWORD_VERTICAL_ANGLE), 3),
-       (('tilt', -20), 2), (('tilt', -10), 2), (68, 2),
-       (('tilt', 12), 1), (67, 2), (58, 3),
-       (59, 3), (60, 3), (61, 3), (62, 3), (63, 6),
-       (67, 2), (('tilt', 12), 1), (68, 2),
-       (('tilt', -10), 2), (('tilt', -20), 2),
-       (('tilt', SWORD_VERTICAL_ANGLE), 3)]
-    + [(('reveal', threshold), 3)
-       for threshold in reversed(SWORD_REVEAL_THRESHOLDS)])
-def _slow_steps(steps, factor=1.1):
-    # 단계 경계를 누적 기준으로 늘려 전체 속도를
-    # 약 10% 늦춘다(75틱 -> 82틱).
-    slowed = []
-    elapsed = 0
-    slowed_elapsed = 0
-    for pose, duration in steps:
-        elapsed += duration
-        next_slowed = round(elapsed * factor)
-        slowed.append((pose, next_slowed - slowed_elapsed))
-        slowed_elapsed = next_slowed
-    return tuple(slowed)
-
-
-ATTACK_STEPS = _slow_steps(ATTACK_STEPS)
+    [(118, 22), (('vertical', 0), 18)]
+    + [(('tilt', angle), 3) for angle in SWORD_TILT_ANGLES]
+    + [(67, 3), (58, 3), (59, 3), (60, 3), (61, 3),
+       (62, 3), (63, 14), (('afterimage', 0), 5),
+       (('vertical', 0), 14), (118, 12)])
 ATTACK_TOTAL_TICKS = sum(duration for _, duration in ATTACK_STEPS)
 # 불 효과는 PC게임 OBS 0508 원본 프레임만 쓴다.
-# 소환은 정면 50 수직 불기둥이다. 옆모습
-# 25~26은 비스듬한 작은 불꽃이라 수직 검과 각도가
-# 맞지 않고, 정면 51은 대각선으로 기울며 52는
-# 대각선 쐐기 모양이라 소환 구간에 미리 나오면
-# 검보다 먼저 대각선 불꽃이 보인다(2026-12-21
-# 실기기 사진). 그래서 소환·소멸은 수직인 50만
-# 쓰고 (48,-46)으로 중심선 x≈38·검 끝 y=-142에
-# 맞춘다. 검 스르륵 나오는 것처럼 불도 밝기
-# 25/50/65/85/100% 단계로 스르륵 나오게
-# 슬롯 9~13으로 나눈다. 소환은 0틱부터
-# 3/4/4/5/14틱으로 휘두르기 시작 30틱까지
-# 이어진다. 검 소멸 구간 66~82틱에는
-# 85/65/50/25%를 각 4틱 역순으로 재생해
-# 검과 함께 스르륵 사라진다. 밝기는 원본
-# 픽셀 색을 비율대로 낮춘 것이며 가산 합성에서
-# 페이드로 보인다. 모양·앵커는 원본 그대로다.
-# 휘두르기는 옆모습 슬롯 3 프레임 25~36을
-# 검 휘두르는 속도와 똑같이 맞춘다. 33틱에
-# 시작하면 frame_060에서 궤적이 검보다 앞서
-# 나가므로(2026-12-21 실기기 사진), 첫 자세
-# frame_058 시작인 30틱에 스폰해 자세별로
-# 25=58, 26=59, 27=60, 28=61, 29=62,
-# 30~36=63에 맞춘 23틱으로 검 귀환 시작
-# 53틱에 끝낸다.
-# 원본 PC 0507 슬롯 43은 첫 휘두르기
-# frame_058~063에 슬롯 3, 두 번째 frame_064~068에
-# 슬롯 4(37~44), 세 번째 frame_069~071에 슬롯
-# 5(45~49)를 스폰하므로 37~49는 쓰지 않는다.
+# 소환·소멸은 정면 50을 17x60으로 맞춰
+# (51,-46) 스폰으로 왼쪽 x=34·윗변 y=-142·
+# 밑동 y=-82(주먹)에 붙인다. 밝은 줄 중심이
+# 검 중심축 x≈41에 오게 한 값이다. 위쪽을
+# 잘라낸 단계가 슬롯 9~13이며, 자른 만큼
+# 앵커를 내려 밑동이 주먹에 붙은 채 아래에서
+# 위로 자란다. 소환은 7틱부터 잘림
+# 28/10/4/0/8px 단계로 자라고 30틱에 꺼져
+# 수직 유지 구간(22~40틱) 후반에는 틀어진
+# 칼날이 그대로 보인다. 정면 50을 유지 구간
+# 내내 반복하면 어두운 몸통과 밝은 줄이 가산
+# 합성에서 두 줄기로 갈려 보였다(2026-12-24
+# 실기기 사진). 소멸은 86틱부터
+# 8/0/28px 역순으로 104틱에 꺼진다.
+# 휘두르기 궤적은 옆모습 프레임 27~36을
+# frame_060 시작 58틱에 스폰해 자세·잔불에
+# 맞춘 23틱으로 수직 복귀 시작 81틱에 끝낸다.
+# 25~26은 검보다 먼저 나오는 작은 불꽃이라
+# 샘플처럼 쓰지 않는다.
 FIRE_SUMMON_FRAMES = [50]
-# (프레임, 밝기%) 소환 페이드인 단계. 슬롯 9~13이다.
-FIRE_FADE_STEPS = [(50, 25), (50, 50), (50, 65),
-                   (50, 85), (50, 100)]
-FIRE_SUMMON_DURATIONS = [3, 4, 4, 5, 14]
-FIRE_SWING_FRAMES = list(range(25, 37))
+# 정면 50 위쪽 잘림량(px). 슬롯 9~13이다.
+FIRE_REVEAL_CROPS = [28, 10, 4, 0, 8]
+# 변이 총 틱. 스폰 길이가 더 짧으면 앱이
+# 레코드 길이까지만 보여준다.
+FIRE_SUMMON_DURATIONS = [4, 4, 4, 10, 5]
+FIRE_SWING_FRAMES = list(range(27, 37))
 FIRE_SWING_TICKS = 2
-# 검 휘두르기(frame_058~063, 30~53틱)와 같은
-# 23틱이다. 궤적 프레임 25~29는 자세
-# 58~62 구간 30~46틱에 각각 맞추고, 잔불
-# 30~36은 마무리 유지 46~53틱에 맞춘다.
-FIRE_SWING_DURATIONS = [3, 3, 4, 3, 3, 1, 1, 1, 1, 1, 1, 1]
-ATTACK_FIRE_EFFECTS = [(0, 3, 508, 9, 48, -46),
-                       (3, 4, 508, 10, 48, -46),
-                       (7, 4, 508, 11, 48, -46),
-                       (11, 5, 508, 12, 48, -46),
-                       (16, 14, 508, 13, 48, -46),
-                       (30, 23, 508, 3, 0, 0),
-                       (66, 4, 508, 12, 48, -46),
-                       (70, 4, 508, 11, 48, -46),
-                       (74, 4, 508, 10, 48, -46),
-                       (78, 4, 508, 9, 48, -46)]
+FIRE_SWING_DURATIONS = [3, 3, 3, 2, 2, 2, 2, 2, 2, 2]
+ATTACK_FIRE_EFFECTS = [(7, 4, 508, 9, 51, -46),
+                       (11, 4, 508, 10, 51, -46),
+                       (15, 4, 508, 11, 51, -46),
+                       (19, 6, 508, 12, 51, -46),
+                       (25, 5, 508, 13, 51, -46),
+                       (58, 23, 508, 3, 0, 0),
+                       (86, 4, 508, 13, 51, -46),
+                       (90, 10, 508, 12, 51, -46),
+                       (100, 4, 508, 9, 51, -46)]
 # 소리는 사용자가 정확히 찾아준 PC게임 원본이다.
-# 검 소환 시작 0틱에 309를 한 번, 휘두르기
-# 33틱에 311을 한 번, 검 소멸 시작 66틱에
-# 310을 한 번만 직접 둔다. 0508 자체에는
-# 소리 이벤트가 없다. 길이는 PC 원본 스폰
-# 레코드 59/38/29틱을 속도 완화에 맞춰
-# 65/42/32틱으로 늘리고(실제 소리는 약
-# 1.74초/1.13초/0.86초), 앱은 시작 틱에 재생한다.
-ATTACK_SOUNDS = [(0, 65, 309), (33, 42, 311), (66, 32, 310)]
+# 불 소환 시작 7틱에 309를 한 번, 휘두르기
+# 궤적 시작 58틱에 311을 한 번, 검 소멸
+# 시작 86틱에 310을 한 번만 직접 둔다.
+# 0508 자체에는 소리 이벤트가 없다. 길이는
+# 기존 레코드 길이 65/42/32틱을 유지하고
+# 앱은 시작 틱에 재생한다.
+ATTACK_SOUNDS = [(7, 65, 309), (58, 42, 311), (86, 32, 310)]
 SLOTS = [
     # 0~2 대기 뒤/옆/앞. 0507 원본 팔 벌린 포즈 한 장에
     # 방향 오라를 붙이고 IDLE_BOB으로 둘 다 숨쉬게 한다.
@@ -307,8 +233,8 @@ SLOTS = [
     ([4], 36, 36, 0, [(0, 35, 1114, 0, -27, -55)], []),
     ([39], 36, 36, 12, [(0, 35, 1114, 0, -27, -55)], []),
     ([75], 36, 36, 24, [(0, 35, 1114, 0, -2, -45)], []),
-    # 12 공격. 동영상 기준 옆모습 검 등장 -> 한 번
-    # 휘두르기 -> 검 소멸이다. 칼 휘두를 때만 오라를
+    # 12 공격. 확정 샘플 기준 빈손 소환 -> 한 번
+    # 휘두르기 -> 잔상 복귀 -> 검 소멸이다. 칼 휘두를 때만 오라를
     # 끈다(None).
     # 불 효과는 PC게임 0508 소환 불기둥+휘두르기
     # 궤적이고, 소리는 소환 309·휘두르기 311·소멸 310이다.
@@ -345,9 +271,19 @@ def load_frames(zip_path):
                       if n.endswith("frames.json")]
         assert len(meta_names) == 1, \
             f"frames.json {len(meta_names)}개: {zip_path}"
+        def no_dup_keys(pairs):
+            obj = {}
+            for key, value in pairs:
+                # 중복 키를 뒤 값으로 조용히 덮지 않는다
+                # (123회차).
+                assert key not in obj, \
+                    f"frames.json 중복 키: {key}"
+                obj[key] = value
+            return obj
         raw_meta = json.loads(
             read_zip_entry(archive, meta_names[0],
-                           max_bytes=16 * 1024 * 1024))
+                           max_bytes=16 * 1024 * 1024),
+            object_pairs_hook=no_dup_keys)
         assert isinstance(raw_meta, list), \
             f"frames.json이 목록 아님: {zip_path}"
         meta = {}
@@ -398,6 +334,10 @@ def load_frames(zip_path):
             # 전에 거부한다(77회차).
             opened = Image.open(io.BytesIO(
                 read_zip_entry(archive, png_names[0])))
+            # APNG를 첫 프레임만 조용히 채택하지 않는다
+            # (129회차).
+            assert getattr(opened, "n_frames", 1) == 1, \
+                png_names[0]
             assert opened.size == (entry["width"], entry["height"]), \
                 png_names[0]
             image = opened.convert("RGBA")
@@ -487,52 +427,98 @@ def fit_defeat_aura(char_frame, idle_frame, aura_frame):
 def attack_pose_frame(char_frames, pose):
     """공격 포즈를 캐릭터 프레임으로 바꾼다.
 
-    ('tilt', 각도)는 손·팔을 수직으로 둔 채
-    frame_068 검날(y<44)만 손잡이 (34, 46)를 축으로
-    돌린 포즈다. frame_068 원본 검은 왼쪽으로 약
-    30도 기울어 있어 각도 -30에서 손 위로 일직선
-    수직이 되고, 0이 원본 대각선, +12가 frame_067
-    대각선에 가까운 각도다. ('reveal', 임계값)은
-    수직으로 세운 검을 임계값보다 위쪽만 잘라낸
-    등장·소멸 중간 단계다. 새로 그린 그림은 없고
-    원본 픽셀을 돌리거나 자른 것뿐이다. 수직 검 끝이
-    원본 캔버스 위(y≈-7)로 나가므로 확장 캔버스에서
-    돌리고, 빈 여백을 잘라낸 만큼 앵커를 옮겨 손과
-    발밑 위치를 그대로 유지한다.
+    정수 포즈는 원본 프레임 그대로다. ('vertical', 0)은
+    빈손으로 수직 치켜든 frame_118 몸통에 옆모습
+    frame_068의 큰 검(두꺼운 틀어진 칼날·넓은 가드)을
+    주먹 (40,-83) 축으로 30도 돌려 수직으로 세운
+    자세다. frame_068 몸통은 frame_118과 같은 자세라
+    두 프레임의 차이 픽셀만 검으로 분리해 돌린다.
+    위쪽 55px만 잘라 몸통 아래에 깔면 가드 가운데
+    구슬 아래쪽이 주먹에 가려 잘려 보였다(2026-12-24
+    실기기 사진). 수직에서는 검을 2px 올려 구슬이
+    주먹 위에 온전히 앉게 하고, 칼날·가드(원본
+    y<=-80)는 몸통 위에 다시 얹어 구슬을 살린다.
+    손잡이 뒷부분은 몸통 뒤에 남아 수직에서는
+    보이지 않고, 기울일수록 옆으로 드러난다.
+    frame_035의 작은 검을 얹으면 칼날이 가늘고
+    가드가 작아 기준 사진과 달라 보인다(2026-12-24
+    실기기 사진). ('tilt', 각도)는 그 검만 같은 축으로
+    왼쪽으로 기울인 중간 단계이며, 30도면 frame_068
+    대각선 자세 그대로다. ('afterimage', 0)은 수직 자세 뒤에
+    frame_063 마무리 자세를 체커보드로 남긴 잔상
+    복귀 자세다. 새로 그린 그림은 없고 원본 픽셀을
+    합성·회전·체커보드 처리한 것뿐이다.
     """
     if isinstance(pose, int):
         return char_frames[pose]
     kind, value = pose
-    assert kind in ('reveal', 'tilt'), pose
-    angle = SWORD_VERTICAL_ANGLE if kind == 'reveal' else value
-    image, anchor_x, anchor_y = char_frames[68]
-    offset_x, offset_y = 30, 20
-    canvas_size = (image.width + offset_x * 2,
-                   image.height + offset_y * 2)
-    base = Image.new("RGBA", canvas_size, (0, 0, 0, 0))
-    body = image.copy()
-    body.paste((0, 0, 0, 0), (0, 0, image.width, 44))
-    base.alpha_composite(body, (offset_x, offset_y))
-    layer = Image.new("RGBA", canvas_size, (0, 0, 0, 0))
-    layer.alpha_composite(
-        image.crop((0, 0, image.width, 44)),
-        (offset_x, offset_y))
-    layer = layer.rotate(
-        angle, resample=Image.NEAREST,
-        center=(offset_x + 34, offset_y + 46))
-    if kind == 'reveal':
-        # 임계값은 원본 프레임 좌표 기준이다. 수직 검
-        # 끝이 y<0까지 나가므로 음수 임계값도 쓴다.
-        layer.paste((0, 0, 0, 0),
-                    (0, 0, canvas_size[0], offset_y + value))
-    base.alpha_composite(layer)
+    assert kind in ('vertical', 'tilt', 'afterimage'), pose
+    # 상대 좌표 캔버스: x -80..99, y -160..59.
+    offset_x, offset_y = 80, 160
+    canvas = Image.new("RGBA", (180, 220), (0, 0, 0, 0))
+    if kind == 'afterimage':
+        ghost_image, ghost_x, ghost_y = char_frames[63]
+        ghost = ghost_image.copy()
+        pixels = ghost.load()
+        for yy in range(ghost.height):
+            for xx in range(ghost.width):
+                if (xx + yy) % 2:
+                    pixels[xx, yy] = (0, 0, 0, 0)
+        canvas.alpha_composite(
+            ghost, (offset_x + ghost_x, offset_y + ghost_y))
+    body_image, body_x, body_y = char_frames[118]
+    sword_image, sword_x, sword_y = char_frames[68]
+    tilt = value if kind == 'tilt' else 0
+    # 수직에서 2px, 기울기 12도에서 1px 올려 가드
+    # 구슬이 주먹에 잘리지 않게 하고, 24도부터는
+    # 원본 대각선 위치로 돌아온다.
+    lift = round(2 * (30 - tilt) / 30)
+
+    def sword_layer(guard_only):
+        # frame_068과 빈손 frame_118의 차이만 검이다.
+        # guard_only면 칼날·가드(원본 y<=-80)만 남겨
+        # 몸통 위에 얹고, 손잡이는 뒤에 둔다.
+        layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+        pixels = layer.load()
+        for yy in range(sword_image.height):
+            rel_y = sword_y + yy
+            if guard_only and rel_y > -80:
+                continue
+            for xx in range(sword_image.width):
+                rel_x = sword_x + xx
+                pixel = sword_image.getpixel((xx, yy))
+                if not pixel[3]:
+                    continue
+                body_xx = rel_x - body_x
+                body_yy = rel_y - body_y
+                body_pixel = (
+                    body_image.getpixel((body_xx, body_yy))
+                    if 0 <= body_xx < body_image.width
+                    and 0 <= body_yy < body_image.height
+                    else (0, 0, 0, 0))
+                if pixel != body_pixel:
+                    pixels[offset_x + rel_x,
+                           offset_y + rel_y - lift] = pixel
+        # 수직은 -30도(시계 방향), 기울이기는 그만큼
+        # 되돌려 30도에서 원본 대각선이 된다.
+        return layer.rotate(
+            -(30 - tilt), resample=Image.NEAREST,
+            center=(offset_x + 40, offset_y - 83))
+
+    # 검 전체를 먼저 깔고 몸통을 겹쳐 주먹이
+    # 손잡이를 덮게 한 뒤, 칼날·가드만 위에 다시
+    # 얹어 구슬 아래쪽이 잘리지 않게 한다.
+    canvas.alpha_composite(sword_layer(False))
+    canvas.alpha_composite(
+        body_image, (offset_x + body_x, offset_y + body_y))
+    canvas.alpha_composite(sword_layer(True))
     # 인코더 초기 커서가 첫 행을 가리켜야 하므로 빈
     # 위쪽·왼쪽을 잘라내고 자른 만큼 앵커를 옮긴다.
-    bbox = base.getbbox()
+    bbox = canvas.getbbox()
     assert bbox is not None
-    return (base.crop(bbox),
-            anchor_x + bbox[0] - offset_x,
-            anchor_y + bbox[1] - offset_y)
+    return (canvas.crop(bbox),
+            bbox[0] - offset_x,
+            bbox[1] - offset_y)
 
 
 def build_frames(char_frames, aura_frames):
@@ -615,6 +601,10 @@ def encode_frame(image, palette_index):
     # 커서가 피치 640 선형 버퍼 기준이라 너비 640 초과
     # 프레임은 이 형식으로 표현할 수 없다.
     assert width <= 640, f"프레임 너비 {width} > 640"
+    # decode_frame 상한을 넘는 OBS를 만들지 않는다
+    # (128회차).
+    assert 0 < height <= 1024 \
+        and width * height <= 1_000_000, (width, height)
     pixels = image.load()
     runs = []  # (선형 커서, 팔레트 인덱스 목록)
     for y in range(height):
@@ -672,12 +662,20 @@ def encode_obs(frames, slot_steps, slots=SLOTS):
     assert frames, "프레임 0개 OBS는 만들지 않음"
     assert len(frames) <= 5000, len(frames)
     assert slots, "슬롯 0개 OBS는 만들지 않음"
+    # 파서 상한(슬롯 512)을 넘는 OBS를 만들지 않는다
+    # (129회차).
+    assert len(slots) <= 512, len(slots)
     assert len(slot_steps) == len(slots), \
         (len(slot_steps), len(slots))
     for image, _ax, _ay in frames:
         assert image.mode == "RGBA", image.mode
-        assert 0 < image.width <= 32767 \
-            and 0 < image.height <= 32767, image.size
+        # decode_frame 치수 상한과 맞춘다(128회차).
+        assert 0 < image.width <= 1024 \
+            and 0 < image.height <= 1024 \
+            and image.width * image.height <= 1_000_000, \
+            image.size
+        assert -640 <= _ax <= 640 and -640 <= _ay <= 640, \
+            (_ax, _ay)
     for slot, (_, _, total, _, effects, sounds) in enumerate(slots):
         steps = slot_steps[slot]
         if total == -1:
@@ -710,6 +708,12 @@ def encode_obs(frames, slot_steps, slots=SLOTS):
             i16_fields += [start, duration, sound]
         assert all(-32768 <= value <= 32767
                    for value in i16_fields), (slot, i16_fields)
+        # 슬롯당 레코드 1000 상한(129회차). tick 0 마커
+        # 레코드까지 센다.
+        record_count = len(steps) + len(effects) \
+            + len(sounds) + sum(
+                1 for tick, _d, _f in steps if tick == 0)
+        assert record_count <= 1000, (slot, record_count)
     colors = sorted({pixel[:3]
                      for image, _, _ in frames
                      for pixel in image.getdata() if pixel[3]})
@@ -825,6 +829,10 @@ def load_pc_frames(path, expected_count, expected_max):
         assert header_id == frame_id
         assert width > 0 and height > 0, \
             f"{path}: 프레임 {frame_id} 크기 {width}x{height}"
+        # 거대 RGBA 할당 전에 치수 상한을 본다(128회차).
+        assert width <= 1024 and height <= 1024 \
+            and width * height <= 1_000_000, \
+            f"{path}: 프레임 {frame_id} 치수 과대"
         assert offset + 14 + size <= len(data), \
             f"{path}: 프레임 {frame_id} 페이로드 범위 밖"
         payload = data[offset + 14:offset + 14 + size]
@@ -928,28 +936,25 @@ def validate_pcm_wav(data, label):
 def build_fire_obs(fire_frames):
     """0508 소환·휘두르기 프레임을 주사위 OBS로 바꾼다.
 
-    슬롯 3은 원본 옆모습 휘두르기 프레임 25~36을
-    검 자세 구간에 맞춰 총 23틱으로 재생한다. 슬롯
-    9~13은 소환·소멸용 정면 수직 불기둥
-    50만 밝기 25/50/65/85/100% 단계로 담은
-    것이다. 대각선인 51/52는 소환 구간에 쓰지
-    않는다. 나머지 슬롯은 빈 슬롯(-1)이다.
-    소환·소멸은 모양·앵커가 원본 그대로고
-    밝기만 비율대로 낮췄다.
+    슬롯 3은 원본 옆모습 휘두르기 프레임 27~36을
+    확정 샘플 궤적 구간에 맞춰 총 23틱으로 재생한다.
+    슬롯 9~13은 소환·소멸용 정면 수직 불기둥 50을
+    17x60으로 맞추고 위쪽을 28/10/4/0/8px 잘라낸
+    단계다. 자른 만큼 앵커를 내려 밑동이 주먹에
+    붙은 채 아래에서 위로 자란다. 나머지 슬롯은
+    빈 슬롯(-1)이다.
     """
     selected = FIRE_SWING_FRAMES + [
-        frame_id for frame_id, _ in FIRE_FADE_STEPS]
+        FIRE_SUMMON_FRAMES[0]] * len(FIRE_REVEAL_CROPS)
     frames = [fire_frames[frame_id]
               for frame_id in FIRE_SWING_FRAMES]
-    for frame_id, brightness in FIRE_FADE_STEPS:
-        image, anchor_x, anchor_y = fire_frames[frame_id]
-        dimmed = Image.new("RGBA", image.size)
-        dimmed.putdata([
-            (red * brightness // 100,
-             green * brightness // 100,
-             blue * brightness // 100, alpha)
-            for red, green, blue, alpha in image.getdata()])
-        frames.append((dimmed, anchor_x, anchor_y))
+    image, anchor_x, anchor_y = fire_frames[
+        FIRE_SUMMON_FRAMES[0]]
+    resized = image.resize((17, 60), Image.NEAREST)
+    for crop_top in FIRE_REVEAL_CROPS:
+        frames.append((
+            resized.crop((0, crop_top, 17, 60)),
+            anchor_x, anchor_y + crop_top))
     swing_steps = []
     tick = 0
     for index, duration in enumerate(FIRE_SWING_DURATIONS):
@@ -976,8 +981,8 @@ def build_fire_obs(fire_frames):
     assert len(sprites) == 1
     assert len(sprites[0].frames) == len(selected)
     assert [a.total_ticks for a in animations] == \
-        [-1, -1, -1, 23, -1, -1, -1, -1, -1,
-         3, 4, 4, 5, 14]
+        [-1, -1, -1, 23, -1, -1, -1, -1, -1] + \
+        FIRE_SUMMON_DURATIONS
     assert animations[3].frame_steps == swing_steps
     for index, steps in enumerate(summon_steps):
         assert animations[9 + index].frame_steps == steps
@@ -991,8 +996,8 @@ def build_fire_obs(fire_frames):
         assert (frame.anchor_x, frame.anchor_y) == \
             (anchor_x, anchor_y)
         rgba = decode_frame(frame, sprites[0].palette)
-        # 소환 프레임은 밝기를 낮춘 본이 정본이다(93회차
-        # 색 비교). 원본과 비교하면 밝기 단계가 걸린다.
+        # 소환 프레임은 크기를 맞추고 잘라낸 본이
+        # 정본이다(93회차 색 비교).
         assert_frame_pixels_equal(
             rgba, frames[index][0], frame_id)
     return obs, color_count
@@ -1008,7 +1013,7 @@ def find_custom_file(name):
         / "veramod-awakened" / name,
     ]
     for candidate in candidates:
-        if candidate.exists():
+        if candidate.is_file():
             return candidate
     raise SystemExit(f"{name}을 찾지 못했다: {candidates}")
 
@@ -1059,10 +1064,12 @@ def build_abl(items):
     struct.pack_into("<I", data, 252, 74)  # 게이지 최대치(GS와 동일)
     struct.pack_into("<I", data, 256, ABILITY_ID)
     put_cstring(data, 260, 64, "Destroy+Block")
-    # GS 꼬리 필드(트리거/효과 타입/보정량) 잔존 제거.
-    # 나야트레이 ABL/0901과 같은 처리다(66회차). 현재
-    # dice.pak ABL/0900은 재포장 전까지 옛 꼬리가 남는다.
+    # GS 꼬리 필드 잔존 제거. 지속값과 미확인 필드도
+    # 명시한다(133회차): Destroy+Block 지속 2, @328은 0.
+    # 나야트레이 ABL/0901과 같은 처리다(66회차).
+    struct.pack_into("<H", data, 324, 2)
     struct.pack_into("<H", data, 326, 0)
+    struct.pack_into("<H", data, 328, 0)
     struct.pack_into("<H", data, 330, 0)
     struct.pack_into("<I", data, 332, 0)
     return bytes(data)
@@ -1108,7 +1115,7 @@ def verify(obs, source_frames=None, char_frames=None):
             [(tick, AURA_TICKS) for tick in range(0, 30, AURA_TICKS)], \
             (slot, steps)
         assert len({s[2] for s in steps}) == 6, slot
-    # 공격은 검 등장 -> 휘두르기 -> 검 귀환 순서로
+    # 공격은 빈손 소환 -> 휘두르기 -> 잔상 복귀 -> 검 소멸 순서로
     # 한 번만 재생된다. 오라 경계(5틱)가 섞이면
     # 단계 수가 ATTACK_STEPS보다 많아진다.
     attack_steps = animations[12].frame_steps
@@ -1117,7 +1124,7 @@ def verify(obs, source_frames=None, char_frames=None):
     for _, duration in ATTACK_STEPS:
         expected_starts.append((tick, duration))
         tick += duration
-    assert tick == ATTACK_TOTAL_TICKS == 82
+    assert tick == ATTACK_TOTAL_TICKS == 112
     assert [(s[0], s[1]) for s in attack_steps] == \
         expected_starts, attack_steps
     attack_frames = [step[2] for step in attack_steps]
@@ -1258,7 +1265,7 @@ def main():
     print(f"OBS/{CHAR_ID}.obs: {len(obs)} bytes, "
           f"{frame_count} frames, {color_count} colors")
     print(f"OBS/508.obs: {len(fire_obs)} bytes, "
-          f"{len(FIRE_SWING_FRAMES) + len(FIRE_FADE_STEPS)} "
+          f"{len(FIRE_SWING_FRAMES) + len(FIRE_REVEAL_CROPS)} "
           f"frames, {fire_colors} colors")
     print(f"SND/309.snd: {len(summon_sound)} bytes")
     print(f"SND/311.snd: {len(swing_sound)} bytes")

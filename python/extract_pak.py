@@ -17,8 +17,10 @@ end는 포함(inclusive)이다.
 import argparse
 import json
 import os
+import stat
 import struct
 import sys
+import tempfile
 import unicodedata
 from pathlib import Path
 
@@ -74,6 +76,10 @@ def _folded_name(name):
 
 
 def read_pak(path: Path):
+    # FIFO를 직접 주면 read_bytes가 무기한 멈춘다
+    # (124회차). 정규 파일만 읽는다.
+    assert stat.S_ISREG(path.stat().st_mode), \
+        f"{path}: 정규 파일이 아님"
     raw = path.read_bytes()
     if len(raw) < 4:
         raise ValueError(f"{path}: too small")
@@ -86,6 +92,7 @@ def read_pak(path: Path):
     header = bytes(b ^ 0xFF for b in raw[:header_end])
     entries = []
     ranges = []
+    seen_folded = set()
     for i in range(count):
         off = 4 + i * 28
         name_field = header[off:off + 20]
@@ -111,9 +118,11 @@ def read_pak(path: Path):
         data = raw[header_end + start:header_end + end + 1]
         if len(data) != end - start + 1:
             raise ValueError(f"{path}:{name}: truncated entry")
-        if any(_folded_name(existing) == _folded_name(name)
-               for existing, _ in entries):
+        # 중복 검사는 접은 이름 집합으로 O(n)이다
+        # (132회차).
+        if _folded_name(name) in seen_folded:
             raise ValueError(f"{path}:{name}: duplicate entry")
+        seen_folded.add(_folded_name(name))
         entries.append((name, data))
         ranges.append((start, end, name))
     # 구간은 0부터 파일 끝까지 겹침·간격 없이 이어져야 한다.
@@ -156,9 +165,11 @@ def main():
     args = ap.parse_args()
 
     paks = []
+    input_dirs = []
     for item in args.pak:
         p = Path(item)
         if p.is_dir():
+            input_dirs.append(p)
             # 대문자 .PAK도 찾는다(50회차). 숨김·심링크
             # PAK은 폴더 수집에서 조용히 넣지 않는다
             # (91회차). 직접 파일로 지정하면 허용한다.
@@ -169,10 +180,13 @@ def main():
                     raise ValueError(
                         f"{q}: 심링크 하위 폴더는 폴더에서 "
                         "수집하지 않음")
+            # FIFO인 .pak도 수집해 read_pak 정규 파일
+            # 검사에서 알린다. 조용히 건너뛰지 않는다
+            # (133회차).
             found = sorted(
                 q for q in p.rglob("*")
                 if q.suffix.lower() == ".pak"
-                and (q.is_file() or q.is_symlink()))
+                and not q.is_dir())
             for q in found:
                 rel_parts = q.relative_to(p).parts
                 if q.is_symlink() or any(
@@ -200,6 +214,15 @@ def main():
     paks = unique_paks
     if not paks:
         raise ValueError("PAK를 찾지 못함 (빈 폴더/경로 오타)")
+    # --out이 입력 폴더 안이면 추출물이 다음 수집에 다시
+    # 들어간다(127회차).
+    if args.out:
+        out_resolved = Path(args.out).resolve()
+        for input_dir in input_dirs:
+            input_resolved = input_dir.resolve()
+            assert out_resolved != input_resolved \
+                and input_resolved not in out_resolved.parents, \
+                f"{args.out}: 출력 폴더가 입력 폴더 안임"
 
     # 전부 읽고 이름을 검증한 뒤에만 쓴다. 중간에 죽어
     # 부분 추출이 남지 않게 한다(56회차).
@@ -228,12 +251,16 @@ def main():
                     in _WINDOWS_RESERVED:
                 raise ValueError(
                     f"{pak}: 출력 폴더명으로 쓸 수 없는 stem")
+            # 금지 문자·양방향 문자도 엔트리 이름과 같은
+            # 규칙으로 본다(131회차).
+            _validate_entry_name(pak, pak.stem)
             # 대소문자·NFC만 다른 stem도 같은 출력 폴더로
             # 섞이지 않게 접은 이름으로 충돌을 본다(88회차).
             dest_dir = Path(args.out) / pak.stem
             if _folded_name(dest_dir.name) in used:
                 dest_dir = Path(args.out) / (
                     f"{pak.parent.name}-{pak.stem}")
+                _validate_entry_name(pak, dest_dir.name)
             suffix = 2
             base_dest = dest_dir
             while _folded_name(dest_dir.name) in used:
@@ -265,6 +292,11 @@ def main():
         if catalog_path.is_dir():
             raise ValueError(
                 f"{catalog_path}: catalog가 디렉터리임")
+        # 기존 파일·심링크·FIFO catalog를 경고 없이 덮지
+        # 않는다(123·126회차).
+        if catalog_path.exists() or catalog_path.is_symlink():
+            raise ValueError(
+                f"{catalog_path}: 기존 catalog가 있어 덮지 않음")
         resolved_catalog = catalog_path.resolve()
         # 부모가 아직 없어도 --out 폴더 자체는 추출 때
         # 만들어지므로 그 안 catalog는 허용한다(81회차).
@@ -303,14 +335,47 @@ def main():
         total += len(entries)
         if args.out:
             dest_dir = dest_dirs[pak]
-            dest_dir.mkdir(parents=True, exist_ok=True)
-            for name, data in entries:
-                (dest_dir / name).write_bytes(data)
+            # 임시 폴더에 전부 쓴 뒤 한 번에 옮긴다
+            # (132회차). 중단돼도 부분 추출 폴더가 남아
+            # 재실행을 막지 않는다.
+            dest_dir.parent.mkdir(parents=True, exist_ok=True)
+            tmp_dir = Path(tempfile.mkdtemp(
+                dir=dest_dir.parent,
+                prefix=f".{dest_dir.name}.tmp-"))
+            try:
+                for name, data in entries:
+                    (tmp_dir / name).write_bytes(data)
+                if dest_dir.exists():
+                    dest_dir.rmdir()  # 빈 폴더만 허용됨
+                os.rename(tmp_dir, dest_dir)
+            except BaseException:
+                for leftover in tmp_dir.iterdir():
+                    leftover.unlink()
+                tmp_dir.rmdir()
+                raise
         print(f"{pak}: {len(entries)} entries")
     print(f"total: {len(paks)} pak, {total} entries")
     if args.catalog:
-        Path(args.catalog).write_text(
-            json.dumps(catalog, ensure_ascii=False, indent=1), encoding="utf-8")
+        # catalog도 임시 파일에 쓰고 원자적으로 옮긴다
+        # (132회차).
+        catalog_path = Path(args.catalog)
+        catalog_path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            dir=catalog_path.parent,
+            prefix=catalog_path.name + ".", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(json.dumps(
+                    catalog, ensure_ascii=False, indent=1))
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_name, catalog_path)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
     return 0
 
 
