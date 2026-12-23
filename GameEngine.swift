@@ -2845,30 +2845,40 @@ struct GameEngine {
             case .oddCurse, .evenCurse:
                 // 123회차 4번: 상대 주사위가 0개면 파괴할
                 // 마지막 주사위가 없어 소모만 된다.
-                let opponentDice: Int = isAttacker
-                    ? (context.defenderPlayer == nil
-                        ? (context.effectiveKeeperDefenseDice
-                            ?? context.keeperDefenseDice)
-                        : context.defenseRolls.isEmpty
-                            ? effectiveDefenseDice(
-                                player: context.defenderPlayer
-                                    ?? player,
-                                unit: players[
-                                    context.defenderPlayer
-                                        ?? player].units.first {
+                // 타입 검사 시간 초과를 피하려고 긴
+                // 중첩 삼항을 단계별로 푼다.
+                let opponentDice: Int
+                if isAttacker {
+                    if let defender = context.defenderPlayer {
+                        if context.defenseRolls.isEmpty {
+                            let defenderUnit: UnitState =
+                                players[defender].units.first {
                                     $0.id
                                         == context.defenderUnitID
-                                } ?? unit)
-                            : context.defenseRolls.count)
-                    : (context.attackRolls.isEmpty
-                        ? effectiveAttackDice(
-                            player: context.attacker,
-                            unit: players[context.attacker]
-                                .units.first {
-                                    $0.id
-                                        == context.attackerUnitID
-                                } ?? unit)
-                        : context.attackRolls.count)
+                                } ?? unit
+                            opponentDice = effectiveDefenseDice(
+                                player: defender,
+                                unit: defenderUnit)
+                        } else {
+                            opponentDice =
+                                context.defenseRolls.count
+                        }
+                    } else {
+                        opponentDice =
+                            context.effectiveKeeperDefenseDice
+                            ?? context.keeperDefenseDice
+                    }
+                } else if context.attackRolls.isEmpty {
+                    let attackerUnit: UnitState =
+                        players[context.attacker].units.first {
+                            $0.id == context.attackerUnitID
+                        } ?? unit
+                    opponentDice = effectiveAttackDice(
+                        player: context.attacker,
+                        unit: attackerUnit)
+                } else {
+                    opponentDice = context.attackRolls.count
+                }
                 if opponentDice <= 0 { return false }
                 return !armedActive(
                     card.effect == .oddCurse
@@ -8806,17 +8816,24 @@ struct GameEngine {
                                         unit: unitState,
                                         from: mapAttribute,
                                         to: landingAttr)
-                                let foeChange = players.indices
-                                    .filter {
+                                let foeOwners: [Int] =
+                                    players.indices.filter {
                                         $0 != player
                                             && !sameTeam($0, player)
-                                    }.flatMap { players[$0].units }
-                                    .map {
+                                    }
+                                let foeUnits: [UnitState] =
+                                    foeOwners.flatMap {
+                                        players[$0].units
+                                    }
+                                let foeChanges: [Int] =
+                                    foeUnits.map {
                                         Self.attributeChangeValue(
                                             unit: $0,
                                             from: mapAttribute,
                                             to: landingAttr)
-                                    }.max() ?? 0
+                                    }
+                                let foeChange: Int =
+                                    foeChanges.max() ?? 0
                                 penalty += -ownChange
                                     + max(0, foeChange)
                             case .clover:
@@ -9672,18 +9689,23 @@ struct GameEngine {
                         // 아마게돈까지 기대값으로 본다
                         // (77회차). 실제 경로로 설치 칸을
                         // 지나는 상대만 센다.
-                        let opponentAttack: Double =
-                            players.indices
-                            .filter {
+                        // 타입 검사 시간 초과를 피하려고
+                        // 체인을 단계별 중간 변수로 나눈다.
+                        let keeperAFoeOwners: [Int] =
+                            players.indices.filter {
                                 $0 != player
                                     && !sameTeam($0, player)
                             }
-                            .flatMap { owner in
+                        let keeperAFoeUnits:
+                            [(Int, UnitState)] =
+                            keeperAFoeOwners.flatMap { owner in
                                 players[owner].units.map {
                                     (owner, $0)
                                 }
                             }
-                            .filter { owner, foe in
+                        let keeperAReachableFoes:
+                            [(Int, UnitState)] =
+                            keeperAFoeUnits.filter { _, foe in
                                 // 목표 거리 뒤쪽만이 아니라
                                 // 경로상 곧 지나는 앞쪽 상대도
                                 // 센다(84회차).
@@ -9697,7 +9719,9 @@ struct GameEngine {
                                         target: foe.position,
                                         maxSteps: 12)
                             }
-                            .map { owner, foe in
+                        let keeperAFoeAttackValues: [Double] =
+                            keeperAReachableFoes.map {
+                                owner, foe in
                                 let dice = effectiveAttackDice(
                                     player: owner, unit: foe)
                                 var total: Double
@@ -9729,7 +9753,9 @@ struct GameEngine {
                                     .wisdomRingBonus(
                                         attacking: true))
                                 return total
-                            }.max() ?? 0
+                            }
+                        let opponentAttack: Double =
+                            keeperAFoeAttackValues.max() ?? 0
                         // gap은 도착 점수 단위라 약 2턴
                         // (12)까지 임박으로 본다(103회차 6번).
                         if gap > 12 || opponentAttack <= 10 {
@@ -9741,31 +9767,47 @@ struct GameEngine {
                     if effect == .keeperB || effect == .keeperC {
                         let defense = effect == .keeperB
                             ? 3.0 : 2.0
-                        let foeAttack = players.indices
-                            .filter {
+                        // 타입 검사 시간 초과를 피하려고
+                        // 체인을 단계별 중간 변수로 나눈다.
+                        let keeperFoeOwners: [Int] =
+                            players.indices.filter {
                                 $0 != player
                                     && !sameTeam($0, player)
-                            }.flatMap { owner in
+                            }
+                        let keeperFoeUnits:
+                            [(Int, UnitState)] =
+                            keeperFoeOwners.flatMap { owner in
                                 players[owner].units.map {
                                     (owner, $0)
                                 }
-                            }.filter { _, foe in
+                            }
+                        let keeperReachableFoes:
+                            [(Int, UnitState)] =
+                            keeperFoeUnits.filter { _, foe in
                                 canReachCell(
                                     from: foe.position,
                                     target: players[player]
                                         .units[unit].position)
-                            }.map { owner, foe in
-                                Double(effectiveAttackDice(
-                                    player: owner, unit: foe))
-                                    * 3.5
-                                    + Double(foe.effectMagnitude(
+                            }
+                        let keeperFoeAttackValues: [Double] =
+                            keeperReachableFoes.map {
+                                owner, foe in
+                                let dice: Double = Double(
+                                    effectiveAttackDice(
+                                        player: owner, unit: foe))
+                                let finalBonus: Double = Double(
+                                    foe.effectMagnitude(
                                         .attackFinal))
-                                    + Double(foe
-                                        .intellectSupport(
-                                            attacking: true,
-                                            mapAttribute:
-                                                mapAttribute))
-                            }.max() ?? 0
+                                let intellect: Double = Double(
+                                    foe.intellectSupport(
+                                        attacking: true,
+                                        mapAttribute:
+                                            mapAttribute))
+                                return dice * 3.5 + finalBonus
+                                    + intellect
+                            }
+                        let foeAttack: Double =
+                            keeperFoeAttackValues.max() ?? 0
                         if foeAttack > defense * 3.5 + 7 {
                             continue
                         }
