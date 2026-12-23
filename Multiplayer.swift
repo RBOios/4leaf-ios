@@ -2642,6 +2642,20 @@ final class RoomSession: NSObject, ObservableObject {
                            budget: settings.budget)
     }
 
+    // 상대(게스트) 전원이 들어와 준비했는지. 방장은 START를
+    // 누르는 것 자체가 준비라, START 점등에는 방장 READY를
+    // 요구하지 않는다.
+    var allGuestsReady: Bool {
+        (1..<humanCapacity).allSatisfy { slot in
+            let fingerprintOK = localFingerprint.isEmpty
+                || guestFingerprints[slot] == localFingerprint
+            return fingerprintOK && (guestStates[slot].map {
+                $0.connected && $0.ready
+                    && partyIsValid($0.partyIDs)
+            } ?? false)
+        }
+    }
+
     var allHumansReady: Bool {
         guard myReady, partyIsValid(myPartyIDs) else { return false }
         return (1..<humanCapacity).allSatisfy { slot in
@@ -5188,10 +5202,12 @@ struct RoomLobbyView: View {
             && !session.fingerprintMismatch && session.fingerprintKnown
     }
     private var canStart: Bool {
-        // 사람 전원이 들어와 준비했을 때만. 파티끼리
-        // 같은 체스맨이 겹쳐도 시작할 수 있다.
-        guard session.isHost, canReady, session.myReady,
-              session.allHumansConnected, session.allHumansReady,
+        // 상대가 들어와 레디하면 START에 불이 들어와 누를 수
+        // 있다. 방장은 START를 누르는 것 자체가 준비라 따로
+        // READY를 누르지 않아도 된다(누를 때 준비 처리).
+        // 파티끼리 같은 체스맨이 겹쳐도 시작할 수 있다.
+        guard session.isHost, canReady,
+              session.allHumansConnected, session.allGuestsReady,
               settings.mapID != 0 else { return false }
         let humans = session.participants.filter { !$0.isComputer }
         guard humans.count == settings.humanCount else { return false }
@@ -5311,28 +5327,28 @@ struct RoomLobbyView: View {
             // 비친다(빌드 #81 실기기, 파티 선택과 동일).
             DiceTheme.deep
             VStack(spacing: 0) {
-                topBar.frame(height: 50)
+                topBar.frame(height: 40)
                 HStack(alignment: .top, spacing: 10) {
                     VStack(spacing: 8) {
-                        playerPanel.frame(height: 205)
-                        roomInfoPanel.frame(height: 187)
+                        playerPanel.frame(height: 212)
+                        roomInfoPanel.frame(height: 216)
                     }
                     .frame(width: 317, alignment: .leading)
                     .clipped()
                     rightPanel
                         .frame(width: max(463, stageWidth - 337),
-                               height: 400)
+                               height: 436)
                 }
                 .padding(.horizontal, 5)
-                .frame(height: 400)
-                startRow.frame(height: 50)
+                .frame(height: 436)
+                startRow.frame(height: 40)
                 HStack(spacing: 8) {
                     chatPanel.frame(
                         width: max(532, stageWidth - 268))
                     participantPanel.frame(width: 252)
                 }
                 .padding(.horizontal, 4)
-                .frame(height: 100)
+                .frame(height: 84)
             }
         }
         .frame(width: stageWidth,
@@ -5372,7 +5388,7 @@ struct RoomLobbyView: View {
     }
 
     private var topBar: some View {
-        RoomTopBar(status: connectionStatus) {
+        RoomTopBar(status: connectionStatus, height: 40) {
             if session.role != .none {
                 session.leave()
                 myRoster = []
@@ -5411,7 +5427,7 @@ struct RoomLobbyView: View {
 
     private var roomInfoPanel: some View {
         roomPanel(title: "ROOM INFO") {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 2) {
                 roomInfoRow(label: "MAP") {
                     pill(mapCategoryLabel, width: 62)
                     if session.isHost {
@@ -5427,7 +5443,7 @@ struct RoomLobbyView: View {
                         .foregroundStyle(.white)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
-                        .frame(width: 138, height: 24)
+                        .frame(width: 138, height: 22)
                         .background(RoundedRectangle(cornerRadius: 6)
                             .fill(DiceTheme.panelDark.opacity(0.85)))
                         // 원본 콤보박스 화살표(D1CmbBtn.gif
@@ -5453,14 +5469,14 @@ struct RoomLobbyView: View {
                     if session.isHost {
                         Stepper("", value: playerCountBinding, in: 2...8)
                             .labelsHidden()
-                            .controlSize(.small)
+                            .controlSize(.mini)
                             .frame(width: 118, alignment: .leading)
                     } else if session.role == .none {
                         TextField("내 이름", text: $deviceName)
                             .roomInputField()
                             .autocorrectionDisabled(true)
                             .font(.system(size: 13))
-                            .frame(width: 118)
+                            .frame(width: 118, height: 22)
                     }
                 }
                 roomInfoRow(label: "사람") {
@@ -5469,7 +5485,7 @@ struct RoomLobbyView: View {
                         Stepper("", value: humanCountBinding,
                                 in: 2...max(2, settings.playerCount))
                             .labelsHidden()
-                            .controlSize(.small)
+                            .controlSize(.mini)
                             .frame(width: 118, alignment: .leading)
                     }
                 }
@@ -5479,7 +5495,7 @@ struct RoomLobbyView: View {
                             .roomInputField()
                             .autocorrectionDisabled(true)
                             .font(.system(size: 13))
-                            .frame(width: 208)
+                            .frame(width: 208, height: 22)
                             .onSubmit { applyRoomFields() }
                     } else {
                         pill(settings.title.isEmpty ? "방제 없음" : settings.title,
@@ -5495,7 +5511,7 @@ struct RoomLobbyView: View {
                         .pickerStyle(.segmented)
                         .labelsHidden()
                         .frame(width: 92)
-                        .controlSize(.small)
+                        .controlSize(.mini)
                     } else {
                         pill(settings.style == .team ? "팀플레이" : "노멀",
                              width: 92)
@@ -5508,7 +5524,7 @@ struct RoomLobbyView: View {
                         }
                         .pickerStyle(.segmented)
                         .frame(width: 118)
-                        .controlSize(.small)
+                        .controlSize(.mini)
                     } else {
                         pill("소환 \(settings.budget)", width: 118)
                     }
@@ -5522,12 +5538,12 @@ struct RoomLobbyView: View {
                         .pickerStyle(.segmented)
                         .labelsHidden()
                         .frame(width: 92)
-                        .controlSize(.small)
+                        .controlSize(.mini)
                         SecureField("패스워드", text: $roomPassword)
                             .roomInputField()
                             .autocorrectionDisabled(true)
                             .font(.system(size: 13))
-                            .frame(width: 108)
+                            .frame(width: 108, height: 22)
                             .onSubmit { applyRoomFields() }
                     } else {
                         pill(settings.visibility == .private
@@ -5543,7 +5559,7 @@ struct RoomLobbyView: View {
                     }
                     Spacer()
                     Image(systemName: "house.fill")
-                        .font(.system(size: 34))
+                        .font(.system(size: 20))
                         .foregroundStyle(.orange)
                         .accessibilityHidden(true)
                     Button("다시만들기") {
@@ -5560,7 +5576,7 @@ struct RoomLobbyView: View {
                     .accessibilityLabel("파티 다시 만들기")
                     Spacer()
                 }
-                .frame(height: 42)
+                .frame(height: 22)
             }
         }
     }
@@ -5582,7 +5598,7 @@ struct RoomLobbyView: View {
             content()
             Spacer(minLength: 0)
         }
-        .frame(height: 24)
+        .frame(height: 22)
     }
 
     private func pill(_ text: String, width: CGFloat) -> some View {
@@ -5590,7 +5606,7 @@ struct RoomLobbyView: View {
             .font(.system(size: 13, weight: .semibold))
             .foregroundStyle(.white)
             .lineLimit(1)
-            .frame(width: width, height: 24)
+            .frame(width: width, height: 22)
             .background(RoundedRectangle(cornerRadius: 6)
                 .fill(DiceTheme.panelDark.opacity(0.85)))
     }
@@ -5655,8 +5671,12 @@ struct RoomLobbyView: View {
     }
 
     private var chessmanContent: some View {
-        VStack(spacing: 4) {
-            ChessmanTableHeader()
+        // 파티 선택과 같은 와이드 표 확대. 늘어난 행 높이만큼
+        // 목록 높이를 줄여 선택 파티·상대 상태가 패널 아래로
+        // 가려지지 않게 한다.
+        let layout = ChessmanTableLayout.forStageWidth(stageWidth)
+        return VStack(alignment: .leading, spacing: 4) {
+            ChessmanTableHeader(layout: layout)
             ScrollView {
                 LazyVStack(spacing: 2) {
                     ForEach(sortedChessmen) { chessman in
@@ -5675,7 +5695,8 @@ struct RoomLobbyView: View {
                                     == chessman,
                                 dimmed: !myRoster
                                     .contains(chessman)
-                                    && !canAddToLobby(chessman))
+                                    && !canAddToLobby(chessman),
+                                layout: layout)
                         }
                         .buttonStyle(.plain)
                         .disabled(!myRoster.contains(chessman)
@@ -5683,7 +5704,7 @@ struct RoomLobbyView: View {
                     }
                 }
             }
-            .frame(height: 216)
+            .frame(height: layout.isWide ? 176 : 200)
             // 사용량 표시와 오른쪽 선택 버튼은 두지 않는다.
             // 파티는 체스맨 행을 눌러 이 화면에서 바로
             // 고르고, 못 고르는 행은 흐리게 잠근다. 이
@@ -5739,7 +5760,8 @@ struct RoomLobbyView: View {
             SelectedPartyRows(
                 roster: myRoster,
                 onRemove: { toggleLobbyChessman($0) },
-                onLeader: { makeLobbyLeader($0) })
+                onLeader: { makeLobbyLeader($0) },
+                layout: layout)
             if session.fingerprintMismatch {
                 Text("dice.pak이 서로 달라. 같은 파일로 맞추고 다시 들어와줘.")
                     .font(.system(size: 12, weight: .semibold))
@@ -5828,7 +5850,7 @@ struct RoomLobbyView: View {
                     Text("방 만들기")
                         .font(.system(size: 17, weight: .heavy))
                         .foregroundStyle(.white)
-                        .frame(width: 150, height: 42)
+                        .frame(width: 150, height: 36)
                         .background(RoundedRectangle(cornerRadius: 8)
                             .fill(DiceTheme.pink.opacity(0.9)))
                 }
@@ -5840,7 +5862,7 @@ struct RoomLobbyView: View {
                     Text("방 찾기")
                         .font(.system(size: 17, weight: .heavy))
                         .foregroundStyle(.white)
-                        .frame(width: 150, height: 42)
+                        .frame(width: 150, height: 36)
                         .background(RoundedRectangle(cornerRadius: 8)
                             .fill(DiceTheme.panelLight.opacity(0.9)))
                 }
@@ -5853,7 +5875,7 @@ struct RoomLobbyView: View {
                     .lineLimit(2)
                     .frame(width: 300, alignment: .leading)
                 Spacer()
-                DieView(value: 1, size: 38)
+                DieView(value: 1, size: 34)
                 Button {
                     startGame()
                 } label: {
@@ -5876,16 +5898,16 @@ struct RoomLobbyView: View {
                                 .shadow(color: .black, radius: 2)
                         }
                     }
-                    .frame(width: 160, height: 44)
+                    .frame(width: 160, height: 38)
                 }
                 .buttonStyle(.plain)
                 .disabled(!canStart)
                 .accessibilityLabel("게임 시작")
-                DieView(value: 5, size: 38)
+                DieView(value: 5, size: 34)
             }
         }
         .padding(.horizontal, 18)
-        .frame(width: stageWidth, height: 50)
+        .frame(width: stageWidth, height: 40)
     }
 
     private var startHint: String {
@@ -5894,13 +5916,11 @@ struct RoomLobbyView: View {
                 return "사람 \(settings.humanCount)명 전원 준비됐어. START를 눌러줘."
             }
             if session.isConnected {
-                if !session.myReady {
-                    return canReady
-                        ? "READY를 눌러 준비해줘. 상대도 준비하면 START가 켜져."
-                        : readyBlockReason
+                if !canReady {
+                    return readyBlockReason
                 }
-                if !session.allHumansReady {
-                    return "상대 준비를 기다리는 중이야."
+                if !session.allGuestsReady {
+                    return "상대 준비를 기다리는 중이야. 상대가 레디하면 START가 켜져."
                 }
                 return "사람 \(settings.humanCount)명이 다 들어와 파티를 고르고 준비를 누르면 시작할 수 있어."
             }
@@ -6008,7 +6028,7 @@ struct RoomLobbyView: View {
         }
         .padding(10)
         .frame(width: max(532, stageWidth - 268),
-               height: 100, alignment: .topLeading)
+               height: 84, alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: 6).fill(.white))
         .overlay(RoundedRectangle(cornerRadius: 6)
             .stroke(DiceTheme.panelLight, lineWidth: 1.5))
@@ -6028,17 +6048,17 @@ struct RoomLobbyView: View {
         LazyVGrid(
             columns: [GridItem(.flexible(), alignment: .leading),
                       GridItem(.flexible(), alignment: .leading)],
-            alignment: .leading, spacing: 4) {
+            alignment: .leading, spacing: 2) {
             ForEach(Array(participantNames.enumerated()),
                     id: \.offset) { _, name in
                 Text(name)
-                    .font(.system(size: 14))
+                    .font(.system(size: 12))
                     .foregroundStyle(.black)
                     .lineLimit(1)
             }
         }
         .padding(10)
-        .frame(width: 252, height: 100, alignment: .topLeading)
+        .frame(width: 252, height: 84, alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: 6).fill(.white))
         .overlay(RoundedRectangle(cornerRadius: 6)
             .stroke(DiceTheme.panelLight, lineWidth: 1.5))
@@ -6320,6 +6340,11 @@ struct RoomLobbyView: View {
 
     private func startGame() {
         guard canStart else { return }
+        // START를 누르는 것 자체가 방장 준비다.
+        if !session.myReady {
+            session.setReady(true)
+        }
+        guard session.myReady else { return }
         let seed = UInt64.random(in: 1...UInt64.max)
         // 사람 슬롯은 참가자 파티 그대로, 나머지는 컴퓨터가 채운다.
         let humans = session.participants

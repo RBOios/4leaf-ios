@@ -240,8 +240,8 @@ ATTACK_TOTAL_TICKS = sum(duration for _, duration in ATTACK_STEPS)
 # 맞춘다. 검 스르륵 나오는 것처럼 불도 밝기
 # 25/50/65/85/100% 단계로 스르륵 나오게
 # 슬롯 9~13으로 나눈다. 소환은 0틱부터
-# 3/4/4/5/14틱으로 휘두르기 불꽃이 시작되는
-# 30틱까지 이어지고, 검 소멸 구간 66~82틱에는
+# 3/4/4/5/14틱으로 휘두르기 시작 30틱까지
+# 이어진다. 검 소멸 구간 66~82틱에는
 # 85/65/50/25%를 각 4틱 역순으로 재생해
 # 검과 함께 스르륵 사라진다. 밝기는 원본
 # 픽셀 색을 비율대로 낮춘 것이며 가산 합성에서
@@ -908,6 +908,7 @@ def validate_pcm_wav(data, label):
     return data
 
 
+
 def build_fire_obs(fire_frames):
     """0508 소환·휘두르기 프레임을 주사위 OBS로 바꾼다.
 
@@ -916,9 +917,9 @@ def build_fire_obs(fire_frames):
     9~13은 소환·소멸용 정면 수직 불기둥
     50만 밝기 25/50/65/85/100% 단계로 담은
     것이다. 대각선인 51/52는 소환 구간에 쓰지
-    않는다. 나머지 슬롯은
-    빈 슬롯(-1)이다. 모양·앵커는 원본 그대로고
-    밝기만 원본 색을 비율대로 낮췄다.
+    않는다. 나머지 슬롯은 빈 슬롯(-1)이다.
+    소환·소멸은 모양·앵커가 원본 그대로고
+    밝기만 비율대로 낮췄다.
     """
     selected = FIRE_SWING_FRAMES + [
         frame_id for frame_id, _ in FIRE_FADE_STEPS]
@@ -968,7 +969,7 @@ def build_fire_obs(fire_frames):
     assert all(not [r for r in a.records if r[2] == 1]
                for a in animations)
     for index, frame_id in enumerate(selected):
-        image, anchor_x, anchor_y = fire_frames[frame_id]
+        image, anchor_x, anchor_y = frames[index]
         frame = sprites[0].frames[index]
         assert (frame.width, frame.height) == image.size
         assert (frame.anchor_x, frame.anchor_y) == \
@@ -1011,10 +1012,11 @@ def build_chr(items):
     put_cstring(data, 260, 64, str(CHAR_ID))
     struct.pack_into("<I", data, 388, 1)  # 분류
     # 능력치: [2]방어4 [3]소드(1) [4]Destroy+Block(900)
-    # [6]공격4 [7]이동2(삼각 주사위 2개) [8]소환185
-    # (살라딘2와 동일) [9]지력1. [5]는 기존 베라모드 값을 둔다.
+    # [6]공격4 [7]이동2(삼각 주사위 2개) [8]소환205
+    # (2026-12-23 사용자 지정) [9]지력1. [5]는 기존
+    # 베라모드 값을 둔다.
     stats = {2: 4, 3: 1, 4: ABILITY_ID, 6: 4, 7: 2,
-             8: 185, 9: 1}
+             8: 205, 9: 1}
     for index, value in stats.items():
         struct.pack_into("<H", data, 448 + index * 2, value)
     return bytes(data)

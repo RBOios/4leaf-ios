@@ -346,7 +346,7 @@ def test_room_info_rows_fit_panel():
     panel = panel.split("private func roomInfoRow", 1)[0]
     # MAP: 분류 62 + 간격 8 + 맵 이름 138 = 208, 한 줄 고정
     assert "pill(mapCategoryLabel, width: 62)" in panel
-    assert ".frame(width: 138, height: 24)" in panel
+    assert ".frame(width: 138, height: 22)" in panel
     assert ".lineLimit(1)" in panel
     # 사람 행에 방번호까지 넣으면 390으로 넘쳐 패널이
     # 가운데 정렬로 왼쪽으로 밀린다. 방번호는 아래 행으로.
@@ -390,7 +390,7 @@ def test_no_chessman_panel_before_entering_room():
     chessman = swift.split("private var chessmanContent", 1)[1]
     chessman = chessman.split("private var foundRoomsContent", 1)[0]
     assert "foundRoomsContent" not in chessman
-    assert "ChessmanTableHeader()" in chessman
+    assert "ChessmanTableHeader(layout: layout)" in chessman
     # 방 안 체스맨 패널에도 사용량 표시와 오른쪽 선택 버튼은
     # 두지 않는다. 파티는 체스맨 행을 눌러 로비에서 바로
     # 고르고(별도 화면을 밑에서 올리지 않는다), 준비는
@@ -454,6 +454,47 @@ def test_room_party_overlap_allowed():
     assert "PartyRules.isValid" in can_start
 
 
+def test_wide_phone_layout_and_start_light():
+    # 스마트폰 와이드(stageWidth 약 1120) 실기기 사진 회귀 검증.
+    # 표 고정 폭 421이 넓어진 패널 가운데에 떠 양옆 여백이
+    # 비고, ROOM INFO 행 높이보다 컨트롤이 커서 박스가
+    # 겹치고, 로비 아래 메뉴(다시만들기)가 가려졌다.
+    app = read("FourLeafApp.swift")
+    swift = read("Multiplayer.swift")
+    # 태블릿 비율(950 이하)은 기존 크기 그대로, 와이드에서만
+    # 패널 안쪽 폭까지 표를 넓히고 행 높이를 30으로 키운다.
+    assert "guard stageWidth > 950" in app
+    assert "tableWidth: panelWidth - 16 - 26, rowHeight: 30" in app
+    assert app.count("ChessmanTableLayout.forStageWidth(stageWidth)") == 1
+    assert swift.count("ChessmanTableLayout.forStageWidth(stageWidth)") == 1
+    # 파티 선택: 늘어난 행 높이만큼 목록을 줄여 사용량 아래
+    # 선택 파티가 패널 밖으로 밀리지 않는다.
+    assert ".frame(height: layout.isWide ? 162 : 186)" in app
+    assert ".frame(height: layout.isWide ? 176 : 200)" in swift
+    # ROOM INFO 겹침: 행 pitch가 컨트롤 높이보다 크고 미니 크기.
+    assert ".frame(height: 26)" in app
+    assert app.count(".controlSize(.mini)") >= 4
+    assert swift.count(".controlSize(.mini)") >= 5
+    # 로비 높이 합계 40+436+40+84=600, 왼쪽 212+8+216=436이라
+    # PLAYER 8행과 ROOM INFO 다시만들기가 가려지지 않는다.
+    for marker in ("topBar.frame(height: 40)",
+                   "playerPanel.frame(height: 212)",
+                   "roomInfoPanel.frame(height: 216)",
+                   ".frame(height: 436)",
+                   "startRow.frame(height: 40)"):
+        assert marker in swift, marker
+    # 상대가 들어와 레디하면 방장 READY 없이도 START가 켜지고,
+    # 누르는 것 자체가 방장 준비로 처리된다.
+    assert "var allGuestsReady" in swift
+    can_start = swift.split("private var canStart", 1)[1]
+    can_start = can_start.split("private var readyBlockReason", 1)[0]
+    assert "session.allGuestsReady" in can_start
+    assert "session.myReady" not in can_start
+    start = swift.split("private func startGame()", 1)[1]
+    assert "session.setReady(true)" in start
+
+
+
 def main():
     test_project_config()
     test_protocol_surface()
@@ -469,6 +510,7 @@ def main():
     test_no_chessman_panel_before_entering_room()
     test_hello_retry_and_ready_reason()
     test_room_party_overlap_allowed()
+    test_wide_phone_layout_and_start_light()
     print("방 대전 프로토콜/설정 검증 통과")
 
 

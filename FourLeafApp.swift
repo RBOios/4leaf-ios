@@ -12068,6 +12068,7 @@ struct AbilityView: View {
 struct RoomTopBar: View {
     @EnvironmentObject private var store: ArchiveStore
     var status: String = ""
+    var height: CGFloat = 50
     var onExit: () -> Void
 
     var body: some View {
@@ -12092,7 +12093,7 @@ struct RoomTopBar: View {
                                     radius: 2)
                     }
                 }
-                .frame(width: 150, height: 46, alignment: .leading)
+                .frame(width: 150, height: height - 4, alignment: .leading)
                 Spacer()
                 if !status.isEmpty {
                     Text(status)
@@ -12104,7 +12105,7 @@ struct RoomTopBar: View {
                     Text("OUT")
                         .font(.system(size: 12, weight: .heavy))
                         .foregroundStyle(.yellow)
-                        .frame(width: 56, height: 36)
+                        .frame(width: 56, height: min(36, height - 8))
                         .background(.black.opacity(0.65),
                                     in: RoundedRectangle(
                                         cornerRadius: 4))
@@ -12117,7 +12118,7 @@ struct RoomTopBar: View {
             .padding(.horizontal, 8)
         }
         .frame(maxWidth: .infinity)
-        .frame(height: 50)
+        .frame(height: height)
         .clipped()
     }
 }
@@ -12149,6 +12150,35 @@ struct RoomPanel<Content: View>: View {
     }
 }
 
+// CHESSMAN INFO 표 크기. 태블릿 비율(stageWidth 950 이하)에서는
+// 기존 고정 폭 421·행 높이 25를 그대로 쓰고, 스마트폰 와이드
+// (약 1120)에서는 패널 안쪽 폭까지 표를 넓히고 행 높이도
+// 30으로 키워 양옆 여백이 비지 않게 한다. 선택 파티 행은
+// 오른쪽 ✕ 칸(24+간격 2)까지 합쳐 패널 안쪽 폭을 채운다.
+struct ChessmanTableLayout {
+    var tableWidth: CGFloat = 421
+    var rowHeight: CGFloat = 25
+
+    var isWide: Bool { rowHeight > 25 }
+    var fontSize: CGFloat { 13 * rowHeight / 25 }
+    var headerHeight: CGFloat { rowHeight * 0.8 }
+    var columnWidths: [CGFloat] {
+        let base: [CGFloat] = [133, 58, 92, 24, 24, 24, 24, 28]
+        let scale = (tableWidth - 14) / 407
+        return base.map { $0 * scale }
+    }
+
+    static func forStageWidth(
+        _ stageWidth: CGFloat) -> ChessmanTableLayout {
+        guard stageWidth > 950 else {
+            return ChessmanTableLayout()
+        }
+        let panelWidth = max(463, stageWidth - 337)
+        return ChessmanTableLayout(
+            tableWidth: panelWidth - 16 - 26, rowHeight: 30)
+    }
+}
+
 // CHESSMAN INFO 표 한 줄: 이름/소환/어빌리티/이동/공격/방어/지력/아이콘.
 struct ChessmanTableRow: View {
     @EnvironmentObject private var store: ArchiveStore
@@ -12157,10 +12187,11 @@ struct ChessmanTableRow: View {
     var selected: Bool = false
     var leader: Bool = false
     var dimmed: Bool = false
+    var layout: ChessmanTableLayout = ChessmanTableLayout()
 
     var body: some View {
         HStack(spacing: 2) {
-            cell(width: 133, alignment: .leading) {
+            cell(width: layout.columnWidths[0], alignment: .leading) {
                 HStack(spacing: 4) {
                     // 체스맨 초상(CHM2X 2x 우선)을 목록에서
                     // 바로 보여준다(47회차). 초상이 없는
@@ -12178,7 +12209,8 @@ struct ChessmanTableRow: View {
                             Color.clear
                         }
                     }
-                    .frame(width: 20, height: 25)
+                    .frame(width: 20 * layout.rowHeight / 25,
+                           height: layout.rowHeight)
                     .clipped()
                     // 이름 앞 동그라미는 사용자 지시로
                     // 없앴다. 선택 표시는 행 분홍 테두리로 한다.
@@ -12187,24 +12219,24 @@ struct ChessmanTableRow: View {
                 }
                 .padding(.leading, 8)
             }
-            cell(width: 58) { Text("\(chessman.summonPoint)") }
-            cell(width: 92) {
+            cell(width: layout.columnWidths[1]) { Text("\(chessman.summonPoint)") }
+            cell(width: layout.columnWidths[2]) {
                 Text(abilityName).lineLimit(1)
             }
-            cell(width: 24) { Text("\(chessman.moveDice)") }
-            cell(width: 24) { Text("\(chessman.attackDice)") }
-            cell(width: 24) { Text("\(chessman.defenseDice)") }
-            cell(width: 24) { Text("\(chessman.intellect)") }
-            cell(width: 28) {
+            cell(width: layout.columnWidths[3]) { Text("\(chessman.moveDice)") }
+            cell(width: layout.columnWidths[4]) { Text("\(chessman.attackDice)") }
+            cell(width: layout.columnWidths[5]) { Text("\(chessman.defenseDice)") }
+            cell(width: layout.columnWidths[6]) { Text("\(chessman.intellect)") }
+            cell(width: layout.columnWidths[7]) {
                 // 마지막 열은 원본 속성 아이콘이다.
                 AttributeIconImage(
                     row: chessman.attribute.rawValue,
                     fallbackUpscale2x: true)
             }
         }
-        .font(.system(size: 13, weight: .semibold))
+        .font(.system(size: layout.fontSize, weight: .semibold))
         .foregroundStyle(.white)
-        .frame(height: 25)
+        .frame(width: layout.tableWidth, height: layout.rowHeight)
         .opacity(dimmed ? 0.45 : 1)
         .overlay(RoundedRectangle(cornerRadius: 5)
             .stroke(selected ? DiceTheme.pink : Color.clear,
@@ -12228,7 +12260,8 @@ struct ChessmanTableRow: View {
         @ViewBuilder content: () -> CellContent
     ) -> some View {
         content()
-            .frame(width: width, height: 25, alignment: alignment)
+            .frame(width: width, height: layout.rowHeight,
+                   alignment: alignment)
             .background(RoundedRectangle(cornerRadius: 5)
                 .fill(DiceTheme.panelDark.opacity(0.78)))
             .overlay(RoundedRectangle(cornerRadius: 5)
@@ -12239,24 +12272,30 @@ struct ChessmanTableRow: View {
 }
 
 struct ChessmanTableHeader: View {
+    var layout: ChessmanTableLayout = ChessmanTableLayout()
+
     var body: some View {
         HStack(spacing: 2) {
-            header("이름", width: 133, alignment: .leading)
-            header("소환", width: 58)
-            header("어빌리티", width: 92)
-            headerIcon("figure.walk", width: 24)
-            headerIcon("sword", width: 24)
-            headerIcon("shield", width: 24)
-            headerIcon("brain.head.profile", width: 24)
-            header("속성", width: 28)
+            header("이름", width: layout.columnWidths[0],
+                   alignment: .leading)
+            header("소환", width: layout.columnWidths[1])
+            header("어빌리티", width: layout.columnWidths[2])
+            headerIcon("figure.walk", width: layout.columnWidths[3])
+            headerIcon("sword", width: layout.columnWidths[4])
+            headerIcon("shield", width: layout.columnWidths[5])
+            headerIcon("brain.head.profile",
+                       width: layout.columnWidths[6])
+            header("속성", width: layout.columnWidths[7])
         }
-        .frame(height: 20)
+        .frame(width: layout.tableWidth,
+               height: layout.headerHeight)
     }
 
     private func header(_ text: String, width: CGFloat,
                         alignment: Alignment = .center) -> some View {
         Text(text)
-            .font(.system(size: 12, weight: .bold))
+            .font(.system(size: 12 * layout.rowHeight / 25,
+                          weight: .bold))
             .foregroundStyle(DiceTheme.accent)
             .frame(width: alignment == .leading
                    ? width - 8 : width,
@@ -12267,7 +12306,8 @@ struct ChessmanTableHeader: View {
     private func headerIcon(_ icon: String,
                             width: CGFloat) -> some View {
         Image(systemName: icon)
-            .font(.system(size: 12, weight: .bold))
+            .font(.system(size: 12 * layout.rowHeight / 25,
+                          weight: .bold))
             .foregroundStyle(.white.opacity(0.85))
             .frame(width: width)
     }
@@ -12279,6 +12319,7 @@ struct SelectedPartyRows: View {
     let roster: [Chessman]
     var onRemove: ((Chessman) -> Void)? = nil
     var onLeader: ((Chessman) -> Void)? = nil
+    var layout: ChessmanTableLayout = ChessmanTableLayout()
 
     var body: some View {
         VStack(spacing: 2) {
@@ -12294,7 +12335,8 @@ struct SelectedPartyRows: View {
                                 abilityName: store.abilityNames()[
                                     chessman.abilityID] ?? "없음",
                                 selected: true,
-                                leader: index == 0)
+                                leader: index == 0,
+                                layout: layout)
                         }
                         .buttonStyle(.plain)
                         .disabled(onLeader == nil)
@@ -12303,9 +12345,11 @@ struct SelectedPartyRows: View {
                             onRemove?(chessman)
                         } label: {
                             Text("✕")
-                                .font(.system(size: 13, weight: .bold))
+                                .font(.system(size: layout.fontSize,
+                                              weight: .bold))
                                 .foregroundStyle(.white)
-                                .frame(width: 24, height: 25)
+                                .frame(width: 24,
+                                       height: layout.rowHeight)
                                 .background(RoundedRectangle(
                                     cornerRadius: 5)
                                     .fill(DiceTheme.panelDark
@@ -12317,17 +12361,20 @@ struct SelectedPartyRows: View {
                     }
                 } else {
                     HStack(spacing: 2) {
-                        ForEach(Array([133, 58, 92, 24, 24, 24, 24, 28]
+                        ForEach(Array(layout.columnWidths
                                         .enumerated()),
                                 id: \.offset) { _, width in
                             RoundedRectangle(cornerRadius: 5)
                                 .fill(DiceTheme.panelDark.opacity(0.55))
-                                .frame(width: CGFloat(width), height: 25)
+                                .frame(width: width,
+                                       height: layout.rowHeight)
                         }
                         Text("✕")
-                            .font(.system(size: 13, weight: .bold))
+                            .font(.system(size: layout.fontSize,
+                                          weight: .bold))
                             .foregroundStyle(.white.opacity(0.35))
-                            .frame(width: 24, height: 25)
+                            .frame(width: 24,
+                                   height: layout.rowHeight)
                             .background(RoundedRectangle(cornerRadius: 5)
                                 .fill(DiceTheme.panelDark.opacity(0.55)))
                     }
@@ -12598,7 +12645,7 @@ struct PartySelectionView: View {
 
     private var roomInfoPanel: some View {
         RoomPanel(title: "ROOM INFO") {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 2) {
                 infoRow(label: "MAP") {
                     pill(roomMode ? "호스트 설정" : "선택한 맵", width: 82)
                     pill(roomMode ? "방 대전"
@@ -12610,7 +12657,7 @@ struct PartySelectionView: View {
                     if !roomMode {
                         Stepper("", value: $playerCount, in: 2...8)
                             .labelsHidden()
-                            .controlSize(.small)
+                            .controlSize(.mini)
                             .disabled(selectingHuman > 0)
                             .onChange(of: playerCount) { count in
                                 if humanCount > count {
@@ -12625,7 +12672,7 @@ struct PartySelectionView: View {
                              width: 118)
                         Stepper("", value: $humanCount, in: 1...8)
                             .labelsHidden()
-                            .controlSize(.small)
+                            .controlSize(.mini)
                             .disabled(selectingHuman > 0)
                             .onChange(of: humanCount) { count in
                                 if playerCount < count {
@@ -12646,8 +12693,8 @@ struct PartySelectionView: View {
                             }
                         }
                         .pickerStyle(.segmented)
-                        .frame(width: 150)
-                        .controlSize(.small)
+                        .frame(width: 118)
+                        .controlSize(.mini)
                         // 소환 제한은 방 설정이라 선택 도중
                         // 바꾸지 못한다(41회차).
                         .disabled(selectingHuman > 0)
@@ -12669,7 +12716,7 @@ struct PartySelectionView: View {
                             }
                             .pickerStyle(.segmented)
                             .frame(width: 104)
-                            .controlSize(.small)
+                            .controlSize(.mini)
                         }
                     }
                 }
@@ -12684,7 +12731,7 @@ struct PartySelectionView: View {
                     .buttonStyle(.plain)
                     Spacer()
                 }
-                .frame(height: 24)
+                .frame(height: 22)
             }
         }
     }
@@ -12706,7 +12753,10 @@ struct PartySelectionView: View {
             content()
             Spacer(minLength: 0)
         }
-        .frame(height: 20)
+        // 행 높이 20보다 Stepper/세그먼트 컨트롤이 커서
+        // 위아래 박스가 겹쳤다. 행 26+간격 2로 컨트롤
+        // 높이(미니 약 24)보다 pitch를 크게 잡는다.
+        .frame(height: 26)
     }
 
     private func pill(_ text: String, width: CGFloat) -> some View {
@@ -12720,9 +12770,15 @@ struct PartySelectionView: View {
     }
 
     private var chessmanPanel: some View {
-        RoomPanel(title: "CHESSMAN INFO") {
-            VStack(spacing: 4) {
-                ChessmanTableHeader()
+        // 스마트폰 와이드에서는 표를 패널 안쪽 폭까지 넓히고
+        // 행을 키워 양옆 여백을 없앤다. 늘어난 행 높이만큼
+        // 목록 스크롤 높이를 줄여 사용량·선택 파티가 패널
+        // 아래로 밀리지 않게 한다(선택 파티 윗변은 사용량
+        // 바로 아래, 목록 윗변은 제목 바로 아래에 붙는다).
+        let layout = ChessmanTableLayout.forStageWidth(stageWidth)
+        return RoomPanel(title: "CHESSMAN INFO") {
+            VStack(alignment: .leading, spacing: 4) {
+                ChessmanTableHeader(layout: layout)
                 ScrollView {
                     LazyVStack(spacing: 2) {
                         ForEach(visibleChessmen) { chessman in
@@ -12735,7 +12791,8 @@ struct PartySelectionView: View {
                                     selected: selected.contains(chessman),
                                     leader: selected.first == chessman,
                                     dimmed: !selected.contains(chessman)
-                                        && !canAdd(chessman))
+                                        && !canAdd(chessman),
+                                    layout: layout)
                             }
                             .buttonStyle(.plain)
                             .disabled(
@@ -12744,7 +12801,7 @@ struct PartySelectionView: View {
                         }
                     }
                 }
-                .frame(height: 186)
+                .frame(height: layout.isWide ? 162 : 186)
                 HStack(spacing: 10) {
                     Text("사용량")
                         .font(.system(size: 16, weight: .heavy))
@@ -12760,7 +12817,8 @@ struct PartySelectionView: View {
                 SelectedPartyRows(
                     roster: selected,
                     onRemove: { toggle($0) },
-                    onLeader: { makeLeader($0) })
+                    onLeader: { makeLeader($0) },
+                    layout: layout)
             }
         }
     }

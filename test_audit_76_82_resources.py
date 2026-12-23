@@ -105,9 +105,9 @@ def main():
     # dice.pak 현재본 고정. 재포장 없음.
     path = pak_path()
     raw_pak = path.read_bytes()
-    assert len(raw_pak) == 30224009, len(raw_pak)
+    assert len(raw_pak) == 30257580, len(raw_pak)
     assert hashlib.md5(raw_pak).hexdigest() == \
-        "4d8540c6c447e4174d2a2b392da2a149"
+        "5c79d1d9739fa791341edbe938c8b3f4"
     items = read_4lpk(path)
     assert len(items) == 1037
     extracted = extracted_path()

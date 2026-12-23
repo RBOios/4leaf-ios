@@ -111,9 +111,9 @@ def main():
     path = pak_path()
     raw_pak = path.read_bytes()
     # 88-9 재포장본 고정.
-    assert len(raw_pak) == 30224009, len(raw_pak)
+    assert len(raw_pak) == 30257580, len(raw_pak)
     assert hashlib.md5(raw_pak).hexdigest() == \
-        "4d8540c6c447e4174d2a2b392da2a149"
+        "5c79d1d9739fa791341edbe938c8b3f4"
     items = read_4lpk(path)
     assert len(items) == 1037
     extracted = extracted_path()
@@ -405,8 +405,8 @@ def main():
     for doc in ("DICE_DATA.md", "SPRITE_DATA.md",
                 "APP_SKELETON.md", "UI_RESOURCES.md"):
         text = read(doc)
-        assert "4d8540c6c447e4174d2a2b392da2a149" in text, doc
-        assert "30,224,009" in text, doc
+        assert "5c79d1d9739fa791341edbe938c8b3f4" in text, doc
+        assert "30,257,580" in text, doc
     assert "빈 896바이트 블록을" in read("SPRITE_DATA.md")
     print("83~96회차 자원/도구/문서/사운드 111건 확인 통과")
 

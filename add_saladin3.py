@@ -19,7 +19,14 @@ pink-side.gif) 방식이다. 칼이 스르륵 나온 뒤 분홍
 뒤에, 42번 자세 그대로 가로 칼날은 몸 뒤쪽에서
 좌->우로 평평한 단면이 밀려 나오고 대각선 칼날도
 장치에서 같은 방식으로 나오며, 두꺼운 칼날이 닿기
-전에 얇은 검은 선이 먼저 뻗는다. 중간 단계는 GIF
+전에 얇은 검은 선이 먼저 뻗는다. 칼이 나오기 전
+자세(첫 단계)에는 칼자락이 전혀 보이면 안 된다
+(2026-12-23 사용자 사진 대조). 대각선 칼날 밑동
+조각(코트 아래 다리 옆 은색 부분)도 장치에서
+길어진 칼날이 닿는 세 번째 단계 전까지는 보이면
+안 된다. GIF 마스크에는 이 밑동이 첫 단계부터
+들어 있어 칼이 밑에 먼저 생기는 현상이 있었다
+(2026-12-23 사용자 사진·영상 대조). 중간 단계는 GIF
 프레임의 알파 마스크를 원본 42번 픽셀에 적용해
 만들므로 색은 원본 그대로이고, 마지막 단계는 원본
 42번과 픽셀 단위로 일치한다. 그 뒤 43~51 휘두르기·
@@ -27,7 +34,7 @@ pink-side.gif) 방식이다. 칼이 스르륵 나온 뒤 분홍
 1186의 옆모습 구간(첫 휘두르기 13~16, 두 번째
 찌르기 19~21, 세 번째 찌르기 23~25)을 각 궤적에
 맞춰 스폰한다. 찌른 뒤에는 휘두르기 프레임을
-역재생하지 않고 칼 나오는 5단계만 역순으로 재생해
+역재생하지 않고 칼 나오는 6단계만 역순으로 재생해
 칼이 도로 들어간다.
 
 방향: 1185 옆모습 원본(026~051)은 왼쪽을 본다.
@@ -52,6 +59,13 @@ pink-side.gif) 방식이다. 칼이 스르륵 나온 뒤 분홍
 원본 038(44x63, 앵커 -21,-52)로 통일해, 앱이 어느
 패배 슬롯을 골라도 같은 038 자세가 나온다. 기존
 패배 뒤 012·앞 064는 쓰지 않는다.
+전투에서 ROLL을 누르기 전 옆모습 자세는 사용자
+사진 지정(2026-12-23)대로 손을 얼굴 쪽으로 올린
+원본 039다. 옆 대기 026은 팔을 앞으로 내민 자세라
+전투 대기로 쓰지 않는다. 앱 전투 대기가 쓰는
+슬롯 1과 빛 선행 슬롯 13을 모두 039로 맞춰,
+롤 전 자세에서 공격 시작 039로 그대로 이어진다.
+026은 상태이상 옆 슬롯 10에만 남는다.
   076~123(다른 방향 특수·칼 꺼내기 전용 구간)은
   주사위 슬롯에 쓰지 않는다.
 
@@ -59,16 +73,17 @@ pink-side.gif) 방식이다. 칼이 스르륵 나온 뒤 분홍
   CHR/0510.chr          살라딘2(C) 능력치
   OBS/510.obs           1185 원본 프레임 변환본
   OBS/511.obs           1186 분홍 이펙트 변환본
-  CardData/chm_510.gif  앞모습 원본 프레임 초상
-  CHM2X/chm_510.png     초상 2배본
+  CardData/chm_510.gif  살라딘2 초상(chm_113) 복사본
+  CHM2X/chm_510.png     살라딘2 초상 2배본 복사본
   SND/313.snd           PC 원본 Snd/0057.snd 칼 꺼내는 소리
   SND/314.snd           0057 샘플 역재생 칼 들어가는 소리
 
 CHR/OBS 번호 510은 기존 dice.pak에 없는 번호다.
 속성은 사용자 지정(2026-12-23)대로 살라딘2(CHR 137:
 소드·순간이동)와 동일하고, 능력치는 이동 2·공격 5·
-방어 3·지력 1이다. 소환 수치는 살라딘2와 같은
-185를 쓴다.
+방어 3·지력 1이다. 소환 수치는 사용자 지정
+(2026-12-23)대로 205를 쓴다(살라딘2의 185와 다름). 얼굴 초상도 사용자 지정(2026-12-23)
+대로 살라딘2와 동일하게 chm_113 원본을 쓴다.
 """
 import argparse
 import hashlib
@@ -96,8 +111,37 @@ EFFECT_ID = 511
 DRAW_SOUND_ID = 313
 RETRACT_SOUND_ID = 314
 NAME = "살라딘2(C)"
-# 칼 나오는 GIF 단계 수(완성 42번 포함 5단계).
-EMERGE_STEPS = 5
+# 칼 나오는 GIF 단계 수(완성 42번 포함 6단계).
+# GIF 프레임 0~4는 중간 단계이고 5가 완성 42번이라,
+# 5단계만 쓰면 마지막이 완성보다 75픽셀 모자라
+# 칼날이 온전히 나오지 않은 것처럼 보인다
+# (2026-12-23 사용자 사진·영상 대조, 녹화 프레임
+# 문제가 아니라 실제 누락이었다).
+EMERGE_STEPS = 6
+# 첫 단계(칼 숨은 자세)에 GIF 마스크로 남아 있던
+# 대각선 칼날 끝 9픽셀. 원본 042 좌표이며, 칼이
+# 나오기 전 사진 자세에는 이 자락이 없다.
+HIDDEN_BLADE_TIP_PIXELS = (
+    (57, 16), (58, 16), (59, 16),
+    (57, 17), (58, 17), (59, 17), (60, 17),
+    (60, 18), (61, 18),
+)
+# 대각선 칼날 밑동 조각: 원본 042 좌표 x30~49,
+# y40~59에서 칼날 채움색(120,124,140) 55픽셀과
+# 그 좌우 2픽셀 안의 칼날 가장자리색을 합친
+# 84픽셀이다. GIF 마스크에는 이 조각이 첫 단계부터
+# 들어 있어, 장치 쪽 칼날이 길어지기도 전에 코트
+# 아래 다리 옆에 은색 밑동이 먼저 생겼다. 칼날이
+# 밑동까지 닿는 세 번째 단계(인덱스 3) 전까지는
+# 지우고, 조각에 가려졌던 뒤쪽 다리는 행마다
+# 왼쪽 2픽셀을 원본 다리색으로 남겨 신발과 잇는다.
+BOTTOM_BLADE_FILL = (120, 124, 140)
+BOTTOM_BLADE_EDGE_COLORS = {
+    (120, 124, 140), (244, 244, 252),
+    (204, 204, 216), (52, 56, 76),
+}
+BOTTOM_BLADE_LAST_HIDDEN_STEP = 2
+LEG_COLOR = (40, 32, 32, 255)
 
 # 슬롯 단계 표기: 원본 프레임 번호는 int, 칼 나오는
 # 중간 단계는 ("emerge", 단계) 튜플이다.
@@ -106,7 +150,10 @@ EMERGE_STEPS = 5
 # 12 공격, 13 선행 연출, 14~16 어빌리티/승리다.
 SLOTS = [
     ([(0, 12), (1, 12)], [], []),
-    ([(26, 12), (27, 12)], [], []),
+    # 1 옆 대기(전투 롤 전 자세): 사용자 사진 지정대로
+    # 손을 얼굴 쪽으로 올린 원본 039다. 026/027은 팔을
+    # 앞으로 내민 자세라 전투 대기로 쓰지 않는다.
+    ([(39, 12), (39, 12)], [], []),
     ([(52, 12), (53, 12)], [], []),
     ([(frame, 5) for frame in range(6, 12)], [], []),
     ([(frame, 5) for frame in range(32, 38)], [], []),
@@ -120,8 +167,8 @@ SLOTS = [
     ([(26, 36)], [(0, 35, 1114, 0, -25, -55)], []),
     ([(52, 36)], [(0, 35, 1114, 0, -2, -45)], []),
     # 12 공격: 39 손 올림 -> 40 팔 뻗음 -> 41 팔 거둠
-    # -> 칼 나오는 5단계(GIF 110ms 간격 = 3틱, 첫
-    # 단계는 칼이 숨은 자세 유지 6틱, 완성 42번 6틱)
+    # -> 칼 나오는 6단계(GIF 110ms 간격 = 3틱, 첫
+    # 단계는 칼이 숨은 자세 유지 6틱, 완성 42번 3틱)
     # -> 43~51 휘두르기·찌르기 3타.
     # 3타 속도는 사용자 지정(2026-12-23)대로 살라딘2에
     # 맞춘다. 원본 살라딘2 OBS2/1211.obs 공격 슬롯은
@@ -142,14 +189,16 @@ SLOTS = [
     ([(39, 3), (40, 3), (41, 3),
       (("emerge", 0), 6), (("emerge", 1), 3),
       (("emerge", 2), 3), (("emerge", 3), 3),
-      (("emerge", 4), 6),
+      (("emerge", 4), 3), (("emerge", 5), 3),
       (43, 4), (44, 4), (45, 4), (46, 3),
       (47, 5), (48, 5), (49, 5),
       (50, 3), (51, 12)] +
      # 찌른 뒤 휘두르기는 되돌리지 않고, 칼 나오는
      # 장면만 역재생해 칼이 도로 들어간다.
-     [(("emerge", i), 3)
-      for i in reversed(range(EMERGE_STEPS))],
+     [(("emerge", i), duration)
+      for i, duration in zip(
+          reversed(range(EMERGE_STEPS)),
+          (3, 3, 3, 2, 2, 2))],
      # 분홍 이펙트 1186: 첫 휘두르기 변이 0(13~16),
      # 두 번째 찌르기 변이 1(19~21), 세 번째 찌르기
      # 변이 2(23~25). dx/dy=0이면 원본 앵커가 상대
@@ -160,8 +209,10 @@ SLOTS = [
      [(15, 23, DRAW_SOUND_ID), (31, 30, 2175),
       (46, 30, 2175), (61, 30, 2176),
       (75, 23, RETRACT_SOUND_ID)]),
-    # 13 선행 연출: 옆 대기 26 + 작은 빛 1099 변이 1.
-    ([(26, 24)], [(3, 10, 1099, 1, -25, -58)], []),
+    # 13 선행 연출: 전투 롤 전 자세와 같은 39 + 작은
+    # 빛 1099 변이 1. 26 팔 내민 자세로 바뀌었다가
+    # 공격 39로 돌아오면 자세가 튄다.
+    ([(39, 24)], [(3, 10, 1099, 1, -25, -58)], []),
     # 14 어빌리티: 앞 특수 65~75 + 별빛 1118.
     ([(frame, 3) for frame in range(65, 76)],
      [(3, 27, 1118, 0, -1, -110)], []),
@@ -184,8 +235,9 @@ def emerge_frames(source_frames, gif_path):
     """GIF 마스크로 42번 칼 나오는 중간 단계를 만든다.
 
     GIF는 261x216(원본 87x72의 3배) 10프레임이고
-    0~4가 칼 나오는 단계, 5가 완성, 6~9가 루프용
-    역순이다. 단계마다 GIF 알파를 원본 42번에 적용해
+    0~4가 칼 나오는 중간 단계, 5가 완성 42번,
+    6~9가 루프용 역순이다. 완성 프레임까지 포함해
+    6단계를 써야 마지막에 칼날이 온전히 나온다. 단계마다 GIF 알파를 원본 42번에 적용해
     원본 픽셀만 남기고, GIF에만 있는 얇은 검은 선
     픽셀은 GIF 색 그대로 둔다.
     """
@@ -194,7 +246,7 @@ def emerge_frames(source_frames, gif_path):
     steps = []
     with Image.open(gif_path) as gif:
         assert gif.size == (261, 216), gif.size
-        assert getattr(gif, "n_frames", 1) >= EMERGE_STEPS + 1
+        assert getattr(gif, "n_frames", 1) >= EMERGE_STEPS
         for index in range(EMERGE_STEPS):
             gif.seek(index)
             mask = gif.convert("RGBA").resize(
@@ -213,7 +265,7 @@ def emerge_frames(source_frames, gif_path):
             steps.append((image, anchor_x, anchor_y))
         # 완성 프레임(GIF 5번) 알파가 원본 42번과
         # 정확히 같은지 확인한다.
-        gif.seek(EMERGE_STEPS)
+        gif.seek(EMERGE_STEPS - 1)
         full = gif.convert("RGBA").resize(
             base.size, Image.NEAREST)
         full_px = full.load()
@@ -222,11 +274,57 @@ def emerge_frames(source_frames, gif_path):
             for x in range(base.width):
                 assert (full_px[x, y][3] > 0) == \
                     (base_px[x, y][3] > 0), (x, y)
+    # 칼 나오기 전 첫 단계의 칼자락 잔상을 지운다.
+    hidden = steps[0][0]
+    for x, y in HIDDEN_BLADE_TIP_PIXELS:
+        hidden.putpixel((x, y), (0, 0, 0, 0))
+    # 대각선 칼날 밑동 조각은 칼날이 닿기 전 단계
+    # (0~2)에서 지운다. 그대로 두면 장치 쪽 칼날이
+    # 나오기도 전에 밑동만 먼저 생긴다. 조각 왼쪽
+    # 2픽셀은 가려졌던 뒤쪽 다리 윤곽으로 남긴다.
+    for step in range(BOTTOM_BLADE_LAST_HIDDEN_STEP + 1):
+        image = steps[step][0]
+        chunk = set()
+        for y in range(40, 60):
+            for x in range(30, 50):
+                if image.getpixel((x, y))[:3] != \
+                        BOTTOM_BLADE_FILL:
+                    continue
+                chunk.add((x, y))
+                for dx in (-2, -1, 1, 2):
+                    if image.getpixel((x + dx, y))[:3] in \
+                            BOTTOM_BLADE_EDGE_COLORS:
+                        chunk.add((x + dx, y))
+        assert len(chunk) == 84, (step, len(chunk))
+        rows = {}
+        for x, y in chunk:
+            rows.setdefault(y, []).append(x)
+        for x, y in chunk:
+            if x - min(rows[y]) < 2:
+                image.putpixel((x, y), LEG_COLOR)
+            else:
+                image.putpixel((x, y), (0, 0, 0, 0))
+    # 밑동은 세 번째 단계부터만 보여야 한다.
+    for step, (image, _, _) in enumerate(steps):
+        bottom = sum(
+            1 for y in range(40, 60) for x in range(30, 50)
+            if image.getpixel((x, y))[:3] ==
+            BOTTOM_BLADE_FILL)
+        assert bottom == (0 if step <=
+                          BOTTOM_BLADE_LAST_HIDDEN_STEP
+                          else 71 if step == EMERGE_STEPS - 1
+                          else 68), (step, bottom)
     # 단계가 진행될수록 불투명 픽셀이 늘어야 한다.
     counts = [sum(1 for px in image.getdata() if px[3])
               for image, _, _ in steps]
     assert counts == sorted(counts) and counts[0] < counts[-1], \
         counts
+    # 마지막 단계는 원본 42번과 픽셀 단위로 같아야
+    # 한다. 중간 단계(GIF 4번)에서 멈추면 가로·대각선
+    # 칼날 끝 75픽셀이 빠져 온전히 안 나온 것처럼
+    # 보인다(2026-12-23 사용자 사진·영상 대조).
+    assert list(steps[-1][0].getdata()) == \
+        list(base.getdata())
     return steps
 
 
@@ -284,7 +382,14 @@ def build_obs(source_frames, emerges):
     defeat_keys = [selected[slot_steps[slot][0][2]][0]
                    for slot in (6, 7, 8)]
     assert defeat_keys == [38, 38, 38], defeat_keys
-    # 공격 순서: 39, 40, 41, 칼 나오는 5단계, 43~51,
+    # 전투 롤 전 옆 대기(슬롯 1)와 빛 선행(슬롯 13)은
+    # 사용자 사진 자세인 원본 039여야 한다. 026은 팔을
+    # 앞으로 내민 자세다(2026-12-23 사용자 지적).
+    idle_keys = [selected[s[2]][0] for s in slot_steps[1]]
+    glow_keys = [selected[s[2]][0] for s in slot_steps[13]]
+    assert idle_keys == [39, 39], idle_keys
+    assert glow_keys == [39], glow_keys
+    # 공격 순서: 39, 40, 41, 칼 나오는 6단계, 43~51,
     # 칼 나오는 단계 역순(칼 도로 들어감).
     attack_keys = [selected[s[2]][0] for s in slot_steps[12]]
     assert attack_keys == [39, 40, 41] + \
@@ -299,8 +404,8 @@ def build_obs(source_frames, emerges):
     # 같은 15틱씩이어야 한다.
     assert animations[12].total_ticks == 90
     assert [step[0] for step in slot_steps[12]] == \
-        [0, 3, 6, 9, 15, 18, 21, 24, 30, 34, 38, 42,
-         45, 50, 55, 60, 63, 75, 78, 81, 84, 87]
+        [0, 3, 6, 9, 15, 18, 21, 24, 27, 30, 34, 38,
+         42, 45, 50, 55, 60, 63, 75, 78, 81, 84, 86, 88]
     assert attack_effects == \
         [(30, 12, EFFECT_ID, 0, 0, 0),
          (45, 9, EFFECT_ID, 1, 0, 0),
@@ -417,32 +522,35 @@ def build_chr(items):
 
     속성은 사용자 지정대로 살라딘2와 동일하고,
     능력치는 이동 2·공격 5·방어 3·지력 1이다.
-    복제본에서 공격 주사위([6], 오프셋 460)만
-    살라딘2의 4에서 5로 바꾼다.
+    복제본에서 공격 주사위([6], 오프셋 460)를
+    살라딘2의 4에서 5로, 소환 수치([8], 오프셋
+    464)를 185에서 205로 바꾼다(2026-12-23 지정).
     """
     data = bytearray(items["CHR/0137.chr"])
     assert len(data) == 472
     struct.pack_into("<H", data, 460, 5)
+    struct.pack_into("<H", data, 464, 205)
     put_cstring(data, 196, 64, NAME)
     put_cstring(data, 260, 64, str(CHAR_ID))
     return bytes(data)
 
 
-def build_portrait(source_frames):
-    """앞모습 원본 프레임 상반신을 56x69 초상으로 만든다."""
-    image, _, _ = source_frames[52]
-    crop = image.crop((0, 0, image.width, 49))
-    canvas = Image.new("RGBA", (56, 69), (255, 255, 255, 255))
-    scaled = crop.resize((56, 69), Image.NEAREST)
-    canvas.alpha_composite(scaled)
-    out = io.BytesIO()
-    canvas.convert("RGB").convert(
-        "P", palette=Image.ADAPTIVE, colors=256) \
-        .save(out, format="GIF")
-    portrait2x = canvas.resize((112, 138), Image.NEAREST)
-    out2x = io.BytesIO()
-    portrait2x.save(out2x, format="PNG")
-    return out.getvalue(), out2x.getvalue()
+def build_portrait(items):
+    """살라딘2와 동일한 얼굴 초상을 쓴다.
+
+    사용자 지정(2026-12-23)대로 살라딘2(C) 얼굴을
+    살라딘2와 동일하게 한다. 살라딘2는 CHR 137이고
+    초상 표에서 CardData/chm_113.gif(56x69)와 2배본
+    CHM2X/chm_113.png(112x138)에 연결되므로, 그 원본
+    바이트를 chm_510으로 그대로 복사한다. 새로 그린
+    그림은 없고 앱 초상 표(510: 510)도 그대로라
+    dice.pak 교체만으로 반영된다.
+    """
+    portrait = items["CardData/chm_113.gif"]
+    portrait2x = items["CHM2X/chm_113.png"]
+    assert Image.open(io.BytesIO(portrait)).size == (56, 69)
+    assert Image.open(io.BytesIO(portrait2x)).size == (112, 138)
+    return portrait, portrait2x
 
 
 def find_custom_file(*relative_paths):
@@ -535,7 +643,7 @@ def main():
         draw_path, retract_path)
     items[f"SND/{DRAW_SOUND_ID}.snd"] = draw_sound
     items[f"SND/{RETRACT_SOUND_ID}.snd"] = retract_sound
-    portrait, portrait2x = build_portrait(source_frames)
+    portrait, portrait2x = build_portrait(items)
     items[f"CardData/chm_{CHAR_ID}.gif"] = portrait
     items[f"CHM2X/chm_{CHAR_ID}.png"] = portrait2x
     if args.preview:
