@@ -2238,7 +2238,7 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
               let listData = try? archive.entryData("CRD/CardList.ini")
         else { return [] }
         var seenIDs: Set<Int> = []
-        let pool : [CardKind]= DiceParser.parseCardList(listData).compactMap { file in
+        let pool : [CardKind ] =  DiceParser.parseCardList(listData).compactMap { file in
             // NNNN.crd 형식·중복 ID를 본다(82회차).
             guard file.count == 8, file.hasSuffix(".crd"),
                   file.prefix(4).allSatisfy({
