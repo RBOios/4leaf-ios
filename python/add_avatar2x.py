@@ -39,12 +39,24 @@ def parse_avatar2x_name(name):
 def main():
     # 인자 개수를 검사한다. 없으면 IndexError, 여분은
     # 조용히 무시되던 것을 막는다(70회차).
-    if len(sys.argv) != 3:
-        print(f"사용법: {sys.argv[0]} <dice.pak> <zip>",
+    # --out을 주면 입력 pak을 덮지 않고 따로 쓴다
+    # (100회차). 기본은 기존 제자리 갱신이다.
+    argv = sys.argv[1:]
+    out_path = None
+    if len(argv) == 4 and argv[2] == "--out":
+        out_path = Path(argv[3])
+        argv = argv[:2]
+    if len(argv) != 2:
+        print(f"사용법: {sys.argv[0]} <dice.pak> <zip> "
+              "[--out <출력 pak>]",
               file=sys.stderr)
         return 2
-    pak_path = Path(sys.argv[1])
-    zip_path = Path(sys.argv[2])
+    pak_path = Path(argv[0])
+    zip_path = Path(argv[1])
+    if out_path is None:
+        out_path = pak_path
+    assert out_path.resolve() != zip_path.resolve(), \
+        "출력 pak과 zip 경로가 같음"
     assert pak_path.resolve() != zip_path.resolve(), \
         "pak과 zip 경로가 같음"
     items = read_4lpk(pak_path)
@@ -84,9 +96,9 @@ def main():
     if removed:
         print(f"잔류 {len(removed)}개 제거: {removed}")
     items = dict(sorted(items.items()))
-    total = pack(items, pak_path)
-    assert read_4lpk(pak_path) == items, "round-trip mismatch"
-    print(f"{pak_path}: {before} -> {len(items)} entries "
+    total = pack(items, out_path)
+    assert read_4lpk(out_path) == items, "round-trip mismatch"
+    print(f"{out_path}: {before} -> {len(items)} entries "
           f"(+{added} AVA2X, " + replacement_summary(
               before_items, items, "AVA2X/") +
           f"), {total} bytes, round-trip OK")

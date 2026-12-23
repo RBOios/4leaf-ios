@@ -337,6 +337,13 @@ def build_chr(items):
     """기존 베라모드 CHR을 복제해 이름/능력치만 바꾼다."""
     data = bytearray(items["CHR/0136.chr"])
     assert len(data) == 472
+    # 복제 원본이 베라모드인지 본다(98회차).
+    from dice_parse import parse_chr
+    source = parse_chr(bytes(data))
+    assert source["name"] == "베라모드" \
+        and source["obs_id"] == "1210", source
+    assert source["stats"] == \
+        [0, 0, 2, 0, 24, 3, 3, 1, 167, 3, 0, 0], source
     put_cstring(data, 196, 64, NAME)
     put_cstring(data, 260, 64, str(CHAR_ID))
     struct.pack_into("<I", data, 388, 1)  # 분류
@@ -357,6 +364,14 @@ def build_chr(items):
 
 def build_abl(items):
     """GS ABL을 복제해 재굴림으로 바꾼다."""
+    # 짧은 ABL에서 struct.error가 아니라 assert로 멈추고
+    # 복제 원본이 GS인지 본다(98회차).
+    assert len(items["ABL/0056.abl"]) == 344
+    from dice_parse import parse_abl
+    source_abl = parse_abl(items["ABL/0056.abl"])
+    assert source_abl["name"] == "GS" \
+        and source_abl["id"] == 56 \
+        and source_abl["gauge_cap"] == 74, source_abl
     data = bytearray(items["ABL/0056.abl"])
     struct.pack_into("<I", data, 252, GAUGE_CAP)
     struct.pack_into("<I", data, 256, ABILITY_ID)
@@ -464,7 +479,11 @@ def main():
         build_portrait(face_path)
     items[f"SND/{ATTACK_SOUND}.snd"] = \
         build_fast_attack_sound(items)
+    items = dict(sorted(items.items()))
+    total = pack(items, Path(args.out))
+    assert read_4lpk(Path(args.out)) == items
     if args.preview:
+        # pak 포장 성공 뒤에만 미리보기를 쓴다(105회차).
         picks = [36, 18, 0, 24, 32, 35, 27, 50]
         sheet = Image.new("RGBA", (130 * len(picks), 150),
                           (105, 112, 120, 255))
@@ -474,9 +493,6 @@ def main():
             sheet.alpha_composite(
                 image, (i * 130 + 65 + anchor_x, 140 + anchor_y))
         sheet.convert("RGB").save(args.preview)
-    items = dict(sorted(items.items()))
-    total = pack(items, Path(args.out))
-    assert read_4lpk(Path(args.out)) == items
     digest = hashlib.md5(Path(args.out).read_bytes()).hexdigest()
     print(f"{args.out}: {len(items)} entries, {total} bytes, "
           f"md5 {digest}")

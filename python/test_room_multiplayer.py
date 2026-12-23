@@ -512,6 +512,15 @@ def test_wide_phone_layout_and_start_light():
 
 
 
+def test_bottom_boxes_equal_width():
+    # 하단 검색 박스와 내 아바타 박스는 반반 같은 길이.
+    swift = read("FourLeafApp.swift")
+    assert "private var bottomBoxWidth" in swift
+    assert "(stageWidth - 16) / 2" in swift
+    assert swift.count("width: bottomBoxWidth") == 2
+    assert "stageWidth - 268" not in swift
+
+
 def main():
     test_project_config()
     test_protocol_surface()
@@ -528,6 +537,7 @@ def main():
     test_hello_retry_and_ready_reason()
     test_room_party_overlap_allowed()
     test_wide_phone_layout_and_start_light()
+    test_bottom_boxes_equal_width()
     print("방 대전 프로토콜/설정 검증 통과")
 
 

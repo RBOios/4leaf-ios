@@ -71,7 +71,9 @@ def main():
                     candidates[0])
     _custom_candidates = [
         Path(__file__).parents[1] / "ios-port/custom",
+        Path(__file__).parents[2] / "ios-port/custom",
         Path(__file__).parents[1] / "custom",
+        Path(__file__).parents[2] / "custom",
     ]
     CUSTOM = next((c for c in _custom_candidates if c.exists()),
                   _custom_candidates[0])
@@ -159,6 +161,8 @@ def main():
     # 베라모드(각성): 원작에 없는 추가 체스맨. Destroy와
     # Block을 함께 걸어 단독 공격/방어 주사위 합이 각 24다.
     _swift = Path(__file__).parent
+    if not (_swift / "GameEngine.swift").exists():
+        _swift = Path(__file__).parent.parent
     if not (_swift / "GameEngine.swift").exists():
         _swift = Path(__file__).parents[2] / "repo"
     engine = (_swift / "GameEngine.swift").read_text()
@@ -429,6 +433,13 @@ def main():
           and ".allowsHitTesting(" in app
           and "!(isAnimating" in app
           and ".disabled(isAnimating || member" not in app)
+
+    # 이동 카드 AI: 착지가 현재보다 나쁘면 위험 앞
+    # 짧은 이동으로 카드를 낭비하지 않는다
+    # (2026-12-23 실기기 4칸 전후진 1칸 이동).
+    check("이동 카드 착지 개선 없으면 아낌",
+          "bestScore >= unitDistance" in engine
+          and "위험 앞에 짧게 착지하면 회피가 안 되고" in engine)
 
     print("전부 통과")
     return 0

@@ -9,6 +9,7 @@ MVE 경로 그래프 위에서 주사위 이동, 분기 선택(목표에 가까�
 끝나지 않고 막히는 경우가 없는지 검증한다.
 게임 데이터 자체는 포함하지 않는다.
 """
+import argparse
 import random
 import sys
 from collections import deque
@@ -21,8 +22,13 @@ from dice_parse import parse_dmp, parse_maplist, parse_mve, read_pak  # noqa: E4
 def build_graph(dmp, routes):
     w, cells = dmp["width"], dmp["cells"]
     tiles = {}
+    h = dmp["height"]
+    assert len(cells) == w * h, (len(cells), w, h)
     for ri, route in enumerate(routes):
         for i, nd in enumerate(route["nodes"]):
+            # 지도 밖 좌표를 다음 행으로 감아 읽지 않는다
+            # (102회차).
+            assert 0 <= nd["x"] < w and 0 <= nd["y"] < h, nd
             tiles[(ri, i)] = cells[nd["y"] * w + nd["x"]]
     return tiles
 
@@ -38,6 +44,10 @@ def successors(routes, ref):
     def valid(ref):
         return 0 <= ref[0] < len(routes) \
             and 0 <= ref[1] < len(routes[ref[0]]["nodes"])
+    def same_coord(ref):
+        other = routes[ref[0]]["nodes"][ref[1]]
+        return (other["x"], other["y"]) == (nd["x"], nd["y"])
+
     if nd["link_type"] == 11:
         out = []
         if i + 1 < len(nodes):
@@ -45,13 +55,22 @@ def successors(routes, ref):
         branch = (nd["link_route"], 0)
         if valid(branch):
             out.append(branch)
-        return out
+            # 같은 좌표면 한 칸을 더 쓰지 않고 그 다음
+            # 노드까지 갈 수 있다(101회차).
+            if same_coord(branch):
+                out.extend(successors(routes, branch))
+        return list(dict.fromkeys(out))
+    out = []
     if i + 1 < len(nodes):
-        return [(ri, i + 1)]
+        out.append((ri, i + 1))
     if nd["link_type"] == 14:
+        # 경로 중간 합류도 후계자다(103회차).
         target = (nd["link_route"], nd["link_node"])
-        return [target] if valid(target) else []
-    return []
+        if valid(target):
+            out.append(target)
+            if same_coord(target):
+                out.extend(successors(routes, target))
+    return list(dict.fromkeys(out))
 
 
 def warp_target(routes, ref):
@@ -83,6 +102,24 @@ def goal_distances(routes, tiles):
             target = warp_target(routes, (ri, i))
             if target is not None:
                 warp_reverse.setdefault(target, []).append((ri, i))
+            # 전진 타일 착지는 비용 없이 3/4칸 앞까지
+            # 간다(108회차).
+            tile = tiles.get((ri, i))
+            if tile in ("3칸전진", "4칸전진"):
+                steps = 3 if tile == "3칸전진" else 4
+                frontier = {(ri, i)}
+                landings = set()
+                for _ in range(steps):
+                    frontier = {
+                        nxt for ref in frontier
+                        for nxt in successors(routes, ref)}
+                    if not frontier:
+                        break
+                    # 전진 도중 종료에 닿으면 거기서 끝난다.
+                    landings |= frontier
+                for landing in landings:
+                    warp_reverse.setdefault(
+                        landing, []).append((ri, i))
     # 0-1 BFS는 방문한 노드도 더 짧은 경로가 오면 다시
     # 완화해야 한다(89회차). 예전에는 먼저 방문한 값이
     # 고정돼 뒤에 오는 워프 간선이 거리를 줄이지 못해
@@ -154,6 +191,7 @@ def simulate_game(tiles, routes, dist, rng, player_count,
                 # 막아 왕복하지 않는다.
                 lost = False
                 warped = False
+                battle_attempts = 0
                 while steps == 0:
                     # 같은 말판 판정은 좌표 기준이다. 합류
                     # 지점처럼 경로가 달라도 같은 칸이면 전투한다.
@@ -162,6 +200,11 @@ def simulate_game(tiles, routes, dist, rng, player_count,
                                  and coord(routes, positions[q])
                                  == coord(routes, positions[player])]
                     if not opponents:
+                        break
+                    battle_attempts += 1
+                    if battle_attempts > 100:
+                        # 후퇴 불가로 같은 칸 전투가 무한
+                        # 반복되지 않게 끊는다(106회차).
                         break
                     while True:
                         attack = sum(rng.randint(1, 6)
@@ -204,7 +247,11 @@ def simulate_game(tiles, routes, dist, rng, player_count,
                             and coord(routes, positions[q])
                             == coord(routes, positions[player])]
                         if opponents:
+                            battle_rounds = 0
                             while True:
+                                battle_rounds += 1
+                                if battle_rounds > 100:
+                                    break
                                 attack = sum(
                                     rng.randint(1, 6)
                                     for _ in range(
@@ -241,15 +288,23 @@ def simulate_game(tiles, routes, dist, rng, player_count,
 
 
 def main():
-    if len(sys.argv) > 1:
-        dice = Path(sys.argv[1])
+    # 여분 인자와 --help를 argparse가 처리한다(104회차).
+    parser = argparse.ArgumentParser(
+        description="이동 규칙 다인전 시뮬레이션")
+    parser.add_argument("dice_dir", nargs="?",
+                        help="extracted/4LEAF/Dice 폴더")
+    parser.add_argument("games", nargs="?", type=int,
+                        default=200, help="맵·인원별 판수")
+    args = parser.parse_args()
+    if args.dice_dir:
+        dice = Path(args.dice_dir)
     else:
         dice = next(
             cand for cand in [
                 Path(__file__).parent.parent / "extracted/4LEAF/Dice",
                 Path(__file__).parents[2] / "extracted/4LEAF/Dice",
             ] if cand.exists())
-    games = int(sys.argv[2]) if len(sys.argv) > 2 else 200
+    games = args.games
     # 게임 수 0 이하는 "실패: 0"으로 성공 종료하지 않는다
     # (60회차).
     assert games > 0, f"게임 수는 1 이상이어야 함: {games}"

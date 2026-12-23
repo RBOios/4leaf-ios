@@ -100,7 +100,9 @@ def parse_dmp(data: bytes):
     tile_files = [t["file"] for t in tiles]
     assert len(set(tile_names_list)) == len(tile_names_list), tiles
     assert len(set(tile_files)) == len(tile_files), tiles
-    assert all(f.endswith(".tis") and len(f) > 4
+    # 타일 파일명은 원본 전부 NNNN.tis 정규형이다(108회차).
+    import re as _re
+    assert all(_re.fullmatch(r"\d{4}\.tis", f)
                for f in tile_files), tiles
     cells = [cstr(data[grid_off + i * 16:grid_off + (i + 1) * 16]) for i in range(w * h)]
     tile_names = {t["name"] for t in tiles}
@@ -137,8 +139,11 @@ def parse_dmo(data: bytes, width=None, height=None):
 
 def parse_mve(data: bytes):
     """이동 경로. u32 경로수 A, u32 0, u32 본경로 노드수 C, 본경로 노드 C개.
-    이후 분기 경로 (A-1)개: 8 x u32 헤더(경로ID, 시작노드 포함 총수, ?, 시작x, 시작y,
-    15, 0, 본경로 시작 노드 인덱스) + (총수-1)개 노드.
+    이후 분기 경로 (A-1)개: 8 x u32 헤더(경로ID, 공유 시작노드
+    포함 총수, ?, 시작x, 시작y, 15, 부모 경로, 부모 노드 번호)
+    + (총수-1)개 노드. 부모가 본경로면 부모 노드 번호가 저장
+    인덱스와 같고, 부모가 분기면 공유 시작 포함 번호라 저장
+    인덱스는 번호-1이다(98·101회차 실측).
     노드 24바이트: u32 방향(0-5, 12, 13=시작), x, y, 연결종류, 연결경로, 연결노드.
     연결종류 0=없음, 10=워프(연결경로/노드로 이동), 11=분기 선택(연결경로 첫 노드),
     12=미확정(더미 타일), 14=분기 합류(연결경로/노드로 이동)."""
@@ -199,19 +204,42 @@ def parse_mve(data: bytes):
         assert hdr[1] >= 3, hdr
         # 분기 헤더[5]는 원본 전부 15다(85회차).
         assert hdr[5] == 15, hdr
-        assert hdr[7] < main_count, hdr
-        routes.append({"id": hdr[0], "start_node": hdr[7],
-                       "header": list(hdr), "nodes": take_nodes(hdr[1] - 1)})
+        # 부모 경로·노드와 시작 좌표가 실제로 맞는지 본다
+        # (98회차). 부모는 먼저 나온 경로여야 한다.
+        parent_route = hdr[6]
+        assert parent_route < route_index, hdr
+        parent_index = hdr[7] if parent_route == 0 \
+            else hdr[7] - 1
+        parent_nodes = routes[parent_route]["nodes"]
+        assert 0 <= parent_index < len(parent_nodes), hdr
+        parent_node = parent_nodes[parent_index]
+        assert (parent_node["x"], parent_node["y"]) == \
+            (hdr[3], hdr[4]), hdr
+        routes.append({"id": hdr[0],
+                       "start_node": parent_index,
+                       "parent_route": parent_route,
+                       "header": list(hdr),
+                       "nodes": take_nodes(hdr[1] - 1)})
     assert pos == len(ints), (pos, len(ints))
     # 연결 대상이 실제 경로/노드인지 본다. 빈 분기를
     # 가리키는 연결이 없는 노드로 이동하지 않게 한다.
-    for route in routes:
-        for nd in route["nodes"]:
+    for route_index, route in enumerate(routes):
+        for node_index, nd in enumerate(route["nodes"]):
             if nd["link_type"] in (10, 11, 14):
                 assert nd["link_route"] < len(routes), nd
                 if nd["link_type"] == 11:
                     assert nd["link_route"] > 0, nd
-                    assert routes[nd["link_route"]]["nodes"], nd
+                    target = routes[nd["link_route"]]
+                    assert target["nodes"], nd
+                    # 대상 분기의 부모 역참조가 이 노드와
+                    # 일치해야 한다(101회차).
+                    assert target["parent_route"] == \
+                        route_index, nd
+                    assert target["start_node"] == \
+                        node_index, nd
+                    hdr = target["header"]
+                    assert (hdr[3], hdr[4]) == \
+                        (nd["x"], nd["y"]), nd
                 else:
                     # 본경로 끝 다음 노드를 가리키는 워프를
                     # 통과시키지 않는다(86회차). Swift
@@ -280,8 +308,12 @@ def parse_chr(data: bytes):
     # 마스크 0/1이다.
     stats = result["stats"]
     assert result["name"], "CHR 이름 없음"
-    assert result["obs_id"].isascii() \
-        and result["obs_id"].isdigit(), result["obs_id"]
+    # OBS ID는 선행 0 없는 1~4자리 양의 정수, field416은
+    # 원본·커스텀 전부 NULL이다(107회차).
+    import re as _re
+    assert _re.fullmatch(r"[1-9]\d{0,3}",
+                         result["obs_id"]), result["obs_id"]
+    assert result["field416"] == "NULL", result["field416"]
     assert stats[0] == 0 and stats[1] == 0 and stats[11] == 0, stats
     assert 0 <= stats[2] <= 6 and 0 <= stats[3] <= 4, stats
     assert stats[4] <= 1000 and 0 <= stats[5] <= 5, stats
@@ -390,6 +422,10 @@ def main():
         # 입력 6개만 막으면 같은 폴더 OBS.pak 등을 JSON으로
         # 덮을 수 있어 입력 폴더 안 출력을 전부 막는다
         # (76회차). 하드링크 출력도 막는다(89회차).
+        # 부모 폴더가 없으면 파싱 전에 알린다(104회차).
+        parent = Path(args.maplist_json).parent
+        assert parent.is_dir(), \
+            f"출력 부모 폴더 없음: {parent}"
         out_resolved = Path(args.maplist_json).resolve()
         dice_resolved = dice.resolve()
         assert out_resolved != dice_resolved \
@@ -454,6 +490,25 @@ def main():
                              ("CRD.pak", parse_crd), ("TIS.pak", parse_tis)]:
         entries = read_pak(dice / pak_name)
         ext = "." + pak_name.split(".")[0].lower()
+        # 여분·비정규 항목과 기대 항목 누락을 성공으로
+        # 넘기지 않는다(102·106회차). 원본 실측 개수와
+        # 정규형 이름만 허용한다.
+        import re as _re
+        expected_counts = {"CHR.pak": 119, "ABL.pak": 34,
+                           "CRD.pak": 23, "TIS.pak": 32}
+        patterns = {
+            "CHR.pak": r"\d{4}\.chr",
+            "ABL.pak": r"\d{4}\.abl",
+            "CRD.pak": r"(\d{4}\.crd|CardList\.ini)",
+            "TIS.pak": r"\d{4}\.tis",
+        }
+        assert len(entries) == expected_counts[pak_name], \
+            f"{pak_name}: 항목 {len(entries)}개 != " \
+            f"{expected_counts[pak_name]}개"
+        for entry_name in entries:
+            assert _re.fullmatch(patterns[pak_name],
+                                 entry_name), \
+                f"{pak_name} 비정규 항목: {entry_name}"
         parsed = {k: parser(v) for k, v in entries.items()
                   if k.lower().endswith(ext)}
         # 파싱 0개면 성공 종료하지 않는다(94회차).

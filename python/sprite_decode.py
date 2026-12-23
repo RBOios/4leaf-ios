@@ -48,8 +48,13 @@ def read_pak_entry(path, entry):
     import sys as _sys
     from pathlib import Path as _Path
     _sys.path.insert(0, str(_Path(__file__).parent))
-    from extract_pak import read_pak as _read_pak
-    entries = _read_pak(_Path(path))
+    # 현재 dice.pak(4LPK)도 읽는다(100회차).
+    if _Path(path).read_bytes()[:4] == b"4LPK":
+        from pack_dice import read_4lpk as _read_4lpk
+        entries = list(_read_4lpk(_Path(path)).items())
+    else:
+        from extract_pak import read_pak as _read_pak
+        entries = _read_pak(_Path(path))
     for name, data in entries:
         if name == entry:
             return data
@@ -164,10 +169,20 @@ def _parse_sprites_detail(data):
     # 바이트를 수용하지 않는다(95회차). 현재 pak
     # SPR 14·TIS 32·CRD 22개는 전부 꼬리 0바이트다.
     sig = data.find(SIGNATURE)
+    first_valid_end = None
     while sig >= 0:
         sprite = _parse_sprite_at(data, sig)
-        if sprite is not None and sprite.end_offset == len(data):
-            return [sprite], sprite.end_offset, 0, False
+        if sprite is not None:
+            # 연속 FAST 스프라이트는 비 OBS 컨테이너에서
+            # 뒤쪽만 채택하지 않고 거부한다(99회차).
+            if first_valid_end is not None \
+                    and sig == first_valid_end:
+                raise ValueError(
+                    "연속 FAST 스프라이트는 OBS 컨테이너가 아님")
+            if sprite.end_offset == len(data):
+                return [sprite], sprite.end_offset, 0, False
+            if first_valid_end is None:
+                first_valid_end = sprite.end_offset
         sig = data.find(SIGNATURE, sig + 1)
     if SIGNATURE in data:
         raise ValueError("FAST 서명은 있으나 스프라이트 파싱 실패")
@@ -267,6 +282,11 @@ def decode_frame(frame, palette):
         pos += 2
     if pos != len(data):
         raise ValueError(f"프레임 데이터 소비 불일치: {pos}/{len(data)}")
+    # 구간이 없는데 초기 커서만 있는 프레임은 거부한다
+    # (107회차). 현재 pak에 그런 프레임은 없다.
+    if actual == 0 and struct.unpack_from(
+            "<H", data, 2)[0] != 0:
+        raise ValueError("구간 없는 프레임의 초기 커서 오류")
     if declared not in (actual, actual + 1) \
             or (terminated and declared != actual + 1):
         raise ValueError(
@@ -342,12 +362,16 @@ class Animation:
             t = tick % self.total_ticks
         else:
             t = min(max(tick, 0), self.total_ticks - 1)
+        # 비정렬 레코드에서는 순서상 마지막이 아니라 시작
+        # 틱이 가장 큰 직전 프레임을 고른다(106회차).
         previous = None
+        previous_start = -1
         for start, duration, frame in steps:
             if start <= t < start + duration:
                 return frame
-            if start <= t:
+            if start <= t and start > previous_start:
                 previous = frame
+                previous_start = start
         return previous
 
 
@@ -401,6 +425,12 @@ def _parse_animation_table(data, start, sprite_frame_counts):
             # 총 틱 밖에서 시작하는 레코드는 루프에서 영원히
             # 닿지 않는다(75회차). 현재 pak 2,553슬롯 전수 0건.
             if total > 0 and r[0] >= total:
+                return None
+            # 프레임 구간이 총 틱을 넘으면 루프 경계에서
+            # 잘린다(108회차). 소리·효과 레코드는 현재
+            # pak에도 총 틱 초과가 있어 제외한다.
+            if total > 0 and r[2] == 0 \
+                    and r[0] + r[1] > total:
                 return None
         # 총 틱 0 슬롯도 레코드를 보존한다. OBS 1092
         # 슬롯 6의 패배 효과(종류 2)가 여기 들어 있다
@@ -520,9 +550,29 @@ def main(argv=None):
     data = (read_pak_entry(args.input, args.entry) if args.entry
             else open(args.input, "rb").read())
     sprites, tail = parse_sprites(data)
+    # 정보 출력 모드에서도 잘못된 옵션을 무시하지 않는다
+    # (104회차).
+    assert args.scale >= 1, f"--scale {args.scale}"
+    assert 0 <= args.sprite < len(sprites), \
+        f"--sprite {args.sprite} (스프라이트 {len(sprites)}개)"
+    assert 0 <= args.frame < len(
+        sprites[args.sprite].frames), \
+        f"--frame {args.frame}"
+    if args.info or args.animations:
+        assert not args.output, \
+            "--info/--animations와 --output 동시 사용 불가"
+        assert not args.all_frames, \
+            "--info/--animations와 --all-frames 동시 사용 불가"
 
     if args.animations:
         animations = parse_animations(data)
+        # OBS 컨테이너인데 애니메이션이 없으면 손상으로
+        # 보고 실패한다. 애니메이션 없는 SPR은 정상이다
+        # (98회차).
+        _sprites, _tail, _empty, is_obs = \
+            _parse_sprites_detail(data)
+        assert animations or not is_obs, \
+            "OBS 애니메이션 테이블 파싱 실패"
         print(f"애니메이션 슬롯 {len(animations)}개")
         for i, anim in enumerate(animations):
             frames = [f for _, _, f in anim.frame_steps]
@@ -544,9 +594,6 @@ def main(argv=None):
                       f"데이터 {frame.size}바이트")
         return 0
 
-    assert args.scale >= 1, f"--scale {args.scale}"
-    assert 0 <= args.sprite < len(sprites), \
-        f"--sprite {args.sprite} (스프라이트 {len(sprites)}개)"
     sprite = sprites[args.sprite]
     if args.all_frames:
         outdir = args.output or "."
@@ -561,6 +608,9 @@ def main(argv=None):
                 != _Path(args.input).resolve() \
                 and not _is_same_file(frame_out, args.input), \
                 "출력 경로가 입력 파일과 같음"
+            # 기존 PNG를 조용히 덮지 않는다(102회차).
+            assert not frame_out.exists(), \
+                f"기존 파일이 있어 덮지 않음: {frame_out}"
         os.makedirs(outdir, exist_ok=True)
         for fi, (frame, rgba) in enumerate(decoded):
             write_png(os.path.join(outdir, f"frame_{fi:03d}.png"),
