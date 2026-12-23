@@ -7289,9 +7289,19 @@ struct BoardView: View {
         let logBefore = probe.totalActionCount
         presentationSnapshot = probe
         // 컴퓨터 행동 연출은 인원이 많을수록 빠르게 재생한다.
+        // 2인전은 원본 속도를 유지한다. 예전에는 2인전 CPU
+        // 행동에도 0.75배 시간이 걸려 전투 주사위가 빠르게
+        // 돌았다(2026-12-24 실기기 로그).
         if let actor = probe.currentPlayer,
            probe.players[actor].kind == .computer {
-            playbackSpeed = probe.players.count > 4 ? 0.55 : 0.75
+            switch probe.players.count {
+            case 5...:
+                playbackSpeed = 0.55
+            case 3...4:
+                playbackSpeed = 0.75
+            default:
+                playbackSpeed = 1
+            }
         } else {
             playbackSpeed = 1
         }
@@ -7827,11 +7837,14 @@ struct BoardView: View {
     }
 
     @MainActor
-    private func wait(_ rawSeconds: Double) async {
+    private func wait(_ rawSeconds: Double,
+                      realTime: Bool = false) async {
         // 벽시계가 바뀌어도 연출 시간이 흔들리지 않게
-        // 단조 시계로 기다린다.
+        // 단조 시계로 기다린다. 전투 주사위처럼 원본
+        // 속도를 지켜야 하는 구간은 CPU 연출 배속을
+        // 적용하지 않는다.
         let deadline = ProcessInfo.processInfo.systemUptime
-            + rawSeconds * playbackSpeed
+            + rawSeconds * (realTime ? 1 : playbackSpeed)
         while true {
             if skipRequested || Task.isCancelled { return }
             let remaining = deadline
@@ -8064,7 +8077,9 @@ struct BoardView: View {
                 // 잡고, 확정 간격마다 다음 번호만 최종 눈으로
                 // 바꾼다. 시작 시각을 확정마다 새로 잡으면
                 // 남은 주사위 프레임이 처음으로 되돌아간다.
-                // 확정 간격은 약 0.96초다(video4).
+                // 확정 간격은 약 0.96초다(video4). CPU 연출
+                // 배속을 적용하면 주사위 회전까지 빨라지므로
+                // 이 구간만 실제 시간으로 기다린다.
                 battleScreen?.rollingDieIndex = 0
                 battleScreen?.rollingStartedAt = Date()
                 store.audio.playBattleDice()
@@ -8078,7 +8093,7 @@ struct BoardView: View {
                     if dieIndex > 0 {
                         store.audio.playBattleDice()
                     }
-                    await wait(0.96)
+                    await wait(0.96, realTime: true)
                     if side == 0 {
                         battleScreen?.attackDice[dieIndex]
                             = finalRolls[dieIndex]
@@ -10104,8 +10119,9 @@ struct BoardView: View {
         else { return nil }
         // 확정 간격 단위 경과 사이클 수. 1에서 자르지
         // 않아야 아직 확정되지 않은 주사위가 계속 돈다.
-        return max(0, now.timeIntervalSince(started)
-                   / max(0.1, 0.96 * playbackSpeed))
+        // CPU 연출 배속과 무관하게 원본 0.96초 간격으로
+        // 돌아야 한다.
+        return max(0, now.timeIntervalSince(started) / 0.96)
     }
 
     @ViewBuilder
