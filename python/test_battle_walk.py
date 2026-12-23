@@ -1363,6 +1363,19 @@ def test_gap_fade_coalesces_dummy_connector():
         "private func playSteps")[0]
     assert "middleNode.linkType == 12" in merge
     assert "middleNode.tile == .dummy" in merge
+    # 단, 더미에 원본 DMO 텔레포트 구체(OBS 1162)가
+    # 있으면 합치지 않는다. 화살표 선택 뒤 구체 안으로
+    # 걸어 들어가 사라져야 하는데 합치면 분기 발판에서
+    # 안 가고 사라진다(2026-12-24 맵 193 워프 게이트
+    # 분기 (1,0) -> 구체 더미 (2,0) 실기기 영상·로그).
+    # 진입(전진)/퇴장(후퇴) 구간은 동서 216px여도
+    # 끊긴 구간이 아니라 걷기다.
+    assert "!hasTeleportSphere(middleNode)" in merge
+    assert "objectID == 1162" in app
+    assert "let sphereEntry" in app
+    assert "let sphereExit" in app
+    assert "isGap = !sphereEntry" in app
+    assert "isGap = !sphereExit" in app
     assert "first.kind == .move" in merge
     assert "first.kind == .retreat" in merge
     assert "from: from, to: to" in merge
@@ -1376,7 +1389,7 @@ def test_gap_fade_coalesces_dummy_connector():
     # 이어진 말판 최대 중심 거리 약 118px와 끊긴
     # 구간 최소 180px 사이인 150px를 기준으로 삼는다.
     assert "let disconnectedStep = stepDistance > 150" in app
-    assert "isGap = disconnectedStep" in app
+    assert "isGap = !sphereEntry" in app
     assert "|| directionValue(to) == 12" in app
     assert "|| directionValue(from) == 12" in app
     assert "farStep" not in app

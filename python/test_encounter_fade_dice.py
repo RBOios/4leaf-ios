@@ -530,7 +530,7 @@ def test_swift_source():
     assert "edgeDistance(" not in swift
     assert "return (from, 1 - Self.smooth(p / 0.30))" in swift
     assert "fade: isGap" in swift
-    assert "isGap = disconnectedStep" in swift
+    assert "isGap = !sphereEntry" in swift
     assert "|| directionValue(from) == 12" in swift
     assert "directionValue(to) == 12\n            || directionValue(from) == 12" not in swift
     # 카메라는 보이지 않는 구간에만 팬한다. 워프(bigFade)는

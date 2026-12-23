@@ -2238,7 +2238,7 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
               let listData = try? archive.entryData("CRD/CardList.ini")
         else { return [] }
         var seenIDs: Set<Int> = []
-        let pool : [CardKind ] =  DiceParser.parseCardList(listData).compactMap { file in
+        let pool = DiceParser.parseCardList(listData).compactMap { file in
             // NNNN.crd 형식·중복 ID를 본다(82회차).
             guard file.count == 8, file.hasSuffix(".crd"),
                   file.prefix(4).allSatisfy({
@@ -7567,6 +7567,25 @@ struct BoardView: View {
     // 아웃하고 다음 발판 중심에서 페이드 인하게 한다.
     // 후퇴도 마찬가지로 더미를 거치면 한 구간으로
     // 합쳐 실제 발판 중심에서 나타난다.
+    // 단, 더미 노드에 원본 DMO 텔레포트 구체(OBS
+    // 1162)가 배치된 경우는 예외다(전 맵 연결종류 12
+    // 더미 138개 중 100개, 맵 193 워프 게이트 시작
+    // 분기 (2,0)/(1,1) 포함). 화살표를 고르면 구체
+    // 안으로 걸어 들어가서 사라져야 하는데, 합치면
+    // 분기 발판 중심에서 안 가고 사라진다
+    // (2026-12-24 사용자 실기기 영상·로그: 맵 193
+    // 분기 (1,0)에서 0-2 선택). 구체 더미는 합치지
+    // 않아 진입 구간을 걷고, 구체 중심에서 페이드
+    // 아웃한다. 후퇴는 구체 안에서 나타나 걸어
+    // 나온다.
+    private func hasTeleportSphere(
+        _ node: RouteNode) -> Bool {
+        mapData?.objects.contains {
+            $0.objectID == 1162
+                && $0.x == node.x && $0.y == node.y
+        } ?? false
+    }
+
     private func coalescingDummyMoves(
         _ events: [GameEvent]) -> [GameEvent] {
         guard let graph else { return events }
@@ -7591,7 +7610,8 @@ struct BoardView: View {
             }
             let middleNode = graph.node(middle)
             guard middleNode.linkType == 12,
-                  middleNode.tile == .dummy
+                  middleNode.tile == .dummy,
+                  !hasTeleportSphere(middleNode)
             else {
                 merged.append(event)
                 continue
@@ -8456,14 +8476,33 @@ struct BoardView: View {
         // 구간 최소 중심 거리(180px) 사이를 기준으로
         // 삼는다. 동서 216px 구간도 끊긴 발판이다.
         let disconnectedStep = stepDistance > 150
+        // 구체가 있는 연결 더미(연결종류 12)로는
+        // 걸어 들어가고(전진), 구체에서 걸어 나온다
+        // (후퇴). 동서 216px 진입 18개도 거리만으로
+        // 페이드하면 구체 앞에서 사라졌다 구체 안에
+        // 나타나 다시 사라지므로, 이 진입/퇴장 구간은
+        // 끊긴 구간으로 보지 않는다. 구체에서 방향값
+        // 12 도착 노드로 가는 구간과 그 역방향은
+        // 도착/출발 노드가 연결종류 12가 아니라서
+        // 그대로 구체 중심 페이드가 된다.
+        let sphereEntry = presentation.kind == .move
+            && toNode.linkType == 12
+            && toNode.tile == .dummy
+            && hasTeleportSphere(toNode)
+        let sphereExit = presentation.kind == .retreat
+            && fromNode.linkType == 12
+            && fromNode.tile == .dummy
+            && hasTeleportSphere(fromNode)
         let isGap: Bool
         switch presentation.kind {
         case .move:
-            isGap = disconnectedStep
-                || directionValue(to) == 12
+            isGap = !sphereEntry
+                && (disconnectedStep
+                    || directionValue(to) == 12)
         case .retreat:
-            isGap = disconnectedStep
-                || directionValue(from) == 12
+            isGap = !sphereExit
+                && (disconnectedStep
+                    || directionValue(from) == 12)
         default:
             isGap = false
         }
