@@ -104,7 +104,7 @@ def main():
     # 11. 키퍼 A 보존
     assert "keeperA" in engine
     # 12. 전투 재개 칸수 일치(오프라인·방)
-    assert "battleResumeMovement == expectedResume" in engine
+    assert "142회차 4번" in engine  # encounter 안쪽 이동도 재개 칸수 대조
     assert "전투 재개 정보가 깨졌어" in multi
     # 13. 키퍼·폭탄 겹침 금지
     assert engine.count("occupiedCells") >= 2
@@ -119,7 +119,7 @@ def main():
     # 16. 오프라인 행동 기록 범위
     assert "행동 기록 항목 범위도 방 검증과 같게" in engine
     # 17. DICE_DATA 현재본
-    assert "1,037항목, 30,257,984바이트" in read("DICE_DATA.md")
+    assert "1,037항목, 30,256,721바이트" in read("DICE_DATA.md")
     # 18. SoundManager 머리 주석
     assert "MP3를 먼저 재생" in sound
     # 19. card2x 폴더 접두
@@ -204,9 +204,9 @@ def main():
     if pak_path is not None:
         items = read_4lpk(pak_path)
         assert len(items) == 1037
-        assert pak_path.stat().st_size == 30_257_984
+        assert pak_path.stat().st_size == 30_256_721
         digest = hashlib.md5(pak_path.read_bytes()).hexdigest()
-        assert digest == "7ed84b34118a522c28fc5868e8ab8af3", digest
+        assert digest == "6e016e8526f54170fd10aefe6d1513f7", digest
     print("test_audit_49_51: 전부 통과")
 
 

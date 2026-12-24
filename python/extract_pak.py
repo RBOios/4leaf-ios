@@ -78,8 +78,14 @@ def _folded_name(name):
 def read_pak(path: Path):
     # FIFO를 직접 주면 read_bytes가 무기한 멈춘다
     # (124회차). 정규 파일만 읽는다.
-    assert stat.S_ISREG(path.stat().st_mode), \
+    info = path.stat()
+    assert stat.S_ISREG(info.st_mode), \
         f"{path}: 정규 파일이 아님"
+    # 원본 PAK 최대 BGM.pak 29,195,556바이트다. 읽기 전에
+    # 상한을 봐 거대 오지정 파일을 통째로 올리지 않는다
+    # (140회차 14번). 앱 pak 상한과 같은 200MB다.
+    assert info.st_size <= 200_000_000, \
+        f"{path}: PAK 과대 {info.st_size}바이트"
     raw = path.read_bytes()
     if len(raw) < 4:
         raise ValueError(f"{path}: too small")
@@ -179,6 +185,13 @@ def main():
                 if q.is_symlink() and q.is_dir():
                     raise ValueError(
                         f"{q}: 심링크 하위 폴더는 폴더에서 "
+                        "수집하지 않음")
+                # .pak 이름 폴더 안으로 내려가 중첩 PAK을
+                # 수집하지 않는다(137회차 14번).
+                # pack_dice.collect와 같은 기준이다.
+                if q.is_dir() and q.suffix.lower() == ".pak":
+                    raise ValueError(
+                        f"{q}: .pak 이름 폴더는 폴더에서 "
                         "수집하지 않음")
             # FIFO인 .pak도 수집해 read_pak 정규 파일
             # 검사에서 알린다. 조용히 건너뛰지 않는다
@@ -298,11 +311,31 @@ def main():
             raise ValueError(
                 f"{catalog_path}: 기존 catalog가 있어 덮지 않음")
         resolved_catalog = catalog_path.resolve()
-        # 부모가 아직 없어도 --out 폴더 자체는 추출 때
-        # 만들어지므로 그 안 catalog는 허용한다(81회차).
+        # catalog가 아직 없는 --out 자체와 같으면 추출 뒤
+        # 디렉터리와 겹쳐 부분 추출이 남는다(135회차 9번).
+        if args.out and resolved_catalog == \
+                Path(args.out).resolve():
+            raise ValueError(
+                f"{catalog_path}: catalog가 출력 폴더 자체임")
+        # 부모가 아직 없어도 기록부가 만들 수 있고,
+        # --out 하위 폴더 catalog도 추출 폴더(dest_dir)
+        # 안이 아니면 허용한다(134회차 13번). 아래
+        # dest_dir 검사가 잔류 경계를 지킨다.
         parent_ok = catalog_path.parent.is_dir() or (
-            args.out and catalog_path.parent.resolve()
-            == Path(args.out).resolve())
+            args.out and (
+                catalog_path.parent.resolve()
+                == Path(args.out).resolve()
+                or Path(args.out).resolve() in
+                catalog_path.parent.resolve().parents))
+        if not parent_ok:
+            # --out 밖 새 부모도 기록부가 mkdir로 만들 수
+            # 있어 허용한다. 단 부모 체인에 파일이 있으면
+            # 추출 전에 알린다.
+            ancestor = catalog_path.parent.resolve()
+            while not ancestor.exists() \
+                    and ancestor != ancestor.parent:
+                ancestor = ancestor.parent
+            parent_ok = ancestor.is_dir()
         if not parent_ok:
             raise ValueError(
                 f"{catalog_path}: catalog 부모 폴더 없음")

@@ -14,10 +14,11 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from pack_dice import (check_zip_limits, pack, prune_prefix,
+from pack_dice import (assert_2x_matches_original,  # noqa: E402
+                       check_zip_limits, pack, prune_prefix,
                        read_4lpk, read_zip_entry,
-                       replacement_summary, validate_png)  # noqa: E402
-from sprite_decode import parse_sprites  # noqa: E402
+                       replacement_summary, validate_png)
+from sprite_decode import decode_frame, parse_sprites  # noqa: E402
 
 
 
@@ -93,6 +94,15 @@ def main():
             expected = (ow * 2, oh * 2)
             data = read_zip_entry(z, name)
             validate_png(data, expected)
+            from PIL import Image
+            original_frame = originals[0].frames[frame]
+            assert_2x_matches_original(
+                data,
+                Image.frombytes(
+                    "RGBA", (ow, oh),
+                    decode_frame(original_frame,
+                                 originals[0].palette)),
+                f"AVA2X/{frame:02d}.png")
             seen.add(frame)
             items[f"AVA2X/{frame:02d}.png"] = data
             added += 1

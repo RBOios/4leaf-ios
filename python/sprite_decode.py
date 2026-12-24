@@ -48,9 +48,18 @@ def read_pak_entry(path, entry):
     이름을 먼저, 없으면 대소문자 무시 유일 일치를 쓴다
     (71회차).
     """
+    import stat as _stat
     import sys as _sys
     from pathlib import Path as _Path
     _sys.path.insert(0, str(_Path(__file__).parent))
+    # FIFO·거대 입력에서 멈추거나 메모리를 채우지 않는다
+    # (137회차 13번). 현재 pak 최대 항목보다 넉넉한
+    # 200MB(앱 pak 상한과 같음)까지만 읽는다.
+    _info = _Path(path).stat()
+    assert _stat.S_ISREG(_info.st_mode), \
+        f"{path}: 정규 파일이 아님"
+    assert _info.st_size <= 200_000_000, \
+        f"{path}: 파일 과대 {_info.st_size}바이트"
     # 현재 dice.pak(4LPK)도 읽는다(100회차).
     if _Path(path).read_bytes()[:4] == b"4LPK":
         from pack_dice import read_4lpk as _read_4lpk
@@ -418,6 +427,16 @@ def _parse_animation_table(data, start, sprite_frame_counts):
             # 종류2 길이 3~102·효과 230~1277·변이 0~13이다.
             if r[2] not in (0, 1, 2, 3, 4, 5, 7, 9) or r[0] < 0:
                 return None
+            # 미사용 필드 종류별 고정값(138회차 9번).
+            # 현재 OBS 계열 250개 24,125건 전수다.
+            if r[2] in (0, 1, 3, 4, 7) and r[5:] != (9, 9, 9, 9):
+                return None
+            if r[2] == 2 and (r[7] != 0 or r[8] != 9):
+                return None
+            if r[2] == 5 and r[5:] != (8, 0, 1, 1):
+                return None
+            if r[2] == 9 and r[5:] != (0, 0, 9, 9):
+                return None
             if r[2] == 0 and (r[1] <= 0 or r[4] < 0):
                 return None
             if r[2] == 1 and (r[1] < 0 or r[3] < 0):
@@ -555,17 +574,30 @@ def main(argv=None):
             _Path(args.input).resolve() \
             and not _is_same_file(args.output, args.input), \
             "출력 경로가 입력 파일과 같음"
-    data = (read_pak_entry(args.input, args.entry) if args.entry
-            else open(args.input, "rb").read())
+    if args.entry:
+        data = read_pak_entry(args.input, args.entry)
+    else:
+        # 단일 파일도 FIFO·크기 상한을 먼저 본다
+        # (137회차 13번).
+        import stat as _stat
+        _info = _Path(args.input).stat()
+        assert _stat.S_ISREG(_info.st_mode), \
+            f"{args.input}: 정규 파일이 아님"
+        assert _info.st_size <= 64_000_000, \
+            f"{args.input}: 파일 과대 {_info.st_size}바이트"
+        data = _Path(args.input).read_bytes()
     sprites, tail = parse_sprites(data)
     # 정보 출력 모드에서도 잘못된 옵션을 무시하지 않는다
     # (104회차).
     assert args.scale >= 1, f"--scale {args.scale}"
     assert 0 <= args.sprite < len(sprites), \
         f"--sprite {args.sprite} (스프라이트 {len(sprites)}개)"
-    assert 0 <= args.frame < len(
-        sprites[args.sprite].frames), \
-        f"--frame {args.frame}"
+    # --info·--animations·--all-frames는 단일 프레임
+    # 번호를 쓰지 않으므로 검사하지 않는다(139회차 16번).
+    if not (args.info or args.animations or args.all_frames):
+        assert 0 <= args.frame < len(
+            sprites[args.sprite].frames), \
+            f"--frame {args.frame}"
     if args.info or args.animations:
         assert not args.output, \
             "--info/--animations와 --output 동시 사용 불가"

@@ -271,11 +271,16 @@ def main():
     expect_error(lambda: validate_png(make_png(extra=[(
         b"eXIf", exif_orientation(6))])), "131-13 eXIf 방향")
     validate_png(make_png(extra=[(b"cICP", bytes([9, 13, 0, 1]))]))
-    validate_png(make_png(extra=[(
-        b"mDCv", struct.pack(">8HII", *([10000] * 8),
-                             10000000, 500))]))
-    validate_png(make_png(extra=[(
-        b"cLLI", struct.pack(">II", 10000000, 4000000))]))
+    # mDCv/cLLI는 cICP 뒤에만 온다(144회차 11번).
+    validate_png(make_png(extra=[
+        (b"cICP", bytes([9, 16, 0, 1])),
+        (b"mDCv", struct.pack(
+            ">8HII", 15635, 16450, 32000, 16500,
+            15000, 30000, 7500, 3000,
+            10000000, 500))]))
+    validate_png(make_png(extra=[
+        (b"cICP", bytes([9, 16, 0, 1])),
+        (b"cLLI", struct.pack(">II", 10000000, 4000000))]))
     assert "alpha_slice" in source_text("pack_dice.py")
     assert "현재 172장" in source_text("pack_dice.py")
 

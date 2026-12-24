@@ -119,7 +119,7 @@ def main():
         "let inDirection: Bool",
         "뒤쪽 감옥 상대는 탈출 지연만큼 도달 범위가",
         "func foeReach(_ foe: UnitState, owner: Int) -> Int",
-        "전진 도중 Raider/Keeper",
+        "140회차 2번",  # 전진 중간 강제 상대 경로 위험
         "합류 거절 키는 이동 중에만 살아 있다(81회차)",
         "if isRollPhase, !engine.declinedJoins.isEmpty",
         "선두 말 이동 속도는 주사위 개수만이 아니라")

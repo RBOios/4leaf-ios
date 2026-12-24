@@ -14,10 +14,11 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from pack_dice import (check_zip_limits, pack, prune_prefix,
+from pack_dice import (assert_2x_matches_original,  # noqa: E402
+                       check_zip_limits, pack, prune_prefix,
                        read_4lpk, read_zip_entry,
-                       replacement_summary, validate_png)  # noqa: E402
-from sprite_decode import parse_sprites  # noqa: E402
+                       replacement_summary, validate_png)
+from sprite_decode import decode_frame, parse_sprites  # noqa: E402
 
 EXPECTED = {0: (144, 206), 1: (114, 140)}
 # 원본 CRD 카드 22종 고정. pak에서 카드가 빠져도 기대
@@ -91,8 +92,12 @@ def main():
         f"pak CRD 카드 집합 불일치: 누락 "
         f"{sorted(EXPECTED_CARD_IDS - set(card_ids))} "
         f"추가 {sorted(set(card_ids) - EXPECTED_CARD_IDS)}")
+    # 미출시 오딘 0032는 CardList 풀(21종)에 없어 앱이
+    # 읽지 않는다. 2배본을 새로 넣지 않고 기존 잔류도
+    # prune으로 지운다(134회차 16번). 현재 pak의
+    # 96,591바이트는 다음 재생성 때 빠진다.
     expected = {(cid, frame) for cid in card_ids
-                for frame in (0, 1)}
+                if cid != "0032" for frame in (0, 1)}
     seen = set()
     added = 0
     with zipfile.ZipFile(zip_path) as z:
@@ -105,7 +110,8 @@ def main():
                     or Path(name).name.startswith("._"):
                 continue
             card_id, frame = parse_card2x_name(name)
-            assert card_id in EXPECTED_CARD_IDS, \
+            assert card_id in EXPECTED_CARD_IDS \
+                and card_id != "0032", \
                 f"카드풀 밖 ID: {name}"
             assert (card_id, frame) not in seen, (
                 f"중복 항목: {name}")
@@ -118,6 +124,16 @@ def main():
             assert (original.width * 2,
                     original.height * 2) == EXPECTED[frame]
             validate_png(data, EXPECTED[frame])
+            # 같은 치수 다른 카드로 바꿔 넣은 경우를
+            # 내용으로 잡는다(135회차 13번).
+            from PIL import Image
+            original_image = Image.frombytes(
+                "RGBA", (original.width, original.height),
+                decode_frame(original,
+                             sprites[0].palette))
+            assert_2x_matches_original(
+                data, original_image,
+                f"CRD2X/{card_id}_frame{frame}.png")
             items[f"CRD2X/{card_id}_frame{frame}.png"] = data
             added += 1
     assert seen == expected, (

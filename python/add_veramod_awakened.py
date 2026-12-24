@@ -94,8 +94,9 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from pack_dice import (check_zip_limits, is_same_file, pack,
-                       read_4lpk, read_zip_entry)  # noqa: E402
+from pack_dice import (assert_preview_path_available,  # noqa: E402
+                       check_zip_limits, is_same_file, pack,
+                       read_4lpk, read_zip_entry)
 from sprite_decode import decode_frame, parse_animations, parse_sprites  # noqa: E402
 
 try:
@@ -887,7 +888,12 @@ def load_pc_fire_frames(path):
     return load_pc_frames(path, 75, 74)
 
 
-def validate_pcm_wav(data, label):
+# 베라모드 검 소리 원본 크기(135회차 16번). 소환/소멸을
+# 바꿔 넣으면 크기가 달라져 걸린다.
+SWORD_SOUND_SIZES = {309: 76804, 311: 50074, 310: 37972}
+
+
+def validate_pcm_wav(data, label, expected_size=None):
     """RIFF/WAVE PCM 소리인지 검증한다(54회차).
 
     WAVE 서명·RIFF 크기·fmt/data 청크와 PCM 형식을 확인한다.
@@ -924,8 +930,14 @@ def validate_pcm_wav(data, label):
     assert pos in (len(data), len(data) + 1), label
     assert fmt is not None and pcm, label
     audio_format, channels, rate, byte_rate, align, bits = fmt
-    assert audio_format == 1 and 1 <= channels <= 2 \
-        and 8000 <= rate <= 192000 and bits == 16, (label, fmt)
+    # 원본 검 소리·흑태자 2179는 전부 PCM 22050Hz 모노
+    # 16비트다. 스테레오·다른 레이트를 받지 않는다
+    # (136회차 16번).
+    assert audio_format == 1 and channels == 1 \
+        and rate == 22050 and bits == 16, (label, fmt)
+    if expected_size is not None:
+        assert len(data) == expected_size, \
+            (label, len(data), expected_size)
     assert align == channels * bits // 8, (label, fmt)
     assert byte_rate == rate * align, (label, fmt)
     assert len(pcm) % align == 0, (label, len(pcm))
@@ -1211,6 +1223,7 @@ def main():
             Path(args.out).resolve() \
             and not is_same_file(args.preview, args.out), \
             "미리보기 경로가 출력 pak과 같음"
+        assert_preview_path_available(args.preview)
     char_frames = load_frames(args.char_zip)
     aura_frames = recolor_aura_frames(load_frames(args.aura_zip))
     frames, slot_steps = build_frames(char_frames, aura_frames)
@@ -1219,11 +1232,14 @@ def main():
     fire_obs, fire_colors = build_fire_obs(
         load_pc_fire_frames(fire_path))
     summon_sound = validate_pcm_wav(
-        summon_path.read_bytes(), summon_path)
+        summon_path.read_bytes(), summon_path,
+        expected_size=SWORD_SOUND_SIZES[309])
     swing_sound = validate_pcm_wav(
-        swing_path.read_bytes(), swing_path)
+        swing_path.read_bytes(), swing_path,
+        expected_size=SWORD_SOUND_SIZES[311])
     vanish_sound = validate_pcm_wav(
-        vanish_path.read_bytes(), vanish_path)
+        vanish_path.read_bytes(), vanish_path,
+        expected_size=SWORD_SOUND_SIZES[310])
     items = read_4lpk(Path(args.pak))
     items[f"CHR/{CHAR_ID:04d}.chr"] = build_chr(items)
     items[f"OBS/{CHAR_ID}.obs"] = obs

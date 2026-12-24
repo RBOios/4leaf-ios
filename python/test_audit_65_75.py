@@ -127,7 +127,7 @@ def main():
         "오라는 워프 칸에서도 발동된다(73회차)",
         "if allJailed, shoesUnit.jailedTurns >= 2",
         "맵 변환 후보 풀 평균으로",
-        "margin += max(-4, min(4, own.battle - opponent.battle))",
+        "143회차 4번",  # 팀플레이 자기 손실 제외 마진
         "unit.history.count <= 128,")
 
     # 74회차: 잔여 짧은 효과 재발동 위협, 워프 출발 일반 상대,

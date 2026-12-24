@@ -40,6 +40,23 @@ def cstr(buf: bytes) -> str:
         raise AssertionError(f"깨진 CP949 문자열: {exc}") from exc
 
 
+def _validate_display_name(name, label):
+    # CHR·ABL·CRD·TIS 이름 제어문자·앞뒤 공백 거부
+    # (135회차 12번). 맵 이름과 같은 기준이다.
+    assert name and name == name.strip() and all(
+        ord(ch) >= 32 and ord(ch) != 127 for ch in name), \
+        f"{label} 이름 오류 {name!r}"
+
+
+def _header_field(data, offset, label):
+    """64바이트 헤더 문자열과 NUL 뒤 0 패딩을 본다."""
+    field = data[offset:offset + 64]
+    assert b"\0" in field, f"{label} NUL 종료 없음"
+    text, _, padding = field.partition(b"\0")
+    assert not any(padding), f"{label} 패딩 비0"
+    return cstr(field)
+
+
 def parse_maplist(data: bytes):
     """레코드 1048바이트 x N + 말미 u32 N.
     u32 맵ID, u32 분류(0/1/2), char[16] 이름, char[256] 설명 x4 (CP949, NUL 종료,
@@ -102,6 +119,21 @@ def parse_dmp(data: bytes):
     # 헤더는 W/H 포함 272바이트이고 @272의 N이 타일표
     # 첫 레코드 +0과 겹친다(69회차 정정).
     assert 1 <= w <= 512 and 1 <= h <= 512, (w, h)
+    # 헤더 작성자@78·날짜@142·버전@206을 읽는다
+    # (141회차 11번). 현재 25맵 작성자
+    # hangyu10 20·jiesang 4·xgaboard 1, 버전 전부 1.0이다.
+    author = _header_field(data, 78, "DMP 작성자")
+    date = _header_field(data, 142, "DMP 날짜")
+    version = _header_field(data, 206, "DMP 버전")
+    _validate_display_name(author, "DMP 작성자")
+    import re as _re_date
+    # 0221만 ISO형(2001-12-04 10:31:49)이다.
+    assert _re_date.fullmatch(
+        r"(\d{2}-\d{2}-\d{2} (오전|오후) "
+        r"\d{1,2}:\d{2}:\d{2}|"
+        r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})",
+        date), f"DMP 날짜 {date!r}"
+    assert version == "1.0", f"DMP 버전 {version!r}"
     # 타일표 0개·이름 없는 타일은 정상 맵이 아니다(78회차).
     # 원본 25맵은 타일 17~24종, 셀은 전부 타일표 안이다.
     assert n >= 1, n
@@ -128,7 +160,9 @@ def parse_dmp(data: bytes):
     assert "" not in tile_names, tiles
     assert all(not cell or cell in tile_names for cell in cells), \
         "타일표에 없는 셀 이름"
-    return {"width": w, "height": h, "tiles": tiles, "cells": cells}
+    return {"width": w, "height": h, "tiles": tiles,
+            "cells": cells, "author": author,
+            "date": date, "version": version}
 
 
 def parse_dmo(data: bytes, width=None, height=None):
@@ -357,7 +391,8 @@ def parse_chr(data: bytes):
     # stat10 0~2, 플래그[0] 분류 0~4, 나머지는 성공 눈
     # 마스크 0/1이다.
     stats = result["stats"]
-    assert result["name"], "CHR 이름 없음"
+    _validate_display_name(result["name"], "CHR")
+    assert result["version"] == "1.0", result["version"]
     # OBS ID는 선행 0 없는 1~4자리 양의 정수, field416은
     # 원본·커스텀 전부 NULL이다(107회차).
     import re as _re
@@ -392,7 +427,12 @@ def parse_abl(data: bytes):
     assert 1 <= gauge_cap <= 1000, gauge_cap
     assert 1 <= abl_id <= 10000, abl_id
     assert correction <= 10000, correction
-    assert cstr(data[260:324]), "ABL 이름 없음"
+    _validate_display_name(cstr(data[260:324]), "ABL")
+    # 버전@128: 336형은 1.0, 344형은 빈 문자열이
+    # 현재 36개 전수다(138회차 11번).
+    abl_version = cstr(data[128:192])
+    assert abl_version == ("1.0" if len(data) == 336 else ""), \
+        abl_version
     duration, trigger = struct.unpack_from("<2H", data, 324)
     effect_type = struct.unpack_from("<H", data, 330)[0]
     # 원본 최대 duration 16390·trigger 96·effect 16407이다.
@@ -410,6 +450,7 @@ def parse_abl(data: bytes):
             b"\x64\0\0\0\0\0\0\0", data[336:].hex()
     return {
         "size": len(data), "author": cstr(data[0:64]),
+        "version": abl_version,
         "gauge_cap": struct.unpack_from("<I", data, 252)[0],
         "id": struct.unpack_from("<I", data, 256)[0],
         "name": cstr(data[260:324]),
@@ -433,11 +474,15 @@ def parse_crd(data: bytes):
     assert len(data) in (12050, 12056), len(data)
     result = {"size": len(data), "name": cstr(data[0:64]),
               "sprite": cstr(data[64:128]),
-              "author": cstr(data[128:192])}
+              "author": cstr(data[128:192]),
+              "date": cstr(data[192:256]),
+              "version": cstr(data[256:320])}
     result["category"], result["effect_id"], result["weight"] = \
         struct.unpack_from("<3I", data, 324)
     # 원본 분류 {1,4,8,9,11}·효과 1~24·가중치 1~4다.
-    assert result["name"] and result["sprite"], result
+    _validate_display_name(result["name"], "CRD")
+    assert result["sprite"], result
+    assert result["version"] == "1.0", result["version"]
     # 스프라이트 파일명은 원본 22장 전부 .spr로 끝난다
     # (95회차).
     assert result["sprite"].endswith(".spr"), result
@@ -453,7 +498,9 @@ def parse_tis(data: bytes):
     # 원본 TIS 32개 크기는 12341/12421/15647뿐이다(82회차).
     assert len(data) in (12341, 12421, 15647), len(data)
     result = {"size": len(data), "sprite": cstr(data[0:64]),
-              "author": cstr(data[64:128]), "date": cstr(data[128:192])}
+              "author": cstr(data[64:128]),
+              "date": cstr(data[128:192]),
+              "version": cstr(data[192:256])}
     result["tile_name"] = cstr(data[256:272])
     result["width"], result["height"] = \
         struct.unpack_from("<2H", data, 272)
@@ -464,7 +511,9 @@ def parse_tis(data: bytes):
     assert (result["field276"], result["field278"]) == \
         (65, 17), result
     # 원본 너비 0/145·높이 97·tile_id 0~123이다.
-    assert result["sprite"] and result["tile_name"], result
+    assert result["sprite"], result
+    _validate_display_name(result["tile_name"], "TIS")
+    assert result["version"] == "1.0", result["version"]
     assert result["width"] in (0, 145), result
     assert result["height"] == 97, result
     assert result["tile_id"] <= 123, result
