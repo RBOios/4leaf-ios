@@ -1,0 +1,42 @@
+"""맵 선택 5열 격자 정적 검사.
+
+원본 Dice/MapList.d1은 맵 25개, 분류 0 초급 5개·
+1 중급 10개·2 고급 10개이고 순서 첫째가
+마그나카르타(고급), 둘째가 슈발츠 슈트름(고급)이다.
+격자는 그 순서를 그대로 쓰고 칸에 분류를 작게 단다.
+"""
+from pathlib import Path
+
+
+def _app_source() -> str:
+    here = Path(__file__).resolve()
+    for candidate in (
+        here.parent.parent / "FourLeafApp.swift",
+        here.parents[2] / "repo" / "FourLeafApp.swift",
+    ):
+        if candidate.exists():
+            return candidate.read_text(encoding="utf-8")
+    raise AssertionError("FourLeafApp.swift를 찾지 못함")
+
+
+def test_map_grid() -> None:
+    src = _app_source()
+    # 5열 격자, 전체면 25개가 5x5
+    assert "LazyVGrid(" in src
+    assert "count: 5)" in src
+    assert 'Section("맵 선택")' in src
+    # 분류 필터와 선택 동작 유지
+    assert 'Picker("분류", selection: $mapCategory)' in src
+    assert "private var visibleMaps: [MapInfo]" in src
+    assert "BoardView(info: info)" in src
+    # 칸 왼쪽 위 작은 분류 표기
+    assert "private func mapGridCell(info: MapInfo)" in src
+    assert '["초급", "중급", "고급"]' in src
+    assert ".font(.caption2)" in src
+    # 옛 한 줄 목록 섹션은 없어야 한다
+    assert 'Section(["초급", "중급", "고급"][category])' not in src
+
+
+if __name__ == "__main__":
+    test_map_grid()
+    print("test_map_grid OK")
