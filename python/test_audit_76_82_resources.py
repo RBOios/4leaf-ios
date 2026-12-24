@@ -105,9 +105,9 @@ def main():
     # dice.pak 현재본 고정. 재포장 없음.
     path = pak_path()
     raw_pak = path.read_bytes()
-    assert len(raw_pak) == 30257984, len(raw_pak)
+    assert len(raw_pak) == 30256721, len(raw_pak)
     assert hashlib.md5(raw_pak).hexdigest() == \
-        "7ed84b34118a522c28fc5868e8ab8af3"
+        "6e016e8526f54170fd10aefe6d1513f7"
     items = read_4lpk(path)
     assert len(items) == 1037
     extracted = extracted_path()
@@ -161,6 +161,11 @@ def main():
         def dmp(tile_name, cell):
             data = bytearray(272 + 128 + 4 + 16)
             struct.pack_into("<II", data, 0, 1, 1)
+            # DMP 헤더 작성자·날짜·버전(141회차 11번).
+            data[78:86] = b"hangyu10"
+            date = "01-02-08 오후 5:06:44".encode("cp949")
+            data[142:142 + len(date)] = date
+            data[206:209] = b"1.0"
             struct.pack_into("<I", data, 272, 1)
             data[276:276 + 8] = b"0000.tis"
             name = tile_name.encode("cp949")

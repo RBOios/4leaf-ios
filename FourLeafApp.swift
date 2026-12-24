@@ -279,8 +279,36 @@ final class DiceArchive {
             let text = String(part)
             if text == "." || text == ".."
                 || text.hasPrefix(".")
+                || text.hasSuffix(".")
                 || text != text.trimmingCharacters(
                     in: .whitespaces) {
+                return false
+            }
+            // Windows 예약명·금지 문자를 Python과 같이
+            // 거부한다(139회차 12번).
+            if text.contains(where: {
+                "<>\"?*".contains($0)
+            }) {
+                return false
+            }
+            let stem = text.split(
+                separator: ".", maxSplits: 1,
+                omittingEmptySubsequences: false
+            ).first.map(String.init) ?? text
+            let upperStem = stem.uppercased()
+            let reserved: Set<String> = [
+                "CON", "PRN", "AUX", "NUL",
+                "CONIN$", "CONOUT$",
+            ]
+            if reserved.contains(upperStem) {
+                return false
+            }
+            if upperStem.count == 4,
+               upperStem.hasPrefix("COM")
+                   || upperStem.hasPrefix("LPT"),
+               let last = upperStem.last,
+               "123456789\u{00B9}\u{00B2}\u{00B3}"
+                   .contains(last) {
                 return false
             }
             if text.unicodeScalars.contains(where: {
@@ -1828,33 +1856,340 @@ final class ArchiveStore: ObservableObject {
             guard WavConverter.playableWav(from: data) != nil
             else { try fail(); return }
         } else if lower.hasSuffix(".gif") {
-            guard data.count >= 13,
-                  Array(data.prefix(6)) == Array("GIF87a".utf8)
-                      || Array(data.prefix(6))
-                          == Array("GIF89a".utf8)
+            guard Self.isValidGIF(data)
             else { try fail(); return }
         } else if lower.hasSuffix(".png") {
-            guard Array(data.prefix(8)) == [
-                0x89, 0x50, 0x4E, 0x47,
-                0x0D, 0x0A, 0x1A, 0x0A]
+            guard Self.isValidPNG(data)
             else { try fail(); return }
         } else if lower.hasSuffix(".bmp") {
-            guard data.count >= 26,
-                  data[0] == 0x42, data[1] == 0x4D
+            guard Self.isValidBMP(data)
             else { try fail(); return }
         } else if lower.hasSuffix(".mp3") {
-            guard data.count >= 3,
-                  Array(data.prefix(3)) == Array("ID3".utf8)
-                      || (data[0] == 0xFF
-                          && data[1] & 0xE0 == 0xE0)
+            guard Self.isValidMP3(data)
             else { try fail(); return }
         } else if lower.hasSuffix(".mid") {
-            guard Array(data.prefix(4))
-                    == Array("MThd".utf8)
+            guard Self.isValidMID(data)
             else { try fail(); return }
         }
         // dmp/dmo/mve는 맵별로 위에서 파싱했고,
         // ini 등 나머지는 0바이트 거부로 충분하다.
+    }
+
+
+    // 구조 검증(139회차 15번). 서명만 보던 GIF/PNG/BMP/
+    // MP3/MID를 블록·청크·프레임 단위로 걷는다.
+    private nonisolated static func isValidGIF(
+        _ data: Data
+    ) -> Bool {
+        let bytes = [UInt8](data)
+        guard bytes.count >= 14,
+              Array(bytes[0..<6]) == Array("GIF87a".utf8)
+                  || Array(bytes[0..<6])
+                      == Array("GIF89a".utf8)
+        else { return false }
+        let width = Int(bytes[6]) | Int(bytes[7]) << 8
+        let height = Int(bytes[8]) | Int(bytes[9]) << 8
+        guard width > 0, height > 0,
+              width <= 4096, height <= 4096
+        else { return false }
+        var pos = 13
+        if bytes[10] & 0x80 != 0 {
+            pos += 3 * (1 << (Int(bytes[10] & 0x07) + 1))
+        }
+        func skipSubBlocks(_ start: Int) -> Int? {
+            var cursor = start
+            while cursor < bytes.count {
+                let size = Int(bytes[cursor])
+                cursor += 1
+                if size == 0 { return cursor }
+                cursor += size
+                guard cursor <= bytes.count else {
+                    return nil
+                }
+            }
+            return nil
+        }
+        var frames = 0
+        while pos < bytes.count {
+            let marker = bytes[pos]
+            pos += 1
+            if marker == 0x3B {
+                return pos == bytes.count && frames > 0
+            } else if marker == 0x21 {
+                guard pos < bytes.count,
+                      let next = skipSubBlocks(pos + 1)
+                else { return false }
+                pos = next
+            } else if marker == 0x2C {
+                guard pos + 9 <= bytes.count else {
+                    return false
+                }
+                let imageWidth = Int(bytes[pos + 4])
+                    | Int(bytes[pos + 5]) << 8
+                let imageHeight = Int(bytes[pos + 6])
+                    | Int(bytes[pos + 7]) << 8
+                guard imageWidth > 0, imageHeight > 0
+                else { return false }
+                let packed = bytes[pos + 8]
+                pos += 9
+                if packed & 0x80 != 0 {
+                    pos += 3 * (1 << (Int(packed & 0x07) + 1))
+                }
+                guard pos < bytes.count,
+                      (2...8).contains(Int(bytes[pos])),
+                      let next = skipSubBlocks(pos + 1)
+                else { return false }
+                pos = next
+                frames += 1
+            } else {
+                return false
+            }
+        }
+        return false
+    }
+
+    private nonisolated static func isValidPNG(
+        _ data: Data
+    ) -> Bool {
+        let bytes = [UInt8](data)
+        guard bytes.count >= 8,
+              Array(bytes[0..<8]) == [
+                  0x89, 0x50, 0x4E, 0x47,
+                  0x0D, 0x0A, 0x1A, 0x0A]
+        else { return false }
+        var pos = 8
+        var seenIHDR = false
+        var seenIDAT = false
+        while pos + 12 <= bytes.count {
+            let length = Int(bytes[pos]) << 24
+                | Int(bytes[pos + 1]) << 16
+                | Int(bytes[pos + 2]) << 8
+                | Int(bytes[pos + 3])
+            guard length >= 0, length <= 64_000_000,
+                  pos + 12 + length <= bytes.count
+            else { return false }
+            let type = Array(bytes[(pos + 4)..<(pos + 8)])
+            guard type.allSatisfy({
+                (65...90).contains($0)
+                    || (97...122).contains($0)
+            }) else { return false }
+            let storedCRC = UInt32(bytes[pos + 8 + length]) << 24
+                | UInt32(bytes[pos + 9 + length]) << 16
+                | UInt32(bytes[pos + 10 + length]) << 8
+                | UInt32(bytes[pos + 11 + length])
+            guard crc32(Data(
+                bytes[(pos + 4)..<(pos + 8 + length)]))
+                == storedCRC
+            else { return false }
+            let typeName = String(
+                bytes: type, encoding: .ascii) ?? ""
+            if !seenIHDR {
+                guard typeName == "IHDR", length == 13
+                else { return false }
+                let width = Int(bytes[pos + 8]) << 24
+                    | Int(bytes[pos + 9]) << 16
+                    | Int(bytes[pos + 10]) << 8
+                    | Int(bytes[pos + 11])
+                let height = Int(bytes[pos + 12]) << 24
+                    | Int(bytes[pos + 13]) << 16
+                    | Int(bytes[pos + 14]) << 8
+                    | Int(bytes[pos + 15])
+                guard width > 0, height > 0,
+                      width <= 4096, height <= 4096
+                else { return false }
+                seenIHDR = true
+            } else if typeName == "IHDR" {
+                return false
+            }
+            if typeName == "IDAT" { seenIDAT = true }
+            pos += 12 + length
+            if typeName == "IEND" {
+                return length == 0 && seenIDAT
+                    && pos == bytes.count
+            }
+        }
+        return false
+    }
+
+    private nonisolated static func isValidBMP(
+        _ data: Data
+    ) -> Bool {
+        let bytes = [UInt8](data)
+        guard bytes.count >= 54,
+              bytes[0] == 0x42, bytes[1] == 0x4D
+        else { return false }
+        func u32(_ offset: Int) -> Int {
+            Int(bytes[offset])
+                | Int(bytes[offset + 1]) << 8
+                | Int(bytes[offset + 2]) << 16
+                | Int(bytes[offset + 3]) << 24
+        }
+        func i32(_ offset: Int) -> Int {
+            let value = u32(offset)
+            return value >= 0x8000_0000
+                ? value - 0x1_0000_0000 : value
+        }
+        let dataOffset = u32(10)
+        let dibSize = u32(14)
+        let width = i32(18)
+        let height = i32(22)
+        let planes = Int(bytes[26]) | Int(bytes[27]) << 8
+        let bpp = Int(bytes[28]) | Int(bytes[29]) << 8
+        let compression = u32(30)
+        guard dibSize >= 40, width > 0, height != 0,
+              width <= 4096, abs(height) <= 4096,
+              planes == 1,
+              [1, 4, 8, 16, 24, 32].contains(bpp),
+              compression == 0 || compression == 3,
+              dataOffset >= 14 + dibSize,
+              dataOffset < bytes.count
+        else { return false }
+        let rowBytes = ((bpp * width + 31) / 32) * 4
+        return dataOffset + rowBytes * abs(height)
+            <= bytes.count
+    }
+
+    private nonisolated static func isValidMP3(
+        _ data: Data
+    ) -> Bool {
+        let bytes = [UInt8](data)
+        var pos = 0
+        if bytes.count >= 10,
+           Array(bytes[0..<3]) == Array("ID3".utf8) {
+            guard (2...4).contains(Int(bytes[3])),
+                  bytes[6] < 0x80, bytes[7] < 0x80,
+                  bytes[8] < 0x80, bytes[9] < 0x80
+            else { return false }
+            let tagSize = Int(bytes[6]) << 21
+                | Int(bytes[7]) << 14
+                | Int(bytes[8]) << 7 | Int(bytes[9])
+            pos = 10 + tagSize
+            if bytes[3] == 4, bytes[5] & 0x10 != 0 {
+                guard pos + 10 <= bytes.count,
+                      Array(bytes[pos..<(pos + 3)])
+                          == Array("3DI".utf8)
+                else { return false }
+                pos += 10
+            }
+        }
+        var end = bytes.count
+        if end - pos > 128,
+           Array(bytes[(end - 128)..<(end - 125)])
+               == Array("TAG".utf8) {
+            end -= 128
+        }
+        let bitratesV1: [[Int]] = [
+            [32, 64, 96, 128, 160, 192, 224, 256,
+             288, 320, 352, 384, 416, 448],
+            [32, 48, 56, 64, 80, 96, 112, 128,
+             160, 192, 224, 256, 320, 384],
+            [32, 40, 48, 56, 64, 80, 96, 112,
+             128, 160, 192, 224, 256, 320],
+        ]
+        let bitratesV2: [[Int]] = [
+            [32, 48, 56, 64, 80, 96, 112, 128,
+             144, 160, 176, 192, 224, 256],
+            [8, 16, 24, 32, 40, 48, 56, 64,
+             80, 96, 112, 128, 144, 160],
+            [8, 16, 24, 32, 40, 48, 56, 64,
+             80, 96, 112, 128, 144, 160],
+        ]
+        var frames = 0
+        var streamParams: [Int]? = nil
+        while pos < end {
+            guard pos + 4 <= end else { return false }
+            let header = Int(bytes[pos]) << 24
+                | Int(bytes[pos + 1]) << 16
+                | Int(bytes[pos + 2]) << 8
+                | Int(bytes[pos + 3])
+            guard header >> 21 == 0x7FF else { return false }
+            let versionBits = (header >> 19) & 0x3
+            let layerBits = (header >> 17) & 0x3
+            let bitrateIndex = (header >> 12) & 0xF
+            let rateIndex = (header >> 10) & 0x3
+            let padding = (header >> 9) & 0x1
+            guard versionBits != 1, layerBits != 0,
+                  (1...14).contains(bitrateIndex),
+                  rateIndex < 3
+            else { return false }
+            let layer = 4 - layerBits
+            let rates: [Int]
+            switch versionBits {
+            case 3: rates = [44100, 48000, 32000]
+            case 2: rates = [22050, 24000, 16000]
+            default: rates = [11025, 12000, 8000]
+            }
+            let rate = rates[rateIndex]
+            let bitrate = (versionBits == 3
+                ? bitratesV1 : bitratesV2)[layer - 1][
+                    bitrateIndex - 1] * 1000
+            let params = [versionBits, layer, rate,
+                          (header >> 6) & 0x3]
+            if let streamParams, streamParams != params {
+                return false
+            }
+            streamParams = params
+            let frameSize: Int
+            if layer == 1 {
+                frameSize = (12 * bitrate / rate
+                    + padding) * 4
+            } else if layer == 3, versionBits != 3 {
+                frameSize = 72 * bitrate / rate + padding
+            } else {
+                frameSize = 144 * bitrate / rate + padding
+            }
+            guard frameSize >= 4, pos + frameSize <= end
+            else { return false }
+            pos += frameSize
+            frames += 1
+        }
+        return frames > 0 && pos == end
+    }
+
+    private nonisolated static func isValidMID(
+        _ data: Data
+    ) -> Bool {
+        let bytes = [UInt8](data)
+        guard bytes.count >= 14,
+              Array(bytes[0..<4]) == Array("MThd".utf8)
+        else { return false }
+        func u16be(_ offset: Int) -> Int {
+            Int(bytes[offset]) << 8 | Int(bytes[offset + 1])
+        }
+        func u32be(_ offset: Int) -> Int {
+            Int(bytes[offset]) << 24
+                | Int(bytes[offset + 1]) << 16
+                | Int(bytes[offset + 2]) << 8
+                | Int(bytes[offset + 3])
+        }
+        let headerLength = u32be(4)
+        guard headerLength >= 6,
+              8 + headerLength <= bytes.count
+        else { return false }
+        let format = u16be(8)
+        let trackCount = u16be(10)
+        let division = u16be(12)
+        guard format == 0 || format == 1,
+              trackCount > 0, division != 0,
+              format != 0 || trackCount == 1
+        else { return false }
+        var pos = 8 + headerLength
+        var tracks = 0
+        while pos < bytes.count {
+            guard pos + 8 <= bytes.count else {
+                return false
+            }
+            let length = u32be(pos + 4)
+            guard length >= 0,
+                  pos + 8 + length <= bytes.count
+            else { return false }
+            if Array(bytes[pos..<(pos + 4)])
+                == Array("MTrk".utf8) {
+                tracks += 1
+            }
+            pos += 8 + length
+        }
+        return pos == bytes.count && tracks == trackCount
     }
 
     private nonisolated static func readCapped(
@@ -3612,6 +3947,13 @@ enum SaveStore {
             // 소모하지 않는다(131회차 7번).
             if let existing = try? decode(url),
                sameState(existing, snapshot) {
+                // 138회차 5번: 같은 상태여도 경과 시간·
+                // 저장 시각은 갱신한다. 백업 세대는
+                // 소모하지 않는다.
+                try data.write(to: url, options: [.atomic])
+                cacheLock.lock()
+                cache[slot] = nil
+                cacheLock.unlock()
                 return true
             }
             // 덮어쓰기 전에 직전 저장을 백업으로 남긴다.
@@ -7040,8 +7382,10 @@ struct BoardView: View {
         if let graph,
            let existing = SaveStore.load(
                slot: saveSlot).snapshot,
-           existing.mapID == info.id,
-           existing.validationError(
+           // 138회차 6번: 다른 맵이어도 검증 실패 본
+           // 파일이 정상 백업을 덮지 않게 한다.
+           existing.mapID != info.id
+               || existing.validationError(
                currentGraph: graph,
                chessmanCatalog: store.chessmen(),
                cardCatalog: store.cardPool(),

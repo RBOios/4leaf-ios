@@ -18,10 +18,11 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from pack_dice import (check_zip_limits, pack, prune_prefix,
+from pack_dice import (assert_2x_matches_original,  # noqa: E402
+                       check_zip_limits, pack, prune_prefix,
                        read_4lpk, read_zip_entry,
                        replacement_summary, validate_gif,
-                       validate_png)  # noqa: E402
+                       validate_png)
 
 EXPECTED = (set(range(1, 64)) | set(range(101, 124))
             | set(range(125, 136)) | {507, 509})
@@ -94,6 +95,12 @@ def main():
             # (74회차).
             assert (gw, gh) == (56, 69), (number, gw, gh)
             validate_png(data, (gw * 2, gh * 2))
+            from PIL import Image
+            import io as _io
+            assert_2x_matches_original(
+                data,
+                Image.open(_io.BytesIO(gif)).convert("RGBA"),
+                f"CHM2X/chm_{number}.png")
             seen.add(number)
             items[f"CHM2X/chm_{number}.png"] = data
             added += 1
@@ -103,6 +110,16 @@ def main():
     # 이미 있으면 지우지 않는다(97회차).
     keep = {f"CHM2X/chm_{n}.png" for n in EXPECTED}
     if "CHM2X/chm_510.png" in items:
+        # 보존하는 chm_510도 치수·내용을 본다
+        # (135회차 11·13번).
+        validate_png(items["CHM2X/chm_510.png"], (112, 138))
+        from PIL import Image
+        import io as _io
+        assert_2x_matches_original(
+            items["CHM2X/chm_510.png"],
+            Image.open(_io.BytesIO(
+                items["CardData/chm_510.gif"])).convert("RGBA"),
+            "CHM2X/chm_510.png")
         keep.add("CHM2X/chm_510.png")
     removed = prune_prefix(items, "CHM2X/", keep)
     if removed:

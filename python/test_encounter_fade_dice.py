@@ -792,7 +792,8 @@ def test_peace_avoidance_log_before_tile():
         encoding="utf-8")
     land = engine.split("private mutating func land(player: Int) {", 1)[1]
     land = land.split("private mutating func afterLandMerge", 1)[0]
-    assert land.index("logPeaceAvoidanceIfNeeded(player: player)") < \
+    # 134회차 8번: 랜덤 타일 변환 뒤에 회피 로그를 낸다.
+    assert land.index("logPeaceAvoidanceIfNeeded(player: player)") > \
         land.index("var tile = tile(at: players[player].position)")
     assert "비둘기 효과로" in engine
     assert "의 Peace 효과로" in engine

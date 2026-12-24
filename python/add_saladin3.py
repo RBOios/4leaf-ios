@@ -100,7 +100,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 from add_veramod_awakened import (assert_frame_pixels_equal,
                                    encode_obs, put_cstring,
                                    load_pc_frames as _load_pc_frames)  # noqa: E402
-from pack_dice import (check_zip_limits, is_same_file,  # noqa: E402
+from pack_dice import (assert_preview_path_available,  # noqa: E402
+                       check_zip_limits, is_same_file,
                        pack, read_4lpk, read_zip_entry)
 from sprite_decode import decode_frame, parse_animations, parse_sprites  # noqa: E402
 
@@ -662,6 +663,7 @@ def main():
             Path(args.out).resolve() \
             and not is_same_file(args.preview, args.out), \
             "미리보기 경로가 출력 pak과 같음"
+        assert_preview_path_available(args.preview)
     source_frames = load_pc_frames(obs_path)
     emerges = emerge_frames(source_frames, gif_path)
     obs, frame_count, color_count = build_obs(

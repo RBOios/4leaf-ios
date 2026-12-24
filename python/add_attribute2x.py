@@ -20,11 +20,12 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from pack_dice import (check_zip_limits, pack, prune_prefix,
+from pack_dice import (assert_2x_matches_original,  # noqa: E402
+                       check_zip_limits, pack, prune_prefix,
                        read_4lpk, read_zip_entry,
                        replacement_summary, validate_gif,
-                       validate_png)  # noqa: E402
-from sprite_decode import parse_sprites  # noqa: E402
+                       validate_png)
+from sprite_decode import decode_frame, parse_sprites  # noqa: E402
 
 PATTERNS = [
     (re.compile(
@@ -123,6 +124,33 @@ def main():
             expected = (ow * 2, oh * 2)
             data = read_zip_entry(z, name)
             validate_png(data, expected)
+            # 내용 대조(135회차 13번). GIF 행은 배경색을
+            # 투명으로 바꿔 PNG와 같은 기준으로 본다.
+            from PIL import Image
+            import io as _io
+            if index < 2:
+                source = Image.open(_io.BytesIO(items[
+                    "Gif/Attribute.gif" if index == 0
+                    else "Room/attribute1.gif"])).convert("RGBA")
+                row = source.crop(
+                    (0, frame * oh, ow, (frame + 1) * oh))
+                pixels = row.load()
+                background = max(
+                    row.getcolors(row.width * row.height),
+                    key=lambda item: item[0])[1]
+                for y in range(row.height):
+                    for x in range(row.width):
+                        if pixels[x, y] == background:
+                            pixels[x, y] = (0, 0, 0, 0)
+                original_image = row
+            else:
+                original_image = Image.frombytes(
+                    "RGBA", (ow, oh),
+                    decode_frame(obs[0].frames[frame],
+                                 obs[0].palette))
+            assert_2x_matches_original(
+                data, original_image,
+                entry_format.format(frame))
             seen[index].add(frame)
             items[entry_format.format(frame)] = data
             added += 1
