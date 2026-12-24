@@ -47,15 +47,20 @@ def test_phone_ui_scale() -> None:
     # 보라색 공간이 길게 남지 않는다
     assert "let panelHeight = cardHeight * CGFloat(players.count)" in src
     assert "height: panelHeight" in src
-    # 하단 패널 이음새 검은 모서리는 위쪽만 덮는다.
-    # 전체 높이를 잘라 늘이면 셀렉터 아이콘 열과
-    # 미니맵 탭 배경이 어긋나 잘려 보인다.
+    # 하단 패널 이음새 모서리는 늘인 조각이 아니라
+    # 아주 짙은 남색 단색으로 채워 메운다. 전체
+    # 높이를 잘라 늘이면 셀렉터 아이콘 열과 미니맵
+    # 탭 배경이 어긋나 잘려 보인다.
     assert "phoneUIScale > 1 ? 174 : 188" not in src
     assert "width: 158, height: 152" not in src
-    assert "CGRect(x: 148, y: 0," in src
-    assert "CGRect(x: 25, y: 0," in src
-    assert "CGRect(x: 12, y: 0," in src
-    assert "CGRect(x: 382, y: 0," in src
+    assert "CGRect(x: 148, y: 0," not in src
+    assert "CGRect(x: 382, y: 0," not in src
+    assert src.count("DiceTheme.seamFill") >= 6
+    assert ".frame(width: 10, height: 15)" in src
+    assert ".frame(width: 25, height: 24)" in src
+    # 채팅 가운데는 균일한 열(x 195~196)만 늘린다.
+    assert "CGRect(x: 195, y: 0," in src
+    assert "width: 2, height: 152" in src
     # 채팅 틀 HStack의 frame/clipped는 모서리 덮개 if
     # 블록보다 앞에 붙어야 한다. if 블록 뒤에 붙이면
     # ViewBuilder에서 컴파일 오류가 난다(빌드 #160).
