@@ -834,9 +834,11 @@ def test_avatar_back_pillar_and_original_rules():
     engine = _swift_source("GameEngine.swift")
     if app is None or engine is None:
         return
-    # avatarBack은 열 전체 기둥 배경이다.
+    # avatarBack은 아바타 카드가 있는 높이까지만 깔아
+    # 아래 빈 보라색 공간이 길게 남지 않는다.
     assert app.count('entry: "IMG/avatarBack.bmp"') == 1
-    assert "frame(width: 96 * phoneUIScale, height: boardHeight)" in app
+    assert "height: panelHeight" in app
+    assert "let panelHeight = cardHeight * CGFloat(players.count)" in app
     # 치비 아바타(OBS 1187)는 전부 왼쪽을 보는 방향이라
     # 왼쪽 열(1P·3P…)만 거울상으로 뒤집어 양쪽이 서로
     # 마주본다(avatar-panels.png, 2026-12-21 사용자 지적).
@@ -1049,7 +1051,8 @@ def test_stage_fits_device_resolution_and_keeper_image():
     # 퍼지므로 균일한 가운데 구간(x 188~204)만 늘리는
     # 3조각으로 채우고, 내용도 넓어진 폭 전체를 쓴다.
     assert ".frame(width: 406, height: height" not in chat
-    assert "phoneUIScale > 1 ? 174 : 188" in chat
+    assert "crop: CGRect(x: 0, y: 0," in chat
+    assert "CGRect(x: 382, y: 0," in chat
     assert "crop: CGRect(x: 188, y: 0," in chat
     assert "x: 204, y: 0," in chat
     assert ".frame(width: 188, height: height)" in chat

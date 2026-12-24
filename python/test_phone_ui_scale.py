@@ -39,14 +39,23 @@ def test_phone_ui_scale() -> None:
     assert "183 * phoneUIScale" in src
     # 아바타 카드 높이는 인원수에 맞춰 주고, 좁으면
     # 아바타만 줄여 얼굴이 이름 바에 가려지지 않는다
-    assert "104.5 * phoneUIScale" in src
+    assert "105 * phoneUIScale" in src
     assert "max(players.count, 1)" in src
     assert "let avatarScale = min(" in src
     assert "(height - 13 * phoneUIScale) / 92" in src
-    # 하단 패널 이음새 검은 모서리 크롭(스마트폰만)
-    assert "phoneUIScale > 1 ? 174 : 188" in src
-    assert "width: 158, height: 152" in src
-    assert "CGRect(x: 20, y: 0" in src
+    # 아바타 박스 배경은 카드 높이만큼만 깔아 아래 빈
+    # 보라색 공간이 길게 남지 않는다
+    assert "let panelHeight = cardHeight * CGFloat(players.count)" in src
+    assert "height: panelHeight" in src
+    # 하단 패널 이음새 검은 모서리는 위쪽만 덮는다.
+    # 전체 높이를 잘라 늘이면 셀렉터 아이콘 열과
+    # 미니맵 탭 배경이 어긋나 잘려 보인다.
+    assert "phoneUIScale > 1 ? 174 : 188" not in src
+    assert "width: 158, height: 152" not in src
+    assert "CGRect(x: 148, y: 0," in src
+    assert "CGRect(x: 25, y: 0," in src
+    assert "CGRect(x: 12, y: 0," in src
+    assert "CGRect(x: 382, y: 0," in src
     # 보드 타일·카메라 기본 배율은 그대로
     assert "private let defaultCameraScale: CGFloat = 1.25" in src
 
