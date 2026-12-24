@@ -56,6 +56,14 @@ def test_phone_ui_scale() -> None:
     assert "CGRect(x: 25, y: 0," in src
     assert "CGRect(x: 12, y: 0," in src
     assert "CGRect(x: 382, y: 0," in src
+    # 채팅 틀 HStack의 frame/clipped는 모서리 덮개 if
+    # 블록보다 앞에 붙어야 한다. if 블록 뒤에 붙이면
+    # ViewBuilder에서 컴파일 오류가 난다(빌드 #160).
+    assert (".frame(width: 202, height: height)\n"
+            "            }\n"
+            "            .frame(width: width, height: height)\n"
+            "            .clipped()") in src
+    assert ".allowsHitTesting(false)\n            }\n            ." not in src
     # 보드 타일·카메라 기본 배율은 그대로
     assert "private let defaultCameraScale: CGFloat = 1.25" in src
 
