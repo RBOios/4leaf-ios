@@ -37,6 +37,16 @@ def test_phone_ui_scale() -> None:
     # 양옆 기둥·손패·ROLL도 같은 배율
     assert "96 * phoneUIScale" in src
     assert "183 * phoneUIScale" in src
+    # 아바타 카드 높이는 인원수에 맞춰 주고, 좁으면
+    # 아바타만 줄여 얼굴이 이름 바에 가려지지 않는다
+    assert "104.5 * phoneUIScale" in src
+    assert "max(players.count, 1)" in src
+    assert "let avatarScale = min(" in src
+    assert "(height - 13 * phoneUIScale) / 92" in src
+    # 하단 패널 이음새 검은 모서리 크롭(스마트폰만)
+    assert "phoneUIScale > 1 ? 174 : 188" in src
+    assert "width: 158, height: 152" in src
+    assert "CGRect(x: 20, y: 0" in src
     # 보드 타일·카메라 기본 배율은 그대로
     assert "private let defaultCameraScale: CGFloat = 1.25" in src
 

@@ -6320,7 +6320,10 @@ struct BoardView: View {
                        alignment: .topLeading)
         }
         .frame(width: stageWidth, height: panelHeight)
-        .background(DiceTheme.panelDark)
+        // 스마트폰에서는 이음새 뒤 배경이 검게 보이지
+        // 않게 패널 보라색으로 깐다.
+        .background(phoneUIScale > 1
+                    ? DiceTheme.panel : DiceTheme.panelDark)
         .clipped()
     }
 
@@ -6346,10 +6349,16 @@ struct BoardView: View {
             // 원본 크기 그대로라 모서리·모두/동맹·아래
             // 입력 바 양끝이 찌그러지지 않는다.
             HStack(spacing: 0) {
+                // 스마트폰 확대 시 원본 모서리의 어두운
+                // 픽셀(31,41,75)이 이음새에 검게 보인다.
+                // 왼쪽 14px·오른쪽 14px 모서리를 잘라
+                // 늘여 검은 부분을 없앤다(태블릿은 원본).
                 DiceResourceImage(
                     entry: "IMG/chatwnd.bmp",
-                    crop: CGRect(x: 0, y: 0,
-                                 width: 188, height: 152))
+                    crop: CGRect(
+                        x: phoneUIScale > 1 ? 14 : 0, y: 0,
+                        width: phoneUIScale > 1 ? 174 : 188,
+                        height: 152))
                     .frame(width: 188, height: height)
                 DiceResourceImage(
                     entry: "IMG/chatwnd.bmp",
@@ -6359,8 +6368,10 @@ struct BoardView: View {
                            height: height)
                 DiceResourceImage(
                     entry: "IMG/chatwnd.bmp",
-                    crop: CGRect(x: 204, y: 0,
-                                 width: 202, height: 152))
+                    crop: CGRect(
+                        x: 204, y: 0,
+                        width: phoneUIScale > 1 ? 188 : 202,
+                        height: 152))
                     .frame(width: 202, height: height)
             }
             .frame(width: width, height: height)
@@ -6569,8 +6580,21 @@ struct BoardView: View {
                 .clipped()
             VStack(spacing: 0) {
                 ForEach(players) { player in
-                    playerCard(engine, player: player,
-                               height: boardHeight / 4)
+                    // 스마트폰은 하단 패널이 커져 보드
+                    // 높이가 줄었다. 카드 높이를 무조건
+                    // boardHeight/4로 나누면 아바타 틀
+                    // (92*phoneUIScale)이 카드보다 커져
+                    // 얼굴 아래가 이름 바에 가려진다
+                    // (2026-12-24 실기기 사진). 인원이
+                    // 적으면 원본 카드 높이 104.5에
+                    // 배율을 곱한 만큼 주고, 많으면
+                    // 보드 높이를 인원수로 나눈다.
+                    playerCard(
+                        engine, player: player,
+                        height: min(
+                            104.5 * phoneUIScale,
+                            boardHeight / CGFloat(
+                                max(players.count, 1))))
                 }
                 Spacer(minLength: 0)
             }
@@ -6621,12 +6645,20 @@ struct BoardView: View {
                             height: CGFloat) -> some View {
         let isCurrent = engine.currentPlayer == player.id
             || engine.winner == player.id
+        // 카드 높이가 아바타 틀+이름 바보다 작으면
+        // (스마트폰 4명 열) 아바타만 그만큼 줄여
+        // 얼굴이 이름 바에 가려지지 않게 한다.
+        let avatarScale = min(
+            phoneUIScale,
+            max(0.5, (height - 13 * phoneUIScale) / 92))
         ZStack(alignment: .topLeading) {
             // 원본 아바타 틀(avatar.spr 프레임 31, 92x92).
             DiceResourceImage(entry: "IMG/avatar.spr", frame: 31)
-                .frame(width: 92 * phoneUIScale,
-                       height: 92 * phoneUIScale)
-                .offset(x: 2 * phoneUIScale, y: 0)
+                .frame(width: 92 * avatarScale,
+                       height: 92 * avatarScale)
+                .offset(
+                    x: (96 * phoneUIScale
+                        - 92 * avatarScale) / 2, y: 0)
             // 치비 머리(OBS 1187, 아바타 순서와 같은
             // 14종)를 틀 안에 원본 크기로 둔다. 없으면
             // SAva/초상/OBS로 폴백한다.
@@ -6687,10 +6719,10 @@ struct BoardView: View {
             // 2026-12-21 사용자 지적). 배지·이름 바는
             // 뒤집지 않는다.
             .scaleEffect(x: (player.id % 2 == 0 ? -1 : 1)
-                             * phoneUIScale,
-                         y: phoneUIScale)
+                             * avatarScale,
+                         y: avatarScale)
             .frame(width: 96 * phoneUIScale,
-                   height: 92 * phoneUIScale,
+                   height: 92 * avatarScale,
                    alignment: .center)
             // 1P~8P 배지와 CL 배지는 원본 크기 그대로다.
             VStack(alignment: .leading, spacing: 0) {
@@ -6732,14 +6764,15 @@ struct BoardView: View {
             }
             .padding(.leading, 4)
             .padding(.top, 4)
-            .scaleEffect(phoneUIScale, anchor: .topLeading)
+            .scaleEffect(avatarScale, anchor: .topLeading)
             // 색 점(avatar.spr 프레임 23~30).
             DiceResourceImage(entry: "IMG/avatar.spr",
                               frame: 23 + player.id)
-                .frame(width: 8 * phoneUIScale,
-                       height: 8 * phoneUIScale)
-                .offset(x: 84 * phoneUIScale,
-                        y: 4 * phoneUIScale)
+                .frame(width: 8 * avatarScale,
+                       height: 8 * avatarScale)
+                .offset(x: 96 * phoneUIScale
+                            - 12 * avatarScale,
+                        y: 4 * avatarScale)
             // 이름 색 바(avatar.spr #15~22, 88x13 원본).
             ZStack {
                 DiceResourceImage(entry: "IMG/avatar.spr",
@@ -6884,7 +6917,12 @@ struct BoardView: View {
     private func minimapView(height: CGFloat) -> some View {
         ZStack {
             DiceTheme.panelDark
-            DiceResourceImage(entry: "IMG/minimap.bmp")
+            DiceResourceImage(
+                entry: "IMG/minimap.bmp",
+                crop: phoneUIScale > 1
+                    ? CGRect(x: 0, y: 0,
+                             width: 158, height: 152)
+                    : nil)
                 .frame(width: 172, height: height)
                 .clipped()
             if store.uiImage(entry: "IMG/minimap.bmp") == nil {
@@ -7054,7 +7092,12 @@ struct BoardView: View {
     private func selectorPanel(height: CGFloat) -> some View {
         ZStack(alignment: .topLeading) {
             DiceTheme.panelDark
-            DiceResourceImage(entry: "IMG/selector.bmp")
+            DiceResourceImage(
+                entry: "IMG/selector.bmp",
+                crop: phoneUIScale > 1
+                    ? CGRect(x: 20, y: 0,
+                             width: 202, height: 152)
+                    : nil)
                 .frame(width: 222, height: height)
                 .clipped()
             if store.uiImage(entry: "IMG/selector.bmp") == nil {

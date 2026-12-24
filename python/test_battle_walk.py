@@ -843,7 +843,7 @@ def test_avatar_back_pillar_and_original_rules():
     card = app.split("private func playerCard")[1].split(
         "private func")[0]
     assert ".scaleEffect(x: (player.id % 2 == 0 ? -1 : 1)" in card
-    assert "y: phoneUIScale)" in card
+    assert "y: avatarScale)" in card
     # 게이지는 일반 전진만, 카드 이동은 차지 않는다.
     assert "chargesGauge: false" in engine
     assert "pendingStepGaugeCharge = chargesGauge" in engine
@@ -1049,9 +1049,9 @@ def test_stage_fits_device_resolution_and_keeper_image():
     # 퍼지므로 균일한 가운데 구간(x 188~204)만 늘리는
     # 3조각으로 채우고, 내용도 넓어진 폭 전체를 쓴다.
     assert ".frame(width: 406, height: height" not in chat
-    assert "crop: CGRect(x: 0, y: 0," in chat
+    assert "phoneUIScale > 1 ? 174 : 188" in chat
     assert "crop: CGRect(x: 188, y: 0," in chat
-    assert "crop: CGRect(x: 204, y: 0," in chat
+    assert "x: 204, y: 0," in chat
     assert ".frame(width: 188, height: height)" in chat
     assert ".frame(width: max(16, width - 390)," in chat
     assert ".frame(width: 202, height: height)" in chat
