@@ -1652,7 +1652,7 @@ final class ArchiveStore: ObservableObject {
         restoreBookmark()
     }
 
-    func load(url: URL) {
+    func load(url: URL, fallbackToCachedCopy: Bool = false) {
         // 무거운 읽기·압축 해제·CRC 검증은 메인 액터
         // 밖에서 하고 결과 적용만 메인에서 한다(100회차).
         // 세대 카운터로 오래된 불러오기 결과를 버린다.
@@ -1669,8 +1669,21 @@ final class ArchiveStore: ObservableObject {
                 case .success(let loaded):
                     self.applyLoadedArchive(
                         loaded.archive, maps: loaded.maps,
-                        url: url)
+                        url: url, bookmark: loaded.bookmark)
                 case .failure(let error):
+                    // 북마크 복원이 실패하면 앱 안에 남긴
+                    // 복사본으로 자동 불러오기를 이어간다.
+                    if fallbackToCachedCopy,
+                       let cached = Self.cachedPakURL(),
+                       cached != url,
+                       FileManager.default.fileExists(
+                           atPath: cached.path) {
+                        GameLogStore.record(
+                            "dice.pak 북마크 파일 불러오기 실패, "
+                                + "앱 안 복사본으로 복원")
+                        self.load(url: cached)
+                        return
+                    }
                     self.errorMessage =
                         (error as? LocalizedError)?
                             .errorDescription
@@ -1684,9 +1697,19 @@ final class ArchiveStore: ObservableObject {
         }
     }
 
+    // 검증 통과한 dice.pak을 앱 안에 남겨 두는 자리.
+    // 북마크가 깨져도 재실행 때 이 복사본으로 연다.
+    private nonisolated static func cachedPakURL() -> URL? {
+        guard let base = FileManager.default.urls(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask).first else { return nil }
+        return base.appendingPathComponent("dice.pak")
+    }
+
     private nonisolated static func loadArchive(
         url: URL
-    ) throws -> (archive: DiceArchive, maps: [MapInfo]) {
+    ) throws -> (archive: DiceArchive, maps: [MapInfo],
+                 bookmark: Data?) {
         let accessed = url.startAccessingSecurityScopedResource()
         defer {
             if accessed {
@@ -1807,7 +1830,30 @@ final class ArchiveStore: ObservableObject {
             let data = try archive.entryData(name)
             try validateEntryContent(name: name, data: data)
         }
-        return (archive, maps)
+        // 북마크는 보안 범위 접근이 켜져 있는 동안
+        // 만들어야 한다. 접근을 끊은 뒤 만들면 다음
+        // 실행 때 파일을 찾지 못한다. 아마가미·
+        // 악튜러스도 접근 중에 북마크를 만든다.
+        let bookmark = try? url.bookmarkData(
+            options: [], includingResourceValuesForKeys: nil,
+            relativeTo: nil)
+        // 검증 통과한 파일은 앱 안에도 복사해 둔다.
+        // 북마크 복원이 깨져도 재실행 때 이 복사본으로
+        // 자동 불러오기가 이어진다. 복사본 자체를
+        // 불러온 경우에는 다시 쓰지 않는다.
+        if let cached = cachedPakURL(), cached != url {
+            do {
+                try FileManager.default.createDirectory(
+                    at: cached.deletingLastPathComponent(),
+                    withIntermediateDirectories: true)
+                try data.write(to: cached, options: .atomic)
+            } catch {
+                GameLogStore.record(
+                    "dice.pak 앱 안 복사 실패: "
+                        + error.localizedDescription)
+            }
+        }
+        return (archive, maps, bookmark)
     }
 
     // 불러오기 내용 검증(122회차 16번). 앱이 읽는
@@ -2213,7 +2259,8 @@ final class ArchiveStore: ObservableObject {
     }
 
     private func applyLoadedArchive(
-        _ archive: DiceArchive, maps: [MapInfo], url: URL
+        _ archive: DiceArchive, maps: [MapInfo], url: URL,
+        bookmark: Data?
     ) {
         // 검증 통과 뒤에야 옛 캐시를 비우고 교체한다.
         self.imageCache = [:]
@@ -2244,7 +2291,19 @@ final class ArchiveStore: ObservableObject {
         self.audio.playMenuBGM()
         self.maps = maps
         self.errorMessage = nil
-        saveBookmark(url: url)
+        // 접근 중에 만든 북마크를 그대로 저장한다.
+        // 없을 때만 접근을 다시 켜서 만들어 본다.
+        // 앱 안 복사본으로 연 경우에는 원래 파일
+        // 북마크를 복사본 북마크로 덮지 않는다.
+        if url == Self.cachedPakURL() {
+            bookmarkWarning = nil
+        } else if let bookmark {
+            UserDefaults.standard.set(
+                bookmark, forKey: bookmarkKey)
+            bookmarkWarning = nil
+        } else {
+            saveBookmark(url: url)
+        }
         GameLogStore.record(
             "dice.pak 불러옴: \(archive.fileName) "
                 + "항목 \(archive.entryCount)개 "
@@ -3180,6 +3239,14 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
     }
 
     private func saveBookmark(url: URL) {
+        // 보안 범위 접근을 켠 상태에서 북마크를 만든다.
+        // 끈 상태로 만들면 다음 실행 때 찾지 못한다.
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer {
+            if accessed {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
         if let bookmark = try? url.bookmarkData(
             options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
             UserDefaults.standard.set(bookmark, forKey: bookmarkKey)
@@ -3191,20 +3258,39 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
     }
 
     private func restoreBookmark() {
-        guard let bookmark = UserDefaults.standard.data(forKey: bookmarkKey) else { return }
+        guard let bookmark = UserDefaults.standard.data(
+            forKey: bookmarkKey) else {
+            // 북마크가 없어도 앱 안 복사본이 있으면 연다.
+            if let cached = Self.cachedPakURL(),
+               FileManager.default.fileExists(
+                   atPath: cached.path) {
+                load(url: cached)
+            }
+            return
+        }
         var stale = false
         guard let url = try? URL(
             resolvingBookmarkData: bookmark, options: [.withoutUI],
             relativeTo: nil, bookmarkDataIsStale: &stale)
         else {
+            // 북마크가 깨졌으면 앱 안 복사본으로 연다.
+            if let cached = Self.cachedPakURL(),
+               FileManager.default.fileExists(
+                   atPath: cached.path) {
+                GameLogStore.record(
+                    "dice.pak 북마크 복원 실패, "
+                        + "앱 안 복사본으로 복원")
+                load(url: cached)
+                return
+            }
             errorMessage = "이전에 불러온 dice.pak을 찾지 못했어. 파일이 이동·삭제됐으면 다시 불러와줘."
             GameLogStore.record("dice.pak 북마크 복원 실패")
             return
         }
         // 불러오기가 비동기라 stale 북마크는 성공 시
-        // saveBookmark가 새로 저장한다(100회차).
+        // 접근 중에 만든 새 북마크로 교체된다(100회차).
         _ = stale
-        load(url: url)
+        load(url: url, fallbackToCachedCopy: true)
     }
 }
 
