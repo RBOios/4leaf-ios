@@ -590,11 +590,16 @@ def test_battle_facing():
         # 전투 전체 세로 위치는 원본 800x600에서 상단
         # 바 30을 뺀 보드 기준이다. BATTLE 55, 합계
         # 110, 체스맨/대좌 247/292, ROLL 384다.
-        assert ".position(x: boardSize.width / 2, y: 55)" in swift
-        assert "y: 110)" in swift
-        assert "y: 247)" in swift
-        assert ".position(x: boardSize.width / 2, y: 292)" in swift
-        assert ".position(x: boardSize.width / 2, y: 384)" in swift
+        # 스마트폰에서만 머리글 -20, 아래 연출 -35,
+        # ROLL -47, ROLL 위 주사위 -49로 올려 하단
+        # 패널에 가리지 않게 한다. 태블릿은 오프셋
+        # 0이라 원본 좌표 그대로다.
+        assert "y: 55 + battleHeaderYOffset" in swift
+        assert "y: 110 + battleHeaderYOffset" in swift
+        assert "y: 247 + battleLowerYOffset" in swift
+        assert "y: 292 + battleLowerYOffset" in swift
+        assert "y: 384 + battleRollYOffset" in swift
+        assert "y: 341 + battleRollDieYOffset" in swift
         # ROLL 주사위는 첫 등장부터 최종 높이 y 341에
         # 나타난다(48회차 영상 정정, 낙하 없음).
         assert "341 - 42" not in swift
@@ -1050,11 +1055,11 @@ def test_stage_fits_device_resolution_and_keeper_image():
     # 실기기 사진). 틀 전체를 늘이면 모두/동맹 글자까지
     # 퍼지므로 균일한 가운데 열(x 195~196)만 늘리는
     # 3조각으로 채우고, 내용도 넓어진 폭 전체를 쓴다.
-    # 모서리 이음새는 단색으로 채운다.
+    # 모서리 이음새에는 단색 덮개를 넣지 않는다.
     assert ".frame(width: 406, height: height" not in chat
     assert "crop: CGRect(x: 0, y: 0," in chat
     assert "CGRect(x: 382, y: 0," not in chat
-    assert "DiceTheme.seamFill" in chat
+    assert "DiceTheme.seamFill" not in chat
     assert "crop: CGRect(x: 195, y: 0," in chat
     assert "x: 204, y: 0," in chat
     assert ".frame(width: 188, height: height)" in chat
