@@ -6349,16 +6349,10 @@ struct BoardView: View {
             // 원본 크기 그대로라 모서리·모두/동맹·아래
             // 입력 바 양끝이 찌그러지지 않는다.
             HStack(spacing: 0) {
-                // 스마트폰 확대 시 원본 모서리의 어두운
-                // 픽셀(31,41,75)이 이음새에 검게 보인다.
-                // 왼쪽 14px·오른쪽 14px 모서리를 잘라
-                // 늘여 검은 부분을 없앤다(태블릿은 원본).
                 DiceResourceImage(
                     entry: "IMG/chatwnd.bmp",
-                    crop: CGRect(
-                        x: phoneUIScale > 1 ? 14 : 0, y: 0,
-                        width: phoneUIScale > 1 ? 174 : 188,
-                        height: 152))
+                    crop: CGRect(x: 0, y: 0,
+                                 width: 188, height: 152))
                     .frame(width: 188, height: height)
                 DiceResourceImage(
                     entry: "IMG/chatwnd.bmp",
@@ -6368,11 +6362,30 @@ struct BoardView: View {
                            height: height)
                 DiceResourceImage(
                     entry: "IMG/chatwnd.bmp",
-                    crop: CGRect(
-                        x: 204, y: 0,
-                        width: phoneUIScale > 1 ? 188 : 202,
-                        height: 152))
+                    crop: CGRect(x: 204, y: 0,
+                                 width: 202, height: 152))
                     .frame(width: 202, height: height)
+            }
+            // 스마트폰 확대 시 원본 위쪽 모서리의 어두운
+            // 픽셀(chatwnd.bmp x0~11/x394~405, y0~23)이
+            // 이음새에 검게 보인다. 전체 높이를 잘라
+            // 늘이면 모두/동맹·입력 바 위치가 어긋나므로,
+            // 모서리 바로 안쪽 그라데이션을 늘인 조각으로
+            // 위쪽 모서리만 덮는다(태블릿은 원본).
+            if phoneUIScale > 1 {
+                DiceResourceImage(
+                    entry: "IMG/chatwnd.bmp",
+                    crop: CGRect(x: 12, y: 0,
+                                 width: 12, height: 24))
+                    .frame(width: 12, height: 24)
+                    .allowsHitTesting(false)
+                DiceResourceImage(
+                    entry: "IMG/chatwnd.bmp",
+                    crop: CGRect(x: 382, y: 0,
+                                 width: 12, height: 24))
+                    .frame(width: 12, height: 24)
+                    .offset(x: width - 12)
+                    .allowsHitTesting(false)
             }
             .frame(width: width, height: height)
             .clipped()
@@ -6559,47 +6572,48 @@ struct BoardView: View {
 
 
     // 원작 보드 화면처럼 홀수 플레이어는 왼쪽, 짝수는 오른쪽에
-    // 세운다. 열 폭 96, 카드 높이 104.5(보드 418/4)로 사진
-    // 비율을 고정한다. 인원이 적으면 위에서부터 채우고 아래는
-    // 지형이 그대로 보인다.
+    // 세운다. 열 폭 96, 카드 높이는 아바타 틀 92 + 이름 바
+    // 13 = 105에 배율을 곱한 값으로 딱 맞춘다. 박스 배경도
+    // 카드가 있는 만큼만 깔고, 아래 빈 보라색 공간이 길게
+    // 남지 않게 지형이 그대로 보이게 한다
+    // (2026-12-24 사용자 지적).
     @ViewBuilder
     private func playerSidePanel(_ engine: GameEngine,
                                  side: Int,
                                  boardHeight: CGFloat) -> some View {
         let players = engine.players.filter { $0.id % 2 == side }
+        // 스마트폰은 하단 패널이 커져 보드 높이가
+        // 줄었다. 카드 높이를 무조건 boardHeight/4로
+        // 나누면 아바타 틀(92*phoneUIScale)이 카드보다
+        // 커져 얼굴 아래가 이름 바에 가려진다
+        // (2026-12-24 실기기 사진). 인원이 적으면
+        // 아바타+이름 바 높이만큼 주고, 많으면 보드
+        // 높이를 인원수로 나눈다.
+        let cardHeight = min(
+            105 * phoneUIScale,
+            boardHeight / CGFloat(max(players.count, 1)))
+        let panelHeight = cardHeight * CGFloat(players.count)
         // 원본 avatarBack.bmp(96x96)는 파란 그라데이션
-        // 기둥 텍스처다. 카드마다 늘이지 않고 열 전체
-        // 아래까지 깔아, 아바타 밑 부분이 참고 사진
-        // avatar-panel.png처럼 파란 기둥으로 이어진다.
+        // 기둥 텍스처다. 카드마다 늘이지 않고 카드가
+        // 있는 높이까지만 깐다.
         ZStack(alignment: .top) {
             DiceTheme.panelDark
+                .frame(width: 96 * phoneUIScale,
+                       height: panelHeight)
             DiceResourceImage(entry: "IMG/avatarBack.bmp")
                 .scaledToFill()
                 .frame(width: 96 * phoneUIScale,
-                       height: boardHeight)
+                       height: panelHeight)
                 .clipped()
             VStack(spacing: 0) {
                 ForEach(players) { player in
-                    // 스마트폰은 하단 패널이 커져 보드
-                    // 높이가 줄었다. 카드 높이를 무조건
-                    // boardHeight/4로 나누면 아바타 틀
-                    // (92*phoneUIScale)이 카드보다 커져
-                    // 얼굴 아래가 이름 바에 가려진다
-                    // (2026-12-24 실기기 사진). 인원이
-                    // 적으면 원본 카드 높이 104.5에
-                    // 배율을 곱한 만큼 주고, 많으면
-                    // 보드 높이를 인원수로 나눈다.
-                    playerCard(
-                        engine, player: player,
-                        height: min(
-                            104.5 * phoneUIScale,
-                            boardHeight / CGFloat(
-                                max(players.count, 1))))
+                    playerCard(engine, player: player,
+                               height: cardHeight)
                 }
-                Spacer(minLength: 0)
             }
         }
-        .frame(width: 96 * phoneUIScale, height: boardHeight)
+        .frame(width: 96 * phoneUIScale, height: boardHeight,
+               alignment: .top)
         .clipped()
     }
 
@@ -6917,14 +6931,25 @@ struct BoardView: View {
     private func minimapView(height: CGFloat) -> some View {
         ZStack {
             DiceTheme.panelDark
-            DiceResourceImage(
-                entry: "IMG/minimap.bmp",
-                crop: phoneUIScale > 1
-                    ? CGRect(x: 0, y: 0,
-                             width: 158, height: 152)
-                    : nil)
+            DiceResourceImage(entry: "IMG/minimap.bmp")
                 .frame(width: 172, height: height)
                 .clipped()
+            // 스마트폰 확대 시 원본 오른쪽 위 모서리의
+            // 어두운 픽셀(minimap.bmp x162~171, y0~14)이
+            // 이음새에 검게 보인다. 전체 폭을 잘라
+            // 늘이면 미니맵/체스맨정보 탭 배경이 탭
+            // 그림(75x20 두 개)과 어긋나 글자가 잘려
+            // 보이므로, 모서리 바로 왼쪽 그라데이션을
+            // 늘인 조각으로 위쪽 모서리만 덮는다.
+            if phoneUIScale > 1 {
+                DiceResourceImage(
+                    entry: "IMG/minimap.bmp",
+                    crop: CGRect(x: 148, y: 0,
+                                 width: 14, height: 15))
+                    .frame(width: 10, height: 15)
+                    .offset(x: 81, y: -68.5)
+                    .allowsHitTesting(false)
+            }
             if store.uiImage(entry: "IMG/minimap.bmp") == nil {
                 VStack(spacing: 0) {
                     HStack(spacing: 0) {
@@ -7092,14 +7117,24 @@ struct BoardView: View {
     private func selectorPanel(height: CGFloat) -> some View {
         ZStack(alignment: .topLeading) {
             DiceTheme.panelDark
-            DiceResourceImage(
-                entry: "IMG/selector.bmp",
-                crop: phoneUIScale > 1
-                    ? CGRect(x: 20, y: 0,
-                             width: 202, height: 152)
-                    : nil)
+            DiceResourceImage(entry: "IMG/selector.bmp")
                 .frame(width: 222, height: height)
                 .clipped()
+            // 스마트폰 확대 시 원본 왼쪽 위 모서리의
+            // 어두운 픽셀(selector.bmp x0~24, y0~24)이
+            // 이음새에 검게 보인다. 왼쪽 20px를 전체
+            // 높이로 잘라 늘이면 y24 아래 아이콘 열
+            // 왼쪽이 잘려 채팅 패널에 덮인 것처럼
+            // 보이므로, 모서리 바로 오른쪽 그라데이션을
+            // 늘인 조각으로 위쪽 모서리만 덮는다.
+            if phoneUIScale > 1 {
+                DiceResourceImage(
+                    entry: "IMG/selector.bmp",
+                    crop: CGRect(x: 25, y: 0,
+                                 width: 25, height: 24))
+                    .frame(width: 25, height: 24)
+                    .allowsHitTesting(false)
+            }
             if store.uiImage(entry: "IMG/selector.bmp") == nil {
                 Rectangle().stroke(DiceTheme.panelLight.opacity(0.7),
                                    lineWidth: 1)
