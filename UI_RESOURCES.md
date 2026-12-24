@@ -779,9 +779,13 @@ dice.pak 안 원본 OBS에 있고 앱이 직접 쓴다.
   슬롯 14가 없으면 대기 앞모습, 그래도 없으면 초상으로
   폴백한다. 실기기 사진에서 제단만 보이고 멤버가 없던
   문제의 수정이다.
-- dice.pak 필수 자원 검사는 맵별 DMP/DMO/MVE, BGM
-  00~06(mp3 또는 mid), Gif/Room/Dialog/BNR/Map/Region/
-  D1Region 묶음까지 본다. UI 이미지 캐시는 개수 256·
+- dice.pak 필수 자원 검사는 접두사 CHR/ABL/CRD/DMP/
+  TIS/OBS/OBS2/OBS3/IMG/SND/SND2/SND3/Gif와
+  MapList·CardList, 맵별 DMP/DMO/MVE, BGM 00~06
+  (mp3 또는 mid), 고정 UI·고정 SND를 본다.
+  Room/Dialog/BNR/Map/Region/D1Region 묶음은 pak에
+  보존만 하고 필수 검사·앱 로드 대상이 아니다
+  (139회차 정정). UI 이미지 캐시는 개수 256·
   바이트 64MB 상한이다.
 - dice.pak 재포장은 없다. 현재본 1,030항목,
   30,116,308바이트, MD5 `3201d7cf0af5fdc2a047f91615850784`.
@@ -813,4 +817,12 @@ dice.pak 안 원본 OBS에 있고 앱이 직접 쓴다.
 - 초상은 원본 97종+커스텀 507·509·510으로 CardData 100종, CHM2X
   100종이다. 2배 업스케일링 토글이 꺼져 있으면 AVA2X·CHM2X·CRD2X·
   ATTR2X 사용자 2배 PNG를 쓰지 않고 원본으로 폴백한다.
-- dice.pak 현재본은 1,037항목, 30,257,984바이트, MD5 `7ed84b34118a522c28fc5868e8ab8af3`이다.
+- dice.pak 현재본은 1,037항목, 30,256,721바이트, MD5 `6e016e8526f54170fd10aefe6d1513f7`이다.
+
+## 검수 134~145회차 자원 영역 (2026-12-24, 로컬)
+
+- 고정 UI 자원 43종(Gif 4·IMG 23·MainFrame/SnapLogo·
+  Setup/Dialog4·Registry SAva 14)과 고정 SND 11종이
+  pak에 있는지 pack 검증에서 본다.
+- 앱 로드 내용 검증은 GIF/PNG/BMP/MP3/MID도 서명이
+  아니라 구조를 걷는다. dice.pak은 바꾸지 않았다.
