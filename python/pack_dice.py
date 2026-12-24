@@ -505,6 +505,16 @@ def _validate_2x_dimensions(items):
         elif name.startswith("UI2X/") \
                 and name.endswith(".png"):
             expected[name] = _ui2x_expected(items, name)
+        elif name.startswith("TIS2X/") \
+                and name.endswith(".png"):
+            stem = name[len("TIS2X/"):-4]
+            tis = items.get(f"TIS/{stem}.tis")
+            assert stem.isdigit() and tis is not None, \
+                f"{name}: 원본 타일 누락"
+            sprites, _ = parse_sprites(tis)
+            original = sprites[0].frames[0]
+            expected[name] = (original.width * 2,
+                              original.height * 2)
     for name, size in expected.items():
         actual = validate_png(items[name])
         assert actual == size, \

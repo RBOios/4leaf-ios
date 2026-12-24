@@ -2985,8 +2985,46 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
                 ?? fallback[frame].anchorY)
     }
 
+    // 맵 타일: 사용자가 2x 업스케일링한 PNG(TIS2X)를
+    // 먼저 읽고, 없으면 원본 TIS 프레임으로 폴백한다.
+    // PNG는 원본 타일(145x97)의 정확히 2배 픽셀이라
+    // scale=2로 열면 표시 크기가 원본 그대로다.
+    // 앵커·치수는 원본 TIS 프레임 값을 쓴다.
     func tileFrame(file: String) -> SpriteFrame? {
-        spriteFrame(entry: "TIS/" + file)
+        let original = spriteFrame(entry: "TIS/" + file)
+        guard Upscale2xSetting.isEnabled,
+              file.hasSuffix(".tis") else {
+            return original
+        }
+        let entry = "TIS2X/" + file.dropLast(4) + ".png"
+        if let cached = imageCache[entry] {
+            touchImageCache(key: entry)
+            return cached
+        }
+        if failedSpriteKeys.contains(entry) {
+            return original
+        }
+        guard let original,
+              let archive, archive.contains(entry),
+              let data = try? archive.entryData(entry),
+              let image = UIImage(data: data, scale: 2),
+              image.imageOrientation == .up,
+              let cgImage = image.cgImage,
+              // 원본 정확히 2배인지 검사한다.
+              cgImage.width == original.width * 2,
+              cgImage.height == original.height * 2
+        else {
+            markFailedSprite(entry)
+            return original
+        }
+        let decoded = SpriteFrame(
+            width: original.width,
+            height: original.height,
+            anchorX: original.anchorX,
+            anchorY: original.anchorY,
+            image: image, decodedPixelScale: 2)
+        storeImageCache(key: entry, frame: decoded)
+        return decoded
     }
 
     func objectFrame(objectID: Int) -> SpriteFrame? {
@@ -3139,7 +3177,8 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
                 return nil
             }
             image = UIImage(cgImage: cropped,
-                            scale: pixelScale)
+                            scale: pixelScale,
+                            orientation: image.imageOrientation)
         }
         if greenChromaKey {
             guard let keyed = Self.keyingOutGreen(image) else {
@@ -12515,18 +12554,31 @@ struct BoardView: View {
             let anchorY = item.isTile
                 && item.frame.anchorY < -100
                 ? -48 : item.frame.anchorY
-            let rect = CGRect(
+            var rect = CGRect(
                 x: center.x + CGFloat(anchorX) * item.scale,
                 y: center.y + CGFloat(anchorY) * item.scale,
                 width: CGFloat(item.frame.width) * item.scale,
                 height: CGFloat(item.frame.height) * item.scale)
+            if item.isTile && upscale2xEnabled {
+                // 타일 경계 선 방지. 소수 배율에서 이웃
+                // 타일과 맞닿는 가장자리 반투명 픽셀 사이로
+                // 배경이 비쳐 선처럼 보이므로, 타일을
+                // 사방 0.5만큼 넓혀 가장자리를 겹친다.
+                // 육각 타일은 원래 서로 겹쳐 그려지고
+                // 깊이순을 유지해 모양은 그대로다.
+                rect = rect.insetBy(dx: -0.5, dy: -0.5)
+            }
             if item.isMap && upscale2xEnabled {
                 context.withCGContext {
                     $0.interpolationQuality = .high
                 }
             }
+            // 이미 2배 픽셀로 디코딩한 타일(TIS2X)은
+            // 런타임 업스케일을 또 하지 않는다.
+            let needsRuntimeUpscale = item.isMap
+                && item.frame.decodedPixelScale < 2
             context.draw(
-                Image(uiImage: item.isMap
+                Image(uiImage: needsRuntimeUpscale
                       ? item.frame.image.upscaled2x(
                             enabled: upscale2xEnabled)
                       : item.frame.image),
