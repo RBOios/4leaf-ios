@@ -4601,30 +4601,30 @@ struct ContentView: View {
                             }
                             .pickerStyle(.segmented)
                         }
-                        ForEach(0...2, id: \.self) { category in
-                            if mapCategory == -1 || mapCategory == category {
-                                Section(["초급", "중급", "고급"][category]) {
-                                    ForEach(store.maps.filter { $0.category == category }) { info in
-                                        NavigationLink {
-                                            BoardView(info: info)
-                                        } label: {
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                Text(info.name)
-                                                    .font(.headline)
-                                                ForEach(Array(info.descriptions.enumerated()),
-                                                        id: \.offset) { _, line in
-                                                    if !line.isEmpty
-                                                        && line != "..." {
-                                                        Text(line)
-                                                            .font(.caption)
-                                                            .foregroundStyle(.secondary)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
+                        // 맵 25개를 한 줄 목록이 아니라
+                        // 5열 격자로 한눈에 보이게 한다
+                        // (2026-12-24 사용자 그림). 순서는
+                        // 원본 MapList 순서 그대로라 첫 칸이
+                        // 마그나카르타, 둘째 칸이 슈발츠
+                        // 슈트름이다. 칸 왼쪽 위 작은 글자는
+                        // 원본 분류(0 초급/1 중급/2 고급)다.
+                        Section("맵 선택") {
+                            LazyVGrid(
+                                columns: Array(
+                                    repeating: GridItem(
+                                        .flexible(), spacing: 8),
+                                    count: 5),
+                                spacing: 8) {
+                                ForEach(visibleMaps) { info in
+                                    mapGridCell(info: info)
                                 }
                             }
+                            .padding(.vertical, 4)
+                            .listRowInsets(EdgeInsets(
+                                top: 4, leading: 12,
+                                bottom: 4, trailing: 12))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
                         }
                     }
                 }
@@ -4708,6 +4708,54 @@ struct ContentView: View {
                 }
             }
         }
+    }
+
+    // 분류 필터(전체/초급/중급/고급)를 적용한 맵.
+    // 전체면 원본 MapList 순서로 25개가 5×5 격자가 된다.
+    private var visibleMaps: [MapInfo] {
+        if mapCategory == -1 { return store.maps }
+        return store.maps.filter { $0.category == mapCategory }
+    }
+
+    // 격자 한 칸. 왼쪽 위에 분류를 작게, 가운데 맵 이름.
+    // 누르면 기존과 같이 BoardView(셋업/미리보기)로 간다.
+    // 설명 문구는 칸에 넣지 않고 접근성 라벨로만 남긴다.
+    private func mapGridCell(info: MapInfo) -> some View {
+        let categoryName = ["초급", "중급", "고급"][
+            min(2, max(0, info.category))]
+        return NavigationLink {
+            BoardView(info: info)
+        } label: {
+            ZStack(alignment: .topLeading) {
+                Text(categoryName)
+                    .font(.caption2)
+                    .foregroundStyle(DiceTheme.accent)
+                    .padding(6)
+                Text(info.name)
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.7)
+                    .padding(.horizontal, 4)
+                    .padding(.top, 16)
+                    .frame(maxWidth: .infinity,
+                           maxHeight: .infinity)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 68)
+            .background(RoundedRectangle(cornerRadius: 8)
+                .fill(DiceTheme.panelDark.opacity(0.85)))
+            .overlay(RoundedRectangle(cornerRadius: 8)
+                .stroke(DiceTheme.panelLight, lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(
+            "\(categoryName) \(info.name) "
+            + info.descriptions
+                .filter { !$0.isEmpty && $0 != "..." }
+                .joined(separator: " "))
     }
 
     @ViewBuilder
