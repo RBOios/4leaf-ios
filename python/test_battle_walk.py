@@ -715,7 +715,8 @@ def test_win_lose_above_head_and_party_layout():
         "// MARK: 카메라")[0]
     assert ".opacity" not in roll
     assert "0.45" not in roll
-    assert ".scaleEffect" not in roll
+    # 스마트폰 UI 확대(phoneUIScale)만 허용하고 눌림 축소는 없다.
+    assert ".scaleEffect(phoneUIScale)" in roll
     assert ".buttonStyle(.plain)" not in roll
     assert ".disabled" not in roll
     assert ".buttonStyle(UndimmedButtonStyle())" in roll
@@ -835,13 +836,14 @@ def test_avatar_back_pillar_and_original_rules():
         return
     # avatarBack은 열 전체 기둥 배경이다.
     assert app.count('entry: "IMG/avatarBack.bmp"') == 1
-    assert "frame(width: 96, height: boardHeight)" in app
+    assert "frame(width: 96 * phoneUIScale, height: boardHeight)" in app
     # 치비 아바타(OBS 1187)는 전부 왼쪽을 보는 방향이라
     # 왼쪽 열(1P·3P…)만 거울상으로 뒤집어 양쪽이 서로
     # 마주본다(avatar-panels.png, 2026-12-21 사용자 지적).
     card = app.split("private func playerCard")[1].split(
         "private func")[0]
-    assert ".scaleEffect(x: player.id % 2 == 0 ? -1 : 1, y: 1)" in card
+    assert ".scaleEffect(x: (player.id % 2 == 0 ? -1 : 1)" in card
+    assert "y: phoneUIScale)" in card
     # 게이지는 일반 전진만, 카드 이동은 차지 않는다.
     assert "chargesGauge: false" in engine
     assert "pendingStepGaugeCharge = chargesGauge" in engine
@@ -1020,8 +1022,8 @@ def test_stage_fits_device_resolution_and_keeper_image():
     # 보드/파티/로비가 넓어진 폭을 받아 쓴다.
     assert app.count("onDesignWidth") >= 3
     assert "onDesignWidth" in multi
-    assert "max(608, boardSize.width - 192)" in app
-    assert "max(406, stageWidth - 394)" in app
+    assert "192 * phoneUIScale" in app
+    assert "(stageWidth - 394 * uiScale) / uiScale" in app
     assert "Double(stageWidth) - 231" in app
     # 마장기 이미지: CHR 이름 "마장기 test"/OBS 1092.
     # 소환 시 objectID를 넣고 구버전 저장은 이름표로 복원한다.
@@ -1076,7 +1078,7 @@ def test_stage_fits_device_resolution_and_keeper_image():
     # 버튼 줄을 넓어진 화면 전체 폭에 붙이면 스피커/음표와
     # EXIT가 그림과 어긋난다(빌드 #83 실기기 사진). 버튼
     # 줄도 608 폭으로 묶어 가운데 둔다.
-    topbar = app.split("private var stageTopBar")[1].split(
+    topbar = app.split("private var stageTopBar: some View")[1].split(
         "private func boardStack")[0]
     assert 'entry: "IMG/menu.bmp"' in topbar
     assert ".frame(width: 608, height: 30)" in topbar

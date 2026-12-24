@@ -175,7 +175,7 @@ def test_swift_sources():
         # navigationDestination(item:)은 iOS 17+ 전용이라
         # 배포 대상 iOS 16에서는 isPresented 판을 쓴다.
         ".navigationDestination(\n                isPresented: Binding(",
-        ".padding(.leading, 102)",
+        ".padding(.leading, 96 * phoneUIScale + 6)",
         # 이어하기 삭제는 확인창 없이 탭 즉시 지우고
         # 탭/결과를 로그에 남긴다(빌드 #81 실기기에서
         # 확인창 단계에서 막혀 삭제 기록이 없었음).
