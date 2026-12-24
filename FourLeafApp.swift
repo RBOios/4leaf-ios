@@ -3557,6 +3557,57 @@ enum Upscale2xSetting {
     }
 }
 
+// 맵 바닥 배경 선택. 기본값 auto는 맵 분류와 맵 ID로
+// 초급 마을·청록 숲, 중급 청록 숲·보라 절벽,
+// 고급 얼음 동굴·어두운 동굴·보라 절벽을 번갈아
+// 깔고, original은 원작 bgtile 마을 반복이다.
+enum BoardBackgroundSetting {
+    static let key = "boardBackground"
+    static let auto = "auto"
+    static let original = "original"
+    static let village = "village"
+    static let forest = "forest"
+    static let cliff = "cliff"
+    static let ice = "ice"
+    static let cave = "cave"
+
+    static func entry(choice: String, category: Int,
+                      mapID: Int) -> String? {
+        switch choice {
+        case original:
+            return nil
+        case village:
+            return "BG/village.jpg"
+        case forest:
+            return "BG/forest.jpg"
+        case cliff:
+            return "BG/cliff.jpg"
+        case ice:
+            return "BG/ice.jpg"
+        case cave:
+            return "BG/cave.jpg"
+        default:
+            // auto와 알 수 없는 값은 분류·맵 ID별 배정.
+            // 같은 맵은 항상 같은 배경이라 재시작해도
+            // 바뀌지 않는다.
+            switch category {
+            case 0:
+                return mapID % 2 == 0
+                    ? "BG/village.jpg" : "BG/forest.jpg"
+            case 1:
+                return mapID % 2 == 0
+                    ? "BG/cliff.jpg" : "BG/forest.jpg"
+            default:
+                switch mapID % 3 {
+                case 0: return "BG/ice.jpg"
+                case 1: return "BG/cave.jpg"
+                default: return "BG/cliff.jpg"
+                }
+            }
+        }
+    }
+}
+
 extension UIImage {
     // 상한 없는 캐시는 title/bgtile 업스케일본만으로
     // 13MB 넘게 쌓인다(46회차). 비용(픽셀 바이트) 상한
@@ -5461,6 +5512,8 @@ struct BoardView: View {
     private var humanAvatarIndicesRaw = ""
     @AppStorage(Upscale2xSetting.key)
     private var upscale2xEnabled = true
+    @AppStorage(BoardBackgroundSetting.key)
+    private var boardBackground = BoardBackgroundSetting.auto
     @State private var lastRoster: [Chessman] = []
     @State private var lastHumanRosters: [[Chessman]] = []
     @State private var lastBudget = PartyRules.defaultBudget
@@ -12352,35 +12405,87 @@ struct BoardView: View {
         context.scaleBy(x: scale, y: scale)
         context.translateBy(x: -boardCenter.x, y: -boardCenter.y)
 
-        // 지형 배경: 원작 bgtile.bmp를 보드 영역에 반복해 깐다.
-        // 맵만 2배 업스케일링 보정하고 반복 좌표는 그대로다.
-        if let terrain = store.uiImage(entry: "IMG/bgtile.bmp")?
-            .upscaled2x(enabled: upscale2xEnabled) {
-            let tileW: CGFloat = 725
-            let tileH: CGFloat = 485
-            let area = bounds.insetBy(dx: -tileW, dy: -tileH)
-                .intersection(visibleRect.insetBy(
-                    dx: -tileW, dy: -tileH))
-            // 반복 시작점을 월드 원점에 고정한다. 보이는
-            // 영역 기준으로 잡으면 카메라 이동 때 무늬가
-            // 미끄러진다. 원본 지형은 어둡게 덮지 않는다.
-            var ty = floor(area.minY / tileH) * tileH
-            while ty < area.maxY {
-                var tx = floor(area.minX / tileW) * tileW
-                while tx < area.maxX {
-                    context.withCGContext {
-                        $0.interpolationQuality =
-                            upscale2xEnabled ? .high : .none
+        // 지형 배경: 새 배경(BG/*.jpg)이 배정되면 비율을
+        // 유지한 채 보이는 보드 영역을 덮어 깔고(화면
+        // 고정 배경), 원본 마을이면 원작 bgtile.bmp를
+        // 반복해 깐다. 구버전 pak이라 새 배경이 없으면
+        // 원본 반복으로 폴백한다.
+        let backgroundEntry = BoardBackgroundSetting.entry(
+            choice: boardBackground, category: info.category,
+            mapID: info.id)
+        var drewBackdrop = false
+        if let backgroundEntry,
+           let backdrop = store.uiImage(entry: backgroundEntry),
+           backdrop.size.width > 0, backdrop.size.height > 0 {
+            // aspect-fill: 짧은 쪽을 영역에 맞추고 긴 쪽은
+            // 가운데 기준으로 잘라 비율이 달라도 빈틈없이
+            // 깔린다. 늘려서 찌그러뜨리지 않는다.
+            // 스마트폰 와이드는 위아래가, 태블릿 4:3은
+            // 양옆이 잘린다. 보이는 영역 기준이라
+            // 카메라가 움직여도 배경은 화면에 고정된다.
+            let area = visibleRect
+            let imageAspect = backdrop.size.width
+                / backdrop.size.height
+            let areaAspect = area.width / area.height
+            let drawSize: CGSize
+            if imageAspect > areaAspect {
+                drawSize = CGSize(
+                    width: area.height * imageAspect,
+                    height: area.height)
+            } else {
+                drawSize = CGSize(
+                    width: area.width,
+                    height: area.width / imageAspect)
+            }
+            let drawRect = CGRect(
+                x: area.midX - drawSize.width / 2,
+                y: area.midY - drawSize.height / 2,
+                width: drawSize.width, height: drawSize.height)
+            context.withCGContext {
+                $0.interpolationQuality = .high
+            }
+            context.draw(Image(uiImage: backdrop), in: drawRect)
+            context.withCGContext {
+                $0.interpolationQuality = .none
+            }
+            drewBackdrop = true
+        }
+        if !drewBackdrop {
+            // 원본 마을: 업스케일이 켜져 있으면 사용자가
+            // 2x로 키운 BG/bgtile2x.png를 먼저 쓰고,
+            // 없으면 원본을 런타임 2배 보정한다.
+            let terrain2x = upscale2xEnabled
+                ? store.uiImage(entry: "BG/bgtile2x.png") : nil
+            let terrain = terrain2x ?? store.uiImage(
+                entry: "IMG/bgtile.bmp")?.upscaled2x(
+                    enabled: upscale2xEnabled)
+            if let terrain {
+                let tileW: CGFloat = 725
+                let tileH: CGFloat = 485
+                let area = bounds.insetBy(dx: -tileW, dy: -tileH)
+                    .intersection(visibleRect.insetBy(
+                        dx: -tileW, dy: -tileH))
+                // 반복 시작점을 월드 원점에 고정한다. 보이는
+                // 영역 기준으로 잡으면 카메라 이동 때 무늬가
+                // 미끄러진다. 원본 지형은 어둡게 덮지 않는다.
+                var ty = floor(area.minY / tileH) * tileH
+                while ty < area.maxY {
+                    var tx = floor(area.minX / tileW) * tileW
+                    while tx < area.maxX {
+                        context.withCGContext {
+                            $0.interpolationQuality =
+                                upscale2xEnabled ? .high : .none
+                        }
+                        context.draw(Image(uiImage: terrain),
+                                     in: CGRect(x: tx, y: ty,
+                                                width: tileW, height: tileH))
+                        context.withCGContext {
+                            $0.interpolationQuality = .none
+                        }
+                        tx += tileW
                     }
-                    context.draw(Image(uiImage: terrain),
-                                 in: CGRect(x: tx, y: ty,
-                                            width: tileW, height: tileH))
-                    context.withCGContext {
-                        $0.interpolationQuality = .none
-                    }
-                    tx += tileW
+                    ty += tileH
                 }
-                ty += tileH
             }
         }
 
@@ -13107,6 +13212,8 @@ struct SettingsView: View {
     @ObservedObject var audio: SoundManager
     @AppStorage(Upscale2xSetting.key)
     private var upscale2xEnabled = true
+    @AppStorage(BoardBackgroundSetting.key)
+    private var boardBackground = BoardBackgroundSetting.auto
     // 자동 로그 파일을 공유한다. nil이면 로그 버튼을 숨긴다.
     var makeLogFile: (() throws -> URL)? = nil
     @Environment(\.dismiss) private var dismiss
@@ -13124,6 +13231,23 @@ struct SettingsView: View {
                 VStack(spacing: 18) {
                     Toggle("2배 업스케일링",
                            isOn: $upscale2xEnabled)
+                    Picker("맵 배경", selection: $boardBackground) {
+                        Text("자동 (분류별)")
+                            .tag(BoardBackgroundSetting.auto)
+                        Text("원본 마을")
+                            .tag(BoardBackgroundSetting.original)
+                        Text("마을")
+                            .tag(BoardBackgroundSetting.village)
+                        Text("청록 숲")
+                            .tag(BoardBackgroundSetting.forest)
+                        Text("보라 절벽")
+                            .tag(BoardBackgroundSetting.cliff)
+                        Text("얼음 동굴")
+                            .tag(BoardBackgroundSetting.ice)
+                        Text("어두운 동굴")
+                            .tag(BoardBackgroundSetting.cave)
+                    }
+                    .pickerStyle(.menu)
                     Toggle("BGM", isOn: $audio.bgmEnabled)
                     HStack {
                         Text("음악 볼륨 \(Int(min(10, max(0, audio.musicVolume.isFinite ? audio.musicVolume : 0))))")
