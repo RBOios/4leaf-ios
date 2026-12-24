@@ -35,6 +35,16 @@ def test_map_grid() -> None:
     assert ".font(.caption2)" in src
     # 옛 한 줄 목록 섹션은 없어야 한다
     assert 'Section(["초급", "중급", "고급"][category])' not in src
+    # 격자 칸은 NavigationLink가 아니라 버튼+상태로 연다.
+    # List 한 행 안 NavigationLink 여럿은 한 번에 전부
+    # 눌려 보드가 여러 겹 쌓이고 EXIT를 여러 번 눌러야
+    # 나가지던 문제(2026-12-24 실기기 로그).
+    assert "@State private var selectedMap: MapInfo?" in src
+    assert "selectedMap = info" in src
+    cell = src.split("private func mapGridCell", 1)[1]
+    cell = cell.split("private func saveRow", 1)[0]
+    assert "NavigationLink" not in cell
+    assert "return Button {" in cell
 
 
 if __name__ == "__main__":

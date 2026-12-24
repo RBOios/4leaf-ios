@@ -4625,6 +4625,7 @@ struct ContentView: View {
     @State private var showingSettings = false
     @State private var showingLoading = true
     @State private var resumeSlot: Int?
+    @State private var selectedMap: MapInfo?
 
     var body: some View {
         NavigationStack {
@@ -4768,6 +4769,21 @@ struct ContentView: View {
                     BoardView(info: info, resumeSlot: slot)
                 }
             }
+            // 맵 격자 칸은 NavigationLink가 아니라
+            // 버튼+상태로 연다. List 한 행 안에
+            // NavigationLink가 여럿 있으면 한 번
+            // 눌러도 행 안 링크가 전부 눌려 보드가
+            // 여러 겹 쌓이고, EXIT를 그만큼 눌러야
+            // 나가지던 문제(2026-12-24 실기기 로그:
+            // 보드 진입 5개, EXIT마다 보드 이탈 1개).
+            .navigationDestination(
+                isPresented: Binding(
+                    get: { selectedMap != nil },
+                    set: { if !$0 { selectedMap = nil } })) {
+                if let info = selectedMap {
+                    BoardView(info: info)
+                }
+            }
             .overlay {
                 // 원본 로딩 화면 IMG/title.BMP(800x600).
                 // 잠깐 보여주고 탭하면 바로 넘어간다.
@@ -4809,8 +4825,8 @@ struct ContentView: View {
     private func mapGridCell(info: MapInfo) -> some View {
         let categoryName = ["초급", "중급", "고급"][
             min(2, max(0, info.category))]
-        return NavigationLink {
-            BoardView(info: info)
+        return Button {
+            selectedMap = info
         } label: {
             ZStack(alignment: .topLeading) {
                 Text(categoryName)
