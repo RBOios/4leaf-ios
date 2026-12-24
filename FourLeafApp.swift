@@ -6366,6 +6366,8 @@ struct BoardView: View {
                                  width: 202, height: 152))
                     .frame(width: 202, height: height)
             }
+            .frame(width: width, height: height)
+            .clipped()
             // 스마트폰 확대 시 원본 위쪽 모서리의 어두운
             // 픽셀(chatwnd.bmp x0~11/x394~405, y0~23)이
             // 이음새에 검게 보인다. 전체 높이를 잘라
@@ -6387,8 +6389,6 @@ struct BoardView: View {
                     .offset(x: width - 12)
                     .allowsHitTesting(false)
             }
-            .frame(width: width, height: height)
-            .clipped()
             // 내용(기록/채팅 입력/버튼)도 틀과 같은 넓어진
             // 폭 전체를 쓴다. 기록 줄과 채팅 입력칸이
             // 빈 공간까지 길어진다.
