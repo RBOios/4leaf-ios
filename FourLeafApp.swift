@@ -3041,16 +3041,51 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
         return decoded
     }
 
+    // 보드 UI 2배 PNG(UI2X) 대응표. 사용자가 Waifu2x
+    // 2x로 키운 그림이라 원본 BMP의 정확히 2배 픽셀이고,
+    // scale=2로 열면 표시 크기가 원본 그대로다.
+    // Gif/Panel.bmp는 현재 화면에서 쓰지 않지만 함께
+    // 받아 넣어 뒀다.
+    static let ui2xEntries: [String: String] = [
+        "IMG/abilityBar.bmp": "UI2X/abilityBar.png",
+        "IMG/avatarBack.bmp": "UI2X/avatarBack.png",
+        "IMG/chatwnd.bmp": "UI2X/chatwnd.png",
+        "IMG/columnTop.bmp": "UI2X/columnTop.png",
+        "IMG/menu.bmp": "UI2X/menu.png",
+        "IMG/minimap.bmp": "UI2X/minimap.png",
+        "Gif/Panel.bmp": "UI2X/Panel.png",
+        "IMG/selector.bmp": "UI2X/selector.png",
+        "IMG/topbar.bmp": "UI2X/topbar.png",
+    ]
+
+    func hasUI2x(entry: String) -> Bool {
+        guard let mapped = Self.ui2xEntries[entry],
+              let archive else { return false }
+        return archive.contains(mapped)
+    }
+
     // GIF/BMP UI 자원. crop은 원본 픽셀 좌표의 잘라낼 영역이다
     // (버튼 시트처럼 상태가 한 장에 붙은 자원용).
+    // preferUI2x면 업스케일 토글이 켜져 있고 UI2X 항목이
+    // 있을 때 2배 PNG를 먼저 읽는다. crop 좌표는 원본
+    // 기준으로 받아 2배 픽셀 좌표로 바꿔 자른다.
     func uiImage(entry: String, crop: CGRect? = nil,
                  greenChromaKey: Bool = false,
                  redChromaKey: Bool = false,
-                 purpleChromaKey: Bool = false) -> UIImage? {
+                 purpleChromaKey: Bool = false,
+                 preferUI2x: Bool = false) -> UIImage? {
+        var effectiveEntry = entry
+        var pixelScale: CGFloat = 1
+        if preferUI2x, Upscale2xSetting.isEnabled,
+           let mapped = Self.ui2xEntries[entry],
+           let archive, archive.contains(mapped) {
+            effectiveEntry = mapped
+            pixelScale = 2
+        }
         // 캐시 키는 소수 좌표를 절단하지 않는다(91회차).
         var key = crop.map {
-            "\(entry)@\($0.origin.x),\($0.origin.y),\($0.width)x\($0.height)"
-        } ?? entry
+            "\(effectiveEntry)@\($0.origin.x),\($0.origin.y),\($0.width)x\($0.height)"
+        } ?? effectiveEntry
         if greenChromaKey { key += "#green" }
         if redChromaKey { key += "#red" }
         if purpleChromaKey { key += "#purple" }
@@ -3060,9 +3095,12 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
             return cached
         }
         if failedUIImageEntries.contains(key) { return nil }
-        guard let archive, archive.contains(entry),
-              let data = try? archive.entryData(entry),
-              var image = UIImage(data: data),
+        guard let archive,
+              archive.contains(effectiveEntry),
+              let data = try? archive.entryData(
+                effectiveEntry),
+              var image = UIImage(data: data,
+                                  scale: pixelScale),
               // 치수·픽셀 바이트 상한(65회차). 교체 pak의
               // 거대 이미지를 그대로 디코딩하지 않는다.
               let cgImage = image.cgImage,
@@ -3078,6 +3116,12 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
         if let crop {
             // 크롭 결과가 기대 치수와 정확히 같아야 한다
             // (86회차). 부분 겹침 결과를 캐시에 넣지 않는다.
+            // 2배 PNG는 픽셀 좌표도 2배다.
+            let pixelCrop = CGRect(
+                x: crop.origin.x * pixelScale,
+                y: crop.origin.y * pixelScale,
+                width: crop.width * pixelScale,
+                height: crop.height * pixelScale)
             guard let cg = image.cgImage,
                   crop.origin.x >= 0, crop.origin.y >= 0,
                   crop.width > 0, crop.height > 0,
@@ -3085,15 +3129,17 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
                   crop.origin.y == crop.origin.y.rounded(),
                   crop.width == crop.width.rounded(),
                   crop.height == crop.height.rounded(),
-                  crop.maxX <= CGFloat(cg.width),
-                  crop.maxY <= CGFloat(cg.height),
-                  let cropped = cg.cropping(to: crop),
-                  cropped.width == Int(crop.width),
-                  cropped.height == Int(crop.height) else {
+                  pixelCrop.maxX <= CGFloat(cg.width),
+                  pixelCrop.maxY <= CGFloat(cg.height),
+                  let cropped = cg.cropping(to: pixelCrop),
+                  cropped.width == Int(pixelCrop.width),
+                  cropped.height == Int(pixelCrop.height)
+            else {
                 markFailedUIImage(key)
                 return nil
             }
-            image = UIImage(cgImage: cropped)
+            image = UIImage(cgImage: cropped,
+                            scale: pixelScale)
         }
         if greenChromaKey {
             guard let keyed = Self.keyingOutGreen(image) else {
@@ -3149,7 +3195,9 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
             }
         }
         guard let result = context.makeImage() else { return nil }
-        return UIImage(cgImage: result)
+        return UIImage(cgImage: result,
+                           scale: image.scale,
+                           orientation: image.imageOrientation)
     }
 
     // topbar.bmp처럼 빨간색(251,0,0) 크로마 배경인
@@ -3181,7 +3229,9 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
             }
         }
         guard let result = context.makeImage() else { return nil }
-        return UIImage(cgImage: result)
+        return UIImage(cgImage: result,
+                           scale: image.scale,
+                           orientation: image.imageOrientation)
     }
 
     // Attribute.gif처럼 보라색 배경인 자원의 배경을
@@ -3218,7 +3268,9 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
             }
         }
         guard let result = context.makeImage() else { return nil }
-        return UIImage(cgImage: result)
+        return UIImage(cgImage: result,
+                           scale: image.scale,
+                           orientation: image.imageOrientation)
     }
 
     private func spriteFrame(entry: String) -> SpriteFrame? {
@@ -3331,6 +3383,14 @@ enum DiceTheme {
     static let panelLight = Color(red: 0.42, green: 0.40, blue: 0.85)
     static let panelDark = Color(red: 0.13, green: 0.12, blue: 0.38)
     static let accent = Color(red: 0.20, green: 0.85, blue: 0.95)
+    // 상단 바 양끝 빈 공간 단색(2026-12-24 사용자
+    // 지정). 그라데이션으로 채우지 않는다.
+    static let topBarFill = Color(
+        red: 52 / 255, green: 48 / 255, blue: 134 / 255)
+    // 하단 패널 이음새·모서리 단색(아주 짙은 남색,
+    // 원본 패널 내부색 31,40,76과 같다).
+    static let seamFill = Color(
+        red: 31 / 255, green: 40 / 255, blue: 76 / 255)
     static let pink = Color(red: 0.95, green: 0.30, blue: 0.75)
 }
 
@@ -3546,12 +3606,19 @@ struct DiceResourceImage: View {
                 redChromaKey: redChromaKey
                     || chroma == .red,
                 purpleChromaKey: purpleChromaKey
-                    || chroma == .purple) {
-                Image(uiImage: shouldUpscale
+                    || chroma == .purple,
+                preferUI2x: true) {
+                // UI2X 2배 PNG를 읽었으면 고품질 보간으로
+                // 그린다. 토글이 꺼져 있으면 원본 도트다.
+                let usesUI2x = upscale2xEnabled
+                    && store.hasUI2x(entry: entry)
+                Image(uiImage: shouldUpscale && !usesUI2x
                       ? image.upscaled2x(enabled: shouldUpscale)
                       : image)
                     .resizable()
-                    .interpolation(shouldUpscale ? .high : .none)
+                    .interpolation(
+                        shouldUpscale || usesUI2x
+                            ? .high : .none)
             } else {
                 Color.clear
             }
@@ -5676,9 +5743,9 @@ struct BoardView: View {
     @ViewBuilder
     private var stageTopBar: some View {
         ZStack {
-            LinearGradient(
-                colors: [DiceTheme.panel, DiceTheme.panelDark],
-                startPoint: .top, endPoint: .bottom)
+            // 양끝 빈 공간은 그라데이션 말고 단색으로
+            // 채운다(2026-12-24 사용자 지정).
+            DiceTheme.topBarFill
             // menu.bmp는 608x30으로 양쪽 기둥(96x2) 사이 폭과
             // 같다. 넓어진 화면에서도 원본 크기 608로
             // 가운데 두고 늘리지 않는다(늘리면 아이콘과
@@ -6320,10 +6387,9 @@ struct BoardView: View {
                        alignment: .topLeading)
         }
         .frame(width: stageWidth, height: panelHeight)
-        // 스마트폰에서는 이음새 뒤 배경이 검게 보이지
-        // 않게 패널 보라색으로 깐다.
-        .background(phoneUIScale > 1
-                    ? DiceTheme.panel : DiceTheme.panelDark)
+        // 이음새 뒤 배경은 아주 짙은 남색 단색으로
+        // 채운다(2026-12-24 사용자 지정).
+        .background(DiceTheme.seamFill)
         .clipped()
     }
 
@@ -6333,7 +6399,7 @@ struct BoardView: View {
     private func chatPanel(height: CGFloat,
                            width: CGFloat = 406) -> some View {
         ZStack(alignment: .topLeading) {
-            DiceTheme.panelDark
+            DiceTheme.seamFill
             // 원본 chatwnd.bmp는 406x152다. 넓어진 화면에서
             // scaledToFill로 두면 폭에 맞춰 세로까지 커져
             // ZStack 높이가 152를 넘고, topLeading 내용
@@ -6344,10 +6410,14 @@ struct BoardView: View {
             // 어빌리티 사이 양옆이 빈 공간으로 남는다
             // (2026-12-22 2인 로컬 실기기 사진). 틀 전체를
             // 늘이면 오른쪽 위 모두/동맹 글자까지 퍼지므로,
-            // 가로로 균일한 가운데 구간(x 188~204)만 늘리는
             // 3조각으로 채운다. 왼쪽 188과 오른쪽 202는
             // 원본 크기 그대로라 모서리·모두/동맹·아래
-            // 입력 바 양끝이 찌그러지지 않는다.
+            // 입력 바 양끝이 찌그러지지 않는다. 가운데는
+            // 가로로 완전히 균일한 열(x 195~196, 세로
+            // 프로파일만 있음)만 늘린다. 16px 구간을
+            // 늘이면 아래 입력 바 경계의 점선이 가로로
+            // 퍼져 선·자글자글함이 보였다
+            // (2026-12-24 사용자 지적).
             HStack(spacing: 0) {
                 DiceResourceImage(
                     entry: "IMG/chatwnd.bmp",
@@ -6356,8 +6426,8 @@ struct BoardView: View {
                     .frame(width: 188, height: height)
                 DiceResourceImage(
                     entry: "IMG/chatwnd.bmp",
-                    crop: CGRect(x: 188, y: 0,
-                                 width: 16, height: 152))
+                    crop: CGRect(x: 195, y: 0,
+                                 width: 2, height: 152))
                     .frame(width: max(16, width - 390),
                            height: height)
                 DiceResourceImage(
@@ -6368,27 +6438,19 @@ struct BoardView: View {
             }
             .frame(width: width, height: height)
             .clipped()
-            // 스마트폰 확대 시 원본 위쪽 모서리의 어두운
-            // 픽셀(chatwnd.bmp x0~11/x394~405, y0~23)이
-            // 이음새에 검게 보인다. 전체 높이를 잘라
-            // 늘이면 모두/동맹·입력 바 위치가 어긋나므로,
-            // 모서리 바로 안쪽 그라데이션을 늘인 조각으로
-            // 위쪽 모서리만 덮는다(태블릿은 원본).
-            if phoneUIScale > 1 {
-                DiceResourceImage(
-                    entry: "IMG/chatwnd.bmp",
-                    crop: CGRect(x: 12, y: 0,
-                                 width: 12, height: 24))
-                    .frame(width: 12, height: 24)
-                    .allowsHitTesting(false)
-                DiceResourceImage(
-                    entry: "IMG/chatwnd.bmp",
-                    crop: CGRect(x: 382, y: 0,
-                                 width: 12, height: 24))
-                    .frame(width: 12, height: 24)
-                    .offset(x: width - 12)
-                    .allowsHitTesting(false)
-            }
+            // 원본 위쪽 모서리의 어두운 픽셀
+            // (chatwnd.bmp x0~11/x394~405, y0~23)이
+            // 이음새에 노치로 보인다. 늘인 조각으로
+            // 덮지 않고 아주 짙은 남색 단색으로 채워
+            // 메운다(2026-12-24 사용자 지정, 태블릿도
+            // 같은 이음새라 함께 적용).
+            DiceTheme.seamFill
+                .frame(width: 12, height: 24)
+                .allowsHitTesting(false)
+            DiceTheme.seamFill
+                .frame(width: 12, height: 24)
+                .offset(x: width - 12)
+                .allowsHitTesting(false)
             // 내용(기록/채팅 입력/버튼)도 틀과 같은 넓어진
             // 폭 전체를 쓴다. 기록 줄과 채팅 입력칸이
             // 빈 공간까지 길어진다.
@@ -6597,7 +6659,7 @@ struct BoardView: View {
         // 기둥 텍스처다. 카드마다 늘이지 않고 카드가
         // 있는 높이까지만 깐다.
         ZStack(alignment: .top) {
-            DiceTheme.panelDark
+            DiceTheme.seamFill
                 .frame(width: 96 * phoneUIScale,
                        height: panelHeight)
             DiceResourceImage(entry: "IMG/avatarBack.bmp")
@@ -6930,26 +6992,21 @@ struct BoardView: View {
     @ViewBuilder
     private func minimapView(height: CGFloat) -> some View {
         ZStack {
-            DiceTheme.panelDark
+            DiceTheme.seamFill
             DiceResourceImage(entry: "IMG/minimap.bmp")
                 .frame(width: 172, height: height)
                 .clipped()
-            // 스마트폰 확대 시 원본 오른쪽 위 모서리의
-            // 어두운 픽셀(minimap.bmp x162~171, y0~14)이
-            // 이음새에 검게 보인다. 전체 폭을 잘라
-            // 늘이면 미니맵/체스맨정보 탭 배경이 탭
-            // 그림(75x20 두 개)과 어긋나 글자가 잘려
-            // 보이므로, 모서리 바로 왼쪽 그라데이션을
-            // 늘인 조각으로 위쪽 모서리만 덮는다.
-            if phoneUIScale > 1 {
-                DiceResourceImage(
-                    entry: "IMG/minimap.bmp",
-                    crop: CGRect(x: 148, y: 0,
-                                 width: 14, height: 15))
-                    .frame(width: 10, height: 15)
-                    .offset(x: 81, y: -68.5)
-                    .allowsHitTesting(false)
-            }
+            // 원본 오른쪽 위 모서리의 어두운 픽셀
+            // (minimap.bmp x162~171, y0~14)이 이음새에
+            // 노치로 보인다. 전체 폭을 잘라 늘이면
+            // 미니맵/체스맨정보 탭 배경이 탭 그림
+            // (75x20 두 개)과 어긋나 글자가 잘려
+            // 보이므로, 모서리만 아주 짙은 남색 단색으로
+            // 채워 메운다(2026-12-24 사용자 지정).
+            DiceTheme.seamFill
+                .frame(width: 10, height: 15)
+                .offset(x: 81, y: -68.5)
+                .allowsHitTesting(false)
             if store.uiImage(entry: "IMG/minimap.bmp") == nil {
                 VStack(spacing: 0) {
                     HStack(spacing: 0) {
@@ -7116,25 +7173,20 @@ struct BoardView: View {
     @ViewBuilder
     private func selectorPanel(height: CGFloat) -> some View {
         ZStack(alignment: .topLeading) {
-            DiceTheme.panelDark
+            DiceTheme.seamFill
             DiceResourceImage(entry: "IMG/selector.bmp")
                 .frame(width: 222, height: height)
                 .clipped()
-            // 스마트폰 확대 시 원본 왼쪽 위 모서리의
-            // 어두운 픽셀(selector.bmp x0~24, y0~24)이
-            // 이음새에 검게 보인다. 왼쪽 20px를 전체
-            // 높이로 잘라 늘이면 y24 아래 아이콘 열
-            // 왼쪽이 잘려 채팅 패널에 덮인 것처럼
-            // 보이므로, 모서리 바로 오른쪽 그라데이션을
-            // 늘인 조각으로 위쪽 모서리만 덮는다.
-            if phoneUIScale > 1 {
-                DiceResourceImage(
-                    entry: "IMG/selector.bmp",
-                    crop: CGRect(x: 25, y: 0,
-                                 width: 25, height: 24))
-                    .frame(width: 25, height: 24)
-                    .allowsHitTesting(false)
-            }
+            // 원본 왼쪽 위 모서리의 어두운 픽셀
+            // (selector.bmp x0~24, y0~24)이 이음새에
+            // 노치로 보인다. 왼쪽을 전체 높이로 잘라
+            // 늘이면 y24 아래 아이콘 열 왼쪽이 잘려
+            // 채팅 패널에 덮인 것처럼 보이므로, 모서리만
+            // 아주 짙은 남색 단색으로 채워 메운다
+            // (2026-12-24 사용자 지정).
+            DiceTheme.seamFill
+                .frame(width: 25, height: 24)
+                .allowsHitTesting(false)
             if store.uiImage(entry: "IMG/selector.bmp") == nil {
                 Rectangle().stroke(DiceTheme.panelLight.opacity(0.7),
                                    lineWidth: 1)
