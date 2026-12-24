@@ -502,11 +502,39 @@ def _validate_2x_dimensions(items):
         elif name.startswith("ATTR2X/") \
                 and name.endswith(".png"):
             expected[name] = _attribute2x_expected(items, name)
+        elif name.startswith("UI2X/") \
+                and name.endswith(".png"):
+            expected[name] = _ui2x_expected(items, name)
     for name, size in expected.items():
         actual = validate_png(items[name])
         assert actual == size, \
             f"{name}: 2배 치수 {actual} != 원본 2배 {size}"
 
+
+
+# 보드 UI 2배 PNG(UI2X)와 대응 원본 BMP.
+UI2X_ORIGINALS = {
+    "UI2X/abilityBar.png": "IMG/abilityBar.bmp",
+    "UI2X/avatarBack.png": "IMG/avatarBack.bmp",
+    "UI2X/chatwnd.png": "IMG/chatwnd.bmp",
+    "UI2X/columnTop.png": "IMG/columnTop.bmp",
+    "UI2X/menu.png": "IMG/menu.bmp",
+    "UI2X/minimap.png": "IMG/minimap.bmp",
+    "UI2X/Panel.png": "Gif/Panel.bmp",
+    "UI2X/selector.png": "IMG/selector.bmp",
+    "UI2X/topbar.png": "IMG/topbar.bmp",
+}
+
+
+def _ui2x_expected(items, name):
+    original_name = UI2X_ORIGINALS.get(name)
+    assert original_name is not None, \
+        f"알 수 없는 UI2X 항목: {name}"
+    original = items.get(original_name)
+    assert original is not None, f"{name}: 원본 UI 누락"
+    validate_bmp(original, original_name)
+    width, height = struct.unpack_from("<ii", original, 18)
+    return (width * 2, abs(height) * 2)
 
 def _attribute2x_expected(items, name):
     from sprite_decode import parse_sprites

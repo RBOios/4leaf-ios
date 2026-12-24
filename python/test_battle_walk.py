@@ -1048,12 +1048,14 @@ def test_stage_fits_device_resolution_and_keeper_image():
     # 원본 406 폭으로 가운데만 두면 미니맵과 어빌리티
     # 사이 양옆이 빈 공간으로 남는다(2026-12-22 2인 로컬
     # 실기기 사진). 틀 전체를 늘이면 모두/동맹 글자까지
-    # 퍼지므로 균일한 가운데 구간(x 188~204)만 늘리는
+    # 퍼지므로 균일한 가운데 열(x 195~196)만 늘리는
     # 3조각으로 채우고, 내용도 넓어진 폭 전체를 쓴다.
+    # 모서리 이음새는 단색으로 채운다.
     assert ".frame(width: 406, height: height" not in chat
     assert "crop: CGRect(x: 0, y: 0," in chat
-    assert "CGRect(x: 382, y: 0," in chat
-    assert "crop: CGRect(x: 188, y: 0," in chat
+    assert "CGRect(x: 382, y: 0," not in chat
+    assert "DiceTheme.seamFill" in chat
+    assert "crop: CGRect(x: 195, y: 0," in chat
     assert "x: 204, y: 0," in chat
     assert ".frame(width: 188, height: height)" in chat
     assert ".frame(width: max(16, width - 390)," in chat
