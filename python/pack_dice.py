@@ -505,6 +505,8 @@ def _validate_2x_dimensions(items):
         elif name.startswith("UI2X/") \
                 and name.endswith(".png"):
             expected[name] = _ui2x_expected(items, name)
+        elif name == "BG/bgtile2x.png":
+            expected[name] = _ui2x_expected(items, name)
         elif name.startswith("TIS2X/") \
                 and name.endswith(".png"):
             stem = name[len("TIS2X/"):-4]
@@ -533,6 +535,20 @@ UI2X_ORIGINALS = {
     "UI2X/Panel.png": "Gif/Panel.bmp",
     "UI2X/selector.png": "IMG/selector.bmp",
     "UI2X/topbar.png": "IMG/topbar.bmp",
+    # 맵 바닥 배경 2배본도 같은 치수 검증을 쓴다.
+    "BG/bgtile2x.png": "IMG/bgtile.bmp",
+}
+
+# 새 맵 바닥 배경 JPEG와 기대 치수. 가로 1920을 넘는
+# 원본은 add_background.py가 비율을 유지해 1920으로
+# 줄여 넣는다. 자동 배정은 분류·맵 ID별로 마을·숲·
+# 절벽·얼음 동굴·어두운 동굴을 번갈아 쓴다.
+BG_BACKDROPS = {
+    "BG/village.jpg": (1920, 823),
+    "BG/forest.jpg": (1920, 1080),
+    "BG/cliff.jpg": (1920, 1080),
+    "BG/ice.jpg": (1920, 1080),
+    "BG/cave.jpg": (1600, 1792),
 }
 
 
@@ -2584,6 +2600,7 @@ def _validate_jpeg(data: bytes, name: str):
     seen = set()
     sof_components = None
     dimensions = None
+    seen_sos = False
     while pos < len(data):
         assert data[pos] == 0xFF, \
             f"JPEG 마커 없음 @{pos}: {name}"
@@ -2598,7 +2615,8 @@ def _validate_jpeg(data: bytes, name: str):
         if marker == 0xD9:  # EOI
             assert pos == len(data), \
                 f"JPEG EOI 뒤 쓰레기: {name}"
-            break
+            assert seen_sos, f"JPEG SOS 없음: {name}"
+            return dimensions
         if marker == 0x01 or 0xD0 <= marker <= 0xD7:
             continue  # 길이 없는 마커
         assert pos + 2 <= len(data), name
@@ -2665,17 +2683,27 @@ def _validate_jpeg(data: bytes, name: str):
                 f"JPEG SOF 없는 SOS: {name}"
             assert 0xDB in seen and 0xC4 in seen, \
                 f"JPEG DQT/DHT 없는 SOS: {name}"
-            assert body and body[0] == len(sof_components) \
+            # 프로그레시브 JPEG는 스캔마다 일부 성분만
+            # 담을 수 있다(동굴 배경).
+            assert body and 1 <= body[0] \
+                <= len(sof_components) \
                 and len(body) == 1 + body[0] * 2 + 3, name
+            scan_components = [
+                body[1 + index * 2]
+                for index in range(body[0])]
+            assert len(set(scan_components)) \
+                == len(scan_components), name
             for index in range(body[0]):
                 assert body[1 + index * 2] in sof_components, \
                     name
                 tables = body[2 + index * 2]
                 assert tables >> 4 <= 3 and tables & 0xF <= 3, \
                     name
+            seen_sos = True
             pos += seg_len
-            # 엔트로피 스캔: FF00 스터핑과 RST만 허용하고
-            # EOI에서 정확히 끝난다.
+            # 엔트로피 스캔: FF00 스터핑과 RST를 건너뛰고,
+            # 다음 마커(DHT·SOS·EOI 등)에서 멈춘다.
+            # 프로그레시브 JPEG는 스캔이 여러 개다.
             scan_start = pos
             while pos < len(data):
                 if data[pos] != 0xFF:
@@ -2687,16 +2715,15 @@ def _validate_jpeg(data: bytes, name: str):
                     pos += 2
                 elif 0xD0 <= following <= 0xD7:
                     pos += 2
-                elif following == 0xD9:
-                    assert pos > scan_start, \
-                        f"JPEG 빈 스캔: {name}"
-                    assert pos + 2 == len(data), \
-                        f"JPEG EOI 뒤 쓰레기: {name}"
-                    return dimensions
+                elif following == 0xFF:
+                    pos += 1
                 else:
-                    raise AssertionError(
-                        f"JPEG 스캔 중 마커 {following:#x}: {name}")
-            raise AssertionError(f"JPEG EOI 없음: {name}")
+                    break
+            else:
+                raise AssertionError(f"JPEG EOI 없음: {name}")
+            assert pos > scan_start, \
+                f"JPEG 빈 스캔: {name}"
+            continue
         pos += seg_len
     raise AssertionError(f"JPEG SOS 없음: {name}")
 
@@ -2813,6 +2840,13 @@ def validate_resource_content(name, data):
         require = lower.startswith(
             ("crd2x/", "ava2x/", "attr2x/"))
         validate_png(data, require_transparent=require)
+    elif lower.endswith((".jpg", ".jpeg")):
+        dimensions = _validate_jpeg(data, name)
+        expected = BG_BACKDROPS.get(name)
+        assert expected is not None, \
+            f"알 수 없는 배경 JPEG: {name}"
+        assert dimensions == expected, \
+            f"{name}: 배경 치수 {dimensions} != {expected}"
     elif lower.endswith(".gif"):
         validate_gif(
             data,
