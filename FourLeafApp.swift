@@ -3422,12 +3422,9 @@ enum DiceTheme {
     static let panelLight = Color(red: 0.42, green: 0.40, blue: 0.85)
     static let panelDark = Color(red: 0.13, green: 0.12, blue: 0.38)
     static let accent = Color(red: 0.20, green: 0.85, blue: 0.95)
-    // 상단 바 양끝 빈 공간 단색(2026-12-24 사용자
-    // 지정). 그라데이션으로 채우지 않는다.
-    static let topBarFill = Color(
-        red: 52 / 255, green: 48 / 255, blue: 134 / 255)
-    // 하단 패널 이음새·모서리 단색(아주 짙은 남색,
-    // 원본 패널 내부색 31,40,76과 같다).
+    // 양옆 아바타 기둥 뒤 배경(아주 짙은 남색,
+    // 원본 패널 내부색 31,40,76과 같다). 하단 패널
+    // 이음새에는 단색 덮개를 쓰지 않는다.
     static let seamFill = Color(
         red: 31 / 255, green: 40 / 255, blue: 76 / 255)
     static let pink = Color(red: 0.95, green: 0.30, blue: 0.75)
@@ -5834,17 +5831,20 @@ struct BoardView: View {
     // 상단 보라색 바와 EXIT. menu.bmp(608x30)를 무대 폭에 맞춘다.
     @ViewBuilder
     private var stageTopBar: some View {
+        // 넓어진 화면에서 양쪽 기둥(96x2)과 menu.bmp(608)
+        // 사이에 생기는 빈 공간 폭. 800 설계에서는 0이다.
+        let topBarGapWidth = max(
+            0, (stageWidth - 800 * phoneUIScale) / 2)
         ZStack {
-            // 양끝 빈 공간은 그라데이션 말고 단색으로
-            // 채운다(2026-12-24 사용자 지정).
-            DiceTheme.topBarFill
-            // menu.bmp는 608x30으로 양쪽 기둥(96x2) 사이 폭과
-            // 같다. 넓어진 화면에서도 원본 크기 608로
-            // 가운데 두고 늘리지 않는다(늘리면 아이콘과
-            // EXIT 글자가 가로로 찌그러진다).
-            DiceResourceImage(entry: "IMG/menu.bmp")
-                .frame(width: 608, height: 30)
-                .scaleEffect(phoneUIScale)
+            // 양끝 빈 공간은 단색으로 채우지 않고 원본
+            // 그라데이션 조각을 잘라 이어붙인다
+            // (2026-12-24 사용자 지정). menu.bmp 왼쪽
+            // 가장자리 2px의 세로 그라데이션은
+            // columnTop.bmp 오른쪽 가장자리와 색이 거의
+            // 같아(원본 800에서 맞닿는 자리), 그 조각을
+            // 빈 공간 폭으로 늘리면 양쪽 이음새가 모두
+            // 이어진다. 오른쪽도 menu.bmp 오른쪽
+            // 가장자리 조각으로 같은 방식으로 메운다.
             HStack(spacing: 0) {
                 // columnTop.bmp는 96x64라 30 높이에 눌러
                 // 넣지 않고 위쪽 30만 잘라 보여준다.
@@ -5855,7 +5855,27 @@ struct BoardView: View {
                            height: 30 * phoneUIScale,
                            alignment: .top)
                     .clipped()
-                Spacer()
+                if topBarGapWidth > 0 {
+                    DiceResourceImage(
+                        entry: "IMG/menu.bmp",
+                        crop: CGRect(x: 0, y: 0,
+                                     width: 2, height: 30))
+                        .frame(width: topBarGapWidth,
+                               height: 30 * phoneUIScale)
+                        .clipped()
+                }
+                Color.clear
+                    .frame(width: 608 * phoneUIScale,
+                           height: 30 * phoneUIScale)
+                if topBarGapWidth > 0 {
+                    DiceResourceImage(
+                        entry: "IMG/menu.bmp",
+                        crop: CGRect(x: 606, y: 0,
+                                     width: 2, height: 30))
+                        .frame(width: topBarGapWidth,
+                               height: 30 * phoneUIScale)
+                        .clipped()
+                }
                 DiceResourceImage(entry: "IMG/columnTop.bmp")
                     .frame(width: 96 * phoneUIScale,
                            height: 64 * phoneUIScale)
@@ -5864,6 +5884,16 @@ struct BoardView: View {
                            alignment: .top)
                     .clipped()
             }
+            .frame(width: stageWidth,
+                   height: stageTopBarHeight)
+            .clipped()
+            // menu.bmp는 608x30으로 양쪽 기둥(96x2) 사이 폭과
+            // 같다. 넓어진 화면에서도 원본 크기 608로
+            // 가운데 두고 늘리지 않는다(늘리면 아이콘과
+            // EXIT 글자가 가로로 찌그러진다).
+            DiceResourceImage(entry: "IMG/menu.bmp")
+                .frame(width: 608, height: 30)
+                .scaleEffect(phoneUIScale)
             // topbar.bmp(608x42, 빨간 크로마 오버레이)와
             // 가운데 맵 속성 표시. 속성 아이콘은 원본
             // Gif/Attribute.gif 행(디스크/검/완드/컵/무 =
@@ -5947,6 +5977,8 @@ struct BoardView: View {
             .frame(width: 608)
             .scaleEffect(phoneUIScale)
         }
+        .frame(width: stageWidth, height: stageTopBarHeight)
+        .clipped()
     }
 
     // 보드 영역: 캔버스 + 전체 보기 + (가로) 사이드 패널/손패/ROLL
@@ -6479,9 +6511,9 @@ struct BoardView: View {
                        alignment: .topLeading)
         }
         .frame(width: stageWidth, height: panelHeight)
-        // 이음새 뒤 배경은 아주 짙은 남색 단색으로
-        // 채운다(2026-12-24 사용자 지정).
-        .background(DiceTheme.seamFill)
+        // 하단 패널 이음새에는 단색 채움을 넣지 않는다.
+        // 원본 모서리가 검게 보이는 그대로 둔다
+        // (2026-12-24 사용자 지정).
         .clipped()
     }
 
@@ -6491,7 +6523,6 @@ struct BoardView: View {
     private func chatPanel(height: CGFloat,
                            width: CGFloat = 406) -> some View {
         ZStack(alignment: .topLeading) {
-            DiceTheme.seamFill
             // 원본 chatwnd.bmp는 406x152다. 넓어진 화면에서
             // scaledToFill로 두면 폭에 맞춰 세로까지 커져
             // ZStack 높이가 152를 넘고, topLeading 내용
@@ -6530,19 +6561,6 @@ struct BoardView: View {
             }
             .frame(width: width, height: height)
             .clipped()
-            // 원본 위쪽 모서리의 어두운 픽셀
-            // (chatwnd.bmp x0~11/x394~405, y0~23)이
-            // 이음새에 노치로 보인다. 늘인 조각으로
-            // 덮지 않고 아주 짙은 남색 단색으로 채워
-            // 메운다(2026-12-24 사용자 지정, 태블릿도
-            // 같은 이음새라 함께 적용).
-            DiceTheme.seamFill
-                .frame(width: 12, height: 24)
-                .allowsHitTesting(false)
-            DiceTheme.seamFill
-                .frame(width: 12, height: 24)
-                .offset(x: width - 12)
-                .allowsHitTesting(false)
             // 내용(기록/채팅 입력/버튼)도 틀과 같은 넓어진
             // 폭 전체를 쓴다. 기록 줄과 채팅 입력칸이
             // 빈 공간까지 길어진다.
@@ -7084,21 +7102,9 @@ struct BoardView: View {
     @ViewBuilder
     private func minimapView(height: CGFloat) -> some View {
         ZStack {
-            DiceTheme.seamFill
             DiceResourceImage(entry: "IMG/minimap.bmp")
                 .frame(width: 172, height: height)
                 .clipped()
-            // 원본 오른쪽 위 모서리의 어두운 픽셀
-            // (minimap.bmp x162~171, y0~14)이 이음새에
-            // 노치로 보인다. 전체 폭을 잘라 늘이면
-            // 미니맵/체스맨정보 탭 배경이 탭 그림
-            // (75x20 두 개)과 어긋나 글자가 잘려
-            // 보이므로, 모서리만 아주 짙은 남색 단색으로
-            // 채워 메운다(2026-12-24 사용자 지정).
-            DiceTheme.seamFill
-                .frame(width: 10, height: 15)
-                .offset(x: 81, y: -68.5)
-                .allowsHitTesting(false)
             if store.uiImage(entry: "IMG/minimap.bmp") == nil {
                 VStack(spacing: 0) {
                     HStack(spacing: 0) {
@@ -7248,7 +7254,16 @@ struct BoardView: View {
                 .accessibilityAddTraits(
                     showingChessmanInfo ? .isSelected : [])
             }
-            .padding(.top, 2)
+            // minipanel.spr 탭(75x20 두 개)은 minimap.bmp에
+            // 이미 그려진 탭 위에 겹쳐 얹는다. 가운데
+            // 정렬하면 x 11에서 시작해 원본 탭(x 5, y 3)과
+            // 6px 어긋나 왼쪽 모서리 조각이 겹쳐
+            // 튀어나온다(2026-12-24 실기기 캡처).
+            // 원본 탭 자리에 정확히 맞춘다.
+            .padding(.leading, 5)
+            .padding(.top, 3)
+            .frame(width: 172, height: height,
+                   alignment: .topLeading)
         }
         .overlay {
             if showingChessmanInfo, let engine = presentationEngine {
@@ -7265,20 +7280,9 @@ struct BoardView: View {
     @ViewBuilder
     private func selectorPanel(height: CGFloat) -> some View {
         ZStack(alignment: .topLeading) {
-            DiceTheme.seamFill
             DiceResourceImage(entry: "IMG/selector.bmp")
                 .frame(width: 222, height: height)
                 .clipped()
-            // 원본 왼쪽 위 모서리의 어두운 픽셀
-            // (selector.bmp x0~24, y0~24)이 이음새에
-            // 노치로 보인다. 왼쪽을 전체 높이로 잘라
-            // 늘이면 y24 아래 아이콘 열 왼쪽이 잘려
-            // 채팅 패널에 덮인 것처럼 보이므로, 모서리만
-            // 아주 짙은 남색 단색으로 채워 메운다
-            // (2026-12-24 사용자 지정).
-            DiceTheme.seamFill
-                .frame(width: 25, height: 24)
-                .allowsHitTesting(false)
             if store.uiImage(entry: "IMG/selector.bmp") == nil {
                 Rectangle().stroke(DiceTheme.panelLight.opacity(0.7),
                                    lineWidth: 1)
@@ -10389,6 +10393,25 @@ struct BoardView: View {
             let now = timeline.date
             let entryElapsed = now.timeIntervalSince(
                 battle.enteredAt)
+            // 스마트폰은 상단 바·하단 패널이 1.25배라
+            // 보드 높이가 418에서 372.5로 줄어든다.
+            // 원본 전투 좌표를 그대로 쓰면 2줄 주사위
+            // 아래쪽(원본 y 402)과 전투 ROLL(중심 y 384,
+            // 확대 높이 70)이 하단 패널 뒤로 잘린다
+            // (2026-12-24 실기기 사진). 체스맨·대좌·
+            // 주사위 크기는 그대로 두고 스마트폰에서만
+            // 머리글/아래 연출/ROLL을 나눠 위로 올린다.
+            // 주사위 아래변은 y 367, ROLL 아래변은
+            // y 372로 보드 안에 들어온다. 태블릿은
+            // 오프셋 0이라 원본 좌표 그대로다.
+            let battleHeaderYOffset: CGFloat =
+                phoneUIScale > 1 ? -20 : 0
+            let battleLowerYOffset: CGFloat =
+                phoneUIScale > 1 ? -35 : 0
+            let battleRollYOffset: CGFloat =
+                phoneUIScale > 1 ? -47 : 0
+            let battleRollDieYOffset: CGFloat =
+                phoneUIScale > 1 ? -49 : 0
             ZStack {
                 // 배경 탭 건너뛰기는 두지 않는다. ROLL 탭이 배경
                 // 탭으로 함께 인식되면 빛/공격/주사위 연출이
@@ -10422,7 +10445,8 @@ struct BoardView: View {
                         .scaledToFit()
                         .frame(width: 355, height: 113)
                 }
-                .position(x: boardSize.width / 2, y: 292)
+                .position(x: boardSize.width / 2,
+                          y: 292 + battleLowerYOffset)
                 // BATTLE 글자 (winBattle.spr #0)
                 ZStack {
                     if store.uiFrame(entry: "IMG/winBattle.spr",
@@ -10438,7 +10462,8 @@ struct BoardView: View {
                         .scaledToFit()
                         .frame(width: 222, height: 42)
                 }
-                .position(x: boardSize.width / 2, y: 55)
+                .position(x: boardSize.width / 2,
+                          y: 55 + battleHeaderYOffset)
                 // 양쪽 합계. 작은 숫자가 아래에서 올라와
                 // 큰 숫자에 닿은 뒤에야 큰 합계가 바뀐다.
                 // 올라오는 숫자는 큰 숫자 뒤에 그려 닿으면
@@ -10449,16 +10474,21 @@ struct BoardView: View {
                 // 큰 합계가 바뀐다(사용자 영상 +3 -> 09,
                 // +2 -> 11).
                 battleBonusView(battle, side: 0, now: now)
-                    .position(x: boardSize.width / 2 - 125, y: 110)
+                    .position(x: boardSize.width / 2 - 125,
+                           y: 110 + battleHeaderYOffset)
                 battleBonusView(battle, side: 1, now: now)
-                    .position(x: boardSize.width / 2 + 125, y: 110)
+                    .position(x: boardSize.width / 2 + 125,
+                           y: 110 + battleHeaderYOffset)
                 battleTotalView(battle, side: 0, now: now)
-                    .position(x: boardSize.width / 2 - 125, y: 110)
+                    .position(x: boardSize.width / 2 - 125,
+                           y: 110 + battleHeaderYOffset)
                 battleTotalView(battle, side: 1, now: now)
-                    .position(x: boardSize.width / 2 + 125, y: 110)
+                    .position(x: boardSize.width / 2 + 125,
+                           y: 110 + battleHeaderYOffset)
                 // 속성 보정 ±2 체인(1194/1196/1195).
                 battleAttributeBonusView(battle, now: now)
-                    .position(x: boardSize.width / 2, y: 210)
+                    .position(x: boardSize.width / 2,
+                          y: 210 + battleHeaderYOffset)
                 // WIN/LOSE 글자는 합계 아래, 캐릭 머리 위에
                 // 뜬다(참고 사진 battle-win-lose.png).
                 // 체스맨보다 뒤에 그려 몸에 가려지지 않고,
@@ -10469,18 +10499,20 @@ struct BoardView: View {
                         .position(
                             x: boardSize.width / 2
                                 + (winSide == 0 ? -108 : 108),
-                            y: 168)
+                            y: 168 + battleLowerYOffset)
                     battleResultLabel(win: false)
                         .position(
                             x: boardSize.width / 2
                                 + (winSide == 0 ? 108 : -108),
-                            y: 168)
+                            y: 168 + battleLowerYOffset)
                 }
                 // 대좌 위 체스맨 (파티 전원 발판 안에 모임)
                 battleChessmen(battle, side: 0, now: now)
-                    .position(x: boardSize.width / 2 - 108, y: 247)
+                    .position(x: boardSize.width / 2 - 108,
+                          y: 247 + battleLowerYOffset)
                 battleChessmen(battle, side: 1, now: now)
-                    .position(x: boardSize.width / 2 + 108, y: 247)
+                    .position(x: boardSize.width / 2 + 108,
+                          y: 247 + battleLowerYOffset)
                 // 진 쪽 흰 빛 섬광(효과 OBS 1112 변이 1).
                 if let deathSide = battle.deathSide {
                     battleDeathFlashView(battle, side: deathSide,
@@ -10488,7 +10520,7 @@ struct BoardView: View {
                         .position(
                             x: boardSize.width / 2
                                 + (deathSide == 0 ? -108 : 108),
-                            y: 247)
+                            y: 247 + battleLowerYOffset)
                 }
                 // 공격 직전 빛은 대좌/체스맨 위 최상위에 그린다.
                 // 체스맨 컨테이너 안에 두면 대좌/VS에 가려 안
@@ -10498,7 +10530,7 @@ struct BoardView: View {
                         .position(
                             x: boardSize.width / 2
                                 + (glowSide == 0 ? -108 : 108),
-                            y: 247)
+                            y: 247 + battleLowerYOffset)
                 }
                 // 공격 이펙트 펑: 공격 모션 중에 효과 OBS가
                 // 캐릭터 앞에서 터진다(video3/battle-dice.mp4
@@ -10509,7 +10541,7 @@ struct BoardView: View {
                         .position(
                             x: boardSize.width / 2
                                 + (attackingSide == 0 ? -108 : 108),
-                            y: 247)
+                            y: 247 + battleLowerYOffset)
                 }
                 // 양쪽 주사위. 첫 줄 윗변(y 305)이
                 // 원본 주사위 흰 면 윗변(보드 y 약 310)에
@@ -10522,7 +10554,8 @@ struct BoardView: View {
                     .position(
                         x: boardSize.width / 2 - 125,
                         y: Self.battleDiceGridCenterY(
-                            count: battle.attackDice.count))
+                            count: battle.attackDice.count)
+                            + battleLowerYOffset)
                 diceGrid(battle.defenseDice,
                          rollingProgress: battleRollingProgress(
                             battle, side: 1, now: now),
@@ -10531,7 +10564,8 @@ struct BoardView: View {
                     .position(
                         x: boardSize.width / 2 + 125,
                         y: Self.battleDiceGridCenterY(
-                            count: battle.defenseDice.count))
+                            count: battle.defenseDice.count)
+                            + battleLowerYOffset)
                 // 왼쪽 카드 손패
                 // 지력 지원 때 속성 아이콘은 띄우지 않는다.
                 // 사용자 영상과 video4 같은 구간, battle-death
@@ -10551,11 +10585,13 @@ struct BoardView: View {
                         .shadow(color: .black, radius: 3)
                         .lineLimit(2)
                         .frame(width: 520)
-                        .position(x: boardSize.width / 2, y: 205)
+                        .position(x: boardSize.width / 2,
+                              y: 205 + battleLowerYOffset)
                 }
                 // 아래 ROLL
                 battleRollButton(battle, engine: engine)
-                    .position(x: boardSize.width / 2, y: 384)
+                    .position(x: boardSize.width / 2,
+                          y: 384 + battleRollYOffset)
                 // 전투 ROLL 위 주사위. 원본 영상(video4)과
                 // battle-roll-big-dice.png: ROLL을 누르기
                 // 전에는 옆 주사위와 같은 크기로 분홍 ROLL
@@ -10587,7 +10623,7 @@ struct BoardView: View {
                             battleRoll: true)
                         .position(
                             x: boardSize.width / 2,
-                            y: 341)
+                            y: 341 + battleRollDieYOffset)
                         .allowsHitTesting(false)
                 }
             }

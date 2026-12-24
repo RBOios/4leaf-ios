@@ -1,12 +1,13 @@
-"""보드 UI 2배 PNG(UI2X)·단색 채움 정적 검사.
+"""보드 UI 2배 PNG(UI2X)·상단 그라데이션 이어붙이기 검사.
 
 사용자가 Waifu2x 2x로 키운 UI 그림 9장(abilityBar,
 avatarBack, chatwnd, columnTop, menu, minimap, Panel,
 selector, topbar)을 UI2X/ 항목으로 넣고, 업스케일
 토글이 켜져 있으면 원본 BMP 대신 scale=2로 읽어
-표시 크기를 원본 그대로 유지한다. 상단 바 양끝과
-하단 패널 이음새는 그라데이션·늘인 조각이 아니라
-단색으로 채운다.
+표시 크기를 원본 그대로 유지한다. 상단 바 양끝
+빈 공간은 menu.bmp 가장자리 그라데이션 조각을
+잘라 이어붙이고, 하단 패널 이음새에는 단색 채움
+덮개를 넣지 않는다.
 """
 from pathlib import Path
 
@@ -48,15 +49,17 @@ def test_ui2x() -> None:
     assert "store.hasUI2x(entry: entry)" in src
     # 크로마키 뒤에도 scale=2가 유지된다.
     assert "scale: image.scale" in src
-    # 상단 바 양끝은 단색, 이음새는 아주 짙은 남색.
-    assert "static let topBarFill" in src
-    assert "52 / 255, green: 48 / 255, blue: 134 / 255" \
-        in src
+    # 상단 바 양끝은 menu.bmp 가장자리 그라데이션
+    # 조각을 잘라 이어붙이고, 하단 패널 이음새에는
+    # 단색 덮개가 없다.
+    assert "topBarFill" not in src
+    assert "let topBarGapWidth = max(" in src
+    assert "crop: CGRect(x: 606, y: 0," in src
     assert "static let seamFill" in src
     assert "31 / 255, green: 40 / 255, blue: 76 / 255" \
         in src
-    assert "DiceTheme.topBarFill" in src
-    assert ".background(DiceTheme.seamFill)" in src
+    assert src.count("DiceTheme.seamFill") == 1
+    assert ".background(DiceTheme.seamFill)" not in src
     # pack 검증도 UI2X 치수를 원본 BMP와 대조한다.
     pack = _read("pack_dice.py")
     assert "UI2X_ORIGINALS" in pack
