@@ -5451,8 +5451,24 @@ struct BoardView: View {
 
     // 원작 800x600 비율: 상단 바 30 + 보드 418 + 하단 152.
     // 하단은 minimap.bmp 172 + chatwnd.bmp 406 + selector.bmp 222.
-    private let stageTopBarHeight: CGFloat = 30
-    private let stagePanelHeight: CGFloat = 152
+    // 스마트폰(가로 약 19.5:9, 설계 폭 약 1300)은 화면
+    // 높이가 작아 설계 단위 그대로면 UI가 물리적으로
+    // 작게 보인다(2026-12-24 사용자 지적). 설계 폭이
+    // 1100 이상인 와이드 스마트폰에서만 UI를 1.25배로
+    // 키운다. 아이패드 mini(설계 폭 약 914)와 4:3
+    // 아이패드(800)는 기존 그대로다. 보드 타일 크기와
+    // 카메라 배율(defaultCameraScale/scale)은 건드리지
+    // 않고, 상단 바·하단 패널이 차지하는 높이만 늘어
+    // 보드 뷰포트가 그만큼 줄어든다.
+    private var phoneUIScale: CGFloat {
+        stageWidth >= 1100 ? 1.25 : 1
+    }
+    private var stageTopBarHeight: CGFloat {
+        30 * phoneUIScale
+    }
+    private var stagePanelHeight: CGFloat {
+        152 * phoneUIScale
+    }
 
     private var stageBoardSize: CGSize {
         CGSize(width: stageWidth,
@@ -5669,17 +5685,24 @@ struct BoardView: View {
             // EXIT 글자가 가로로 찌그러진다).
             DiceResourceImage(entry: "IMG/menu.bmp")
                 .frame(width: 608, height: 30)
+                .scaleEffect(phoneUIScale)
             HStack(spacing: 0) {
                 // columnTop.bmp는 96x64라 30 높이에 눌러
                 // 넣지 않고 위쪽 30만 잘라 보여준다.
                 DiceResourceImage(entry: "IMG/columnTop.bmp")
-                    .frame(width: 96, height: 64)
-                    .frame(width: 96, height: 30, alignment: .top)
+                    .frame(width: 96 * phoneUIScale,
+                           height: 64 * phoneUIScale)
+                    .frame(width: 96 * phoneUIScale,
+                           height: 30 * phoneUIScale,
+                           alignment: .top)
                     .clipped()
                 Spacer()
                 DiceResourceImage(entry: "IMG/columnTop.bmp")
-                    .frame(width: 96, height: 64)
-                    .frame(width: 96, height: 30, alignment: .top)
+                    .frame(width: 96 * phoneUIScale,
+                           height: 64 * phoneUIScale)
+                    .frame(width: 96 * phoneUIScale,
+                           height: 30 * phoneUIScale,
+                           alignment: .top)
                     .clipped()
             }
             // topbar.bmp(608x42, 빨간 크로마 오버레이)와
@@ -5691,10 +5714,12 @@ struct BoardView: View {
                 .frame(width: 608, height: 42)
                 .frame(width: 608, height: 30, alignment: .top)
                 .clipped()
+                .scaleEffect(phoneUIScale)
                 .allowsHitTesting(false)
             if let engine {
                 AttributeIconImage(
                     row: engine.mapAttribute.rawValue)
+                    .scaleEffect(phoneUIScale)
                     .allowsHitTesting(false)
                     .accessibilityLabel("맵 속성")
             }
@@ -5761,6 +5786,7 @@ struct BoardView: View {
             .padding(.leading, 14)
             .padding(.trailing, 16)
             .frame(width: 608)
+            .scaleEffect(phoneUIScale)
         }
     }
 
@@ -5815,9 +5841,11 @@ struct BoardView: View {
                 battleScreenView(
                     battle, engine: engine,
                     boardSize: CGSize(
-                        width: max(608, boardSize.width - 192),
+                        width: max(608, boardSize.width
+                                   - 192 * phoneUIScale),
                         height: boardSize.height))
-                    .frame(width: max(608, boardSize.width - 192),
+                    .frame(width: max(608, boardSize.width
+                                      - 192 * phoneUIScale),
                            height: boardSize.height)
                     .position(x: boardSize.width / 2,
                               y: boardSize.height / 2)
@@ -5827,8 +5855,8 @@ struct BoardView: View {
                     .frame(maxWidth: .infinity,
                            maxHeight: .infinity,
                            alignment: .topLeading)
-                    .padding(.leading, 102)
-                    .padding(.top, 14)
+                    .padding(.leading, 96 * phoneUIScale + 6)
+                    .padding(.top, 14 * phoneUIScale)
             }
             if let turnBannerPlayer, effectiveBattleScreen == nil {
                 // 원본처럼 보드 중앙에 고정한다(video4).
@@ -6263,15 +6291,33 @@ struct BoardView: View {
         // 어빌리티 선택 222 = 800, 높이 152. 넓어진 화면에서는
         // 미니맵/어빌리티는 원본 크기 그대로 두고 채팅 영역만
         // 늘어난 폭을 가져간다.
+        // 스마트폰에서는 미니맵/채팅/어빌리티를 원본 설계
+        // 크기(172/406/222x152)로 그린 뒤 통째로
+        // phoneUIScale배 확대한다. 내부 좌표·글자·버튼이
+        // 같은 비율로 커지고, 채팅 설계 폭만 줄어든
+        // 만큼 조정해 전체 폭이 무대 폭과 정확히 맞는다.
+        let uiScale = phoneUIScale
+        let chatDesignWidth = max(
+            406, (stageWidth - 394 * uiScale) / uiScale)
         HStack(alignment: .top, spacing: 0) {
-            minimapView(height: panelHeight)
-                .frame(width: 172, height: panelHeight)
-            chatPanel(height: panelHeight,
-                      width: max(406, stageWidth - 394))
-                .frame(width: max(406, stageWidth - 394),
-                       height: panelHeight)
-            selectorPanel(height: panelHeight)
-                .frame(width: 222, height: panelHeight)
+            minimapView(height: 152)
+                .frame(width: 172, height: 152)
+                .scaleEffect(uiScale, anchor: .topLeading)
+                .frame(width: 172 * uiScale,
+                       height: panelHeight,
+                       alignment: .topLeading)
+            chatPanel(height: 152, width: chatDesignWidth)
+                .frame(width: chatDesignWidth, height: 152)
+                .scaleEffect(uiScale, anchor: .topLeading)
+                .frame(width: chatDesignWidth * uiScale,
+                       height: panelHeight,
+                       alignment: .topLeading)
+            selectorPanel(height: 152)
+                .frame(width: 222, height: 152)
+                .scaleEffect(uiScale, anchor: .topLeading)
+                .frame(width: 222 * uiScale,
+                       height: panelHeight,
+                       alignment: .topLeading)
         }
         .frame(width: stageWidth, height: panelHeight)
         .background(DiceTheme.panelDark)
@@ -6518,7 +6564,8 @@ struct BoardView: View {
             DiceTheme.panelDark
             DiceResourceImage(entry: "IMG/avatarBack.bmp")
                 .scaledToFill()
-                .frame(width: 96, height: boardHeight)
+                .frame(width: 96 * phoneUIScale,
+                       height: boardHeight)
                 .clipped()
             VStack(spacing: 0) {
                 ForEach(players) { player in
@@ -6528,7 +6575,7 @@ struct BoardView: View {
                 Spacer(minLength: 0)
             }
         }
-        .frame(width: 96, height: boardHeight)
+        .frame(width: 96 * phoneUIScale, height: boardHeight)
         .clipped()
     }
 
@@ -6577,8 +6624,9 @@ struct BoardView: View {
         ZStack(alignment: .topLeading) {
             // 원본 아바타 틀(avatar.spr 프레임 31, 92x92).
             DiceResourceImage(entry: "IMG/avatar.spr", frame: 31)
-                .frame(width: 92, height: 92)
-                .offset(x: 2, y: 0)
+                .frame(width: 92 * phoneUIScale,
+                       height: 92 * phoneUIScale)
+                .offset(x: 2 * phoneUIScale, y: 0)
             // 치비 머리(OBS 1187, 아바타 순서와 같은
             // 14종)를 틀 안에 원본 크기로 둔다. 없으면
             // SAva/초상/OBS로 폴백한다.
@@ -6638,8 +6686,12 @@ struct BoardView: View {
             // 오른쪽을 봐 서로 마주본다(avatar-panels.png,
             // 2026-12-21 사용자 지적). 배지·이름 바는
             // 뒤집지 않는다.
-            .scaleEffect(x: player.id % 2 == 0 ? -1 : 1, y: 1)
-            .frame(width: 96, height: 92, alignment: .center)
+            .scaleEffect(x: (player.id % 2 == 0 ? -1 : 1)
+                             * phoneUIScale,
+                         y: phoneUIScale)
+            .frame(width: 96 * phoneUIScale,
+                   height: 92 * phoneUIScale,
+                   alignment: .center)
             // 1P~8P 배지와 CL 배지는 원본 크기 그대로다.
             VStack(alignment: .leading, spacing: 0) {
                 ZStack(alignment: .topLeading) {
@@ -6680,39 +6732,49 @@ struct BoardView: View {
             }
             .padding(.leading, 4)
             .padding(.top, 4)
+            .scaleEffect(phoneUIScale, anchor: .topLeading)
             // 색 점(avatar.spr 프레임 23~30).
             DiceResourceImage(entry: "IMG/avatar.spr",
                               frame: 23 + player.id)
-                .frame(width: 8, height: 8)
-                .offset(x: 84, y: 4)
+                .frame(width: 8 * phoneUIScale,
+                       height: 8 * phoneUIScale)
+                .offset(x: 84 * phoneUIScale,
+                        y: 4 * phoneUIScale)
             // 이름 색 바(avatar.spr #15~22, 88x13 원본).
             ZStack {
                 DiceResourceImage(entry: "IMG/avatar.spr",
                                   frame: 15 + player.id)
-                    .frame(width: 88, height: 13)
+                    .frame(width: 88 * phoneUIScale,
+                                   height: 13 * phoneUIScale)
                 if store.uiFrame(entry: "IMG/avatar.spr",
                                  frame: 15 + player.id) == nil {
                     Rectangle().fill(playerColor(player.id))
-                        .frame(width: 88, height: 13)
+                        .frame(width: 88 * phoneUIScale,
+                                   height: 13 * phoneUIScale)
                 }
                 Text(player.displayName.isEmpty
                      ? "플레이어 \(player.id + 1)" : player.displayName)
-                    .font(.system(size: 11, weight: .bold))
+                    .font(.system(size: 11 * phoneUIScale,
+                                  weight: .bold))
                     .foregroundStyle(.white)
                     .shadow(color: .black, radius: 1)
                     .lineLimit(1)
-                    .frame(width: 84, alignment: .leading)
-                    .padding(.leading, 4)
+                    .frame(width: 84 * phoneUIScale,
+                           alignment: .leading)
+                    .padding(.leading, 4 * phoneUIScale)
             }
-            .frame(width: 88, height: 13)
-            .offset(x: 4, y: height - 13)
+            .frame(width: 88 * phoneUIScale,
+                   height: 13 * phoneUIScale)
+            .offset(x: 4 * phoneUIScale,
+                    y: height - 13 * phoneUIScale)
         }
         // ZStack 자체 높이는 아바타 틀 92라, 카드 높이
         // 104.5 틀에 가운데 정렬하면 전체가 6.25 아래로
         // 밀려 이름 바 아랫부분이 잘린다(2026-12-21
         // 실기기 사진). 위쪽에 붙여 이름 바가 카드
         // 맨 아래에 온전히 들어가게 한다.
-        .frame(width: 96, height: height, alignment: .topLeading)
+        .frame(width: 96 * phoneUIScale, height: height,
+               alignment: .topLeading)
         .overlay(Rectangle().stroke(
             isCurrent ? DiceTheme.pink : Color.clear,
             lineWidth: 3))
@@ -6766,10 +6828,11 @@ struct BoardView: View {
                         .accessibilityLabel("카드 \(card.name)")
                     }
                 }
+                .scaleEffect(phoneUIScale, anchor: .topLeading)
                 .frame(maxWidth: .infinity, maxHeight: .infinity,
                        alignment: .topLeading)
-                .padding(.leading, 102)
-                .padding(.top, 14)
+                .padding(.leading, 96 * phoneUIScale + 6)
+                .padding(.top, 14 * phoneUIScale)
                 .opacity(entryProgress)
             }
         }
@@ -6806,10 +6869,12 @@ struct BoardView: View {
                 .accessibilityLabel("주사위 굴리기")
                 .accessibilityHint(canRoll
                     ? "주사위를 굴린다" : "지금은 굴릴 수 없어")
+                .scaleEffect(phoneUIScale,
+                             anchor: .bottomTrailing)
             }
         }
-        .padding(.trailing, 183)
-        .padding(.bottom, 38)
+        .padding(.trailing, 183 * phoneUIScale)
+        .padding(.bottom, 38 * phoneUIScale)
     }
 
     // 하단 왼쪽 미니맵. minimap.bmp(172x152) 틀에 칸/말 점,
@@ -11365,6 +11430,7 @@ struct BoardView: View {
                             ? .isSelected : [])
                 }
             }
+            .scaleEffect(phoneUIScale, anchor: .topLeading)
         }
     }
 
@@ -11392,6 +11458,7 @@ struct BoardView: View {
             // 적용하지 않는다. 입력만 막는다.
             RollButtonImage(kind: .battle,
                                 animated: canRoll)
+                .scaleEffect(phoneUIScale)
         }
         .buttonStyle(UndimmedButtonStyle())
         .allowsHitTesting(canRoll)
