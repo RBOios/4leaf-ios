@@ -2916,7 +2916,7 @@ struct GameEngine {
                 // 마지막 주사위가 없어 소모만 된다.
                 // 타입 검사 시간 초과를 피하려고 긴
                 // 중첩 삼항을 단계별로 푼다.
-                let opponentDice: Int
+                var opponentDice: Int
                 if isAttacker {
                     if let defender = context.defenderPlayer {
                         if context.defenseRolls.isEmpty {
