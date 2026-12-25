@@ -28,6 +28,6 @@
 - `dice_parse.py`, `sprite_decode.py` — 데이터·스프라이트 해석
 - `add_*2x.py`(`--out`으로 입력 pak 보존 가능),
   `add_nayatrei.py`, `add_veramod_awakened.py`,
-  `add_saladin3.py` — 자원 추가
+  `add_saladin3.py`, `add_cyrano.py` — 자원 추가
 - `simulate_rules.py` — 규칙 시뮬레이션
 - `test_*.py` — 규칙·전투·합류·멀티·세이브·검수 회귀 테스트
