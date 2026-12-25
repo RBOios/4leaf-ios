@@ -802,6 +802,55 @@ def test_peace_avoidance_log_before_tile():
     assert "peaceAvoidanceLogged" in engine
 
 
+def test_battle_right_dice_placeholder_survives_left_roll():
+    """왼쪽 ROLL 때 오른쪽 자리표시가 사라지면 안 된다.
+
+    엔진은 왼쪽 공개 이벤트에서 아직 공개되지 않은 오른쪽
+    눈을 숨기려고 secondaryRolls를 비워 보낸다. 화면이 그
+    빈 배열을 주사위 0개로 읽으면 오른쪽 칸이 왼쪽 굴림
+    내내 사라졌다가 오른쪽 ROLL 때 다시 나타난다
+    (2026-12-25 실기기 영상, 왼쪽 합 12·오른쪽 합 4).
+    """
+    def placeholder_count(sides, secondary, existing, estimated):
+        # FourLeafApp.playBattleDice의 개수 결정 거울.
+        if 1 in sides or secondary:
+            return len(secondary)
+        if not existing:
+            return estimated
+        return len(existing)
+
+    # 왼쪽만 공개: 오른쪽 2개 자리표시 유지(몬스터·체스맨 공통)
+    assert placeholder_count([0], [], [1, 1], 2) == 2
+    # 동점 재굴림: 이전 최종 눈 개수 유지, 값만 자리표시로
+    assert placeholder_count([0], [], [5, 2], 2) == 2
+    # 자리표시 없이 만들어진 화면: 추정 개수로 채움
+    assert placeholder_count([0], [], [], 3) == 3
+    # 구버전 양쪽 공개: secondary 개수가 기준
+    assert placeholder_count([0, 1], [4, 4, 4], [1, 1], 2) == 3
+    # 오른쪽 눈이 실린 왼쪽 이벤트도 secondary 기준
+    assert placeholder_count([0], [6], [1, 1], 2) == 1
+
+    here = Path(__file__).resolve().parent
+    candidates = [here.parent, here.parents[1] / "repo"]
+    repo = next(p for p in candidates
+                if (p / "FourLeafApp.swift").exists())
+    app = (repo / "FourLeafApp.swift").read_text(encoding="utf-8")
+    play = app.split("private func playBattleDice(", 1)[1]
+    play = play.split("private func battleAttributeBonus(", 1)[0]
+    # 빈 secondaryRolls로 오른쪽 개수를 0으로 만들던 옛 코드 금지
+    assert "count: presentation.secondaryRolls.count)" not in play.split(
+        "battle.attackTotal = nil")[0]
+    assert "defensePlaceholderCount" in play
+    assert "battle.defenseDice.count" in play
+    assert "estimatedBattleDiceCount(battle, side: 1)" in play
+    # 오른쪽만 공개 구간 진입 시에도 빛·공격 전에 채운다
+    assert play.index("if battle.defenseDice.isEmpty") < \
+        play.index("battle.glowSide = nil")
+    # 엔진은 왼쪽 공개 때 오른쪽 눈을 계속 숨긴다(누출 금지)
+    engine = (repo / "GameEngine.swift").read_text(encoding="utf-8")
+    assert "secondaryRolls: side == 0" in engine
+
+
 def main():
     test_duplicate_coords_exist()
     test_placed_monsters_in_dmo()
@@ -817,6 +866,7 @@ def main():
     test_battle_entry_sound_once()
     test_panel_hides_dice_results()
     test_peace_avoidance_log_before_tile()
+    test_battle_right_dice_placeholder_survives_left_roll()
     print("test_encounter_fade_dice: 전부 통과")
     return 0
 
