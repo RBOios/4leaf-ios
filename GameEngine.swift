@@ -6729,7 +6729,8 @@ struct GameEngine {
                 case .attackA, .defenseA, .moveA, .intellectA:
                     return raiderTargetAhead
                         && member.ability == .attackA ? 2 : 1
-                case .valkyrie, .duckFeet, .change, .reroll: return 3
+                case .valkyrie, .duckFeet, .change, .reroll,
+                     .opponentMinus: return 3
                 default: return 4
                 }
             }
@@ -7293,6 +7294,7 @@ struct GameEngine {
                      .defenseC, .intellectA, .intellectB, .intellectC,
                      .teamIntellect, .destroy, .block, .gs,
                      .destroyBlock, .valkyrie, .reroll,
+                     .opponentMinus,
                      .duckFeet, .change, .oddCurse, .evenCurse:
                     if jailedWithFree { continue }
                     let unitState = players[player].units[unit]
@@ -7457,8 +7459,8 @@ struct GameEngine {
                         break
                     }
                     // 공격 전용/방어 전용 버프는 조우 방향이
-                    // 맞아야 한다(45회차). 재굴림/Destroy+
-                    // Block은 참가 위치 쪽 방향만 본다.
+                    // 맞아야 한다(45회차). 재굴림/상대 주사위-6/
+                    // Destroy+Block은 참가 위치 쪽 방향만 본다.
                     let encounterKind: EncounterKind = {
                         switch ability {
                         case .attackA, .attackB, .attackC,
@@ -7478,7 +7480,7 @@ struct GameEngine {
                             return unitState.members[0].id
                                 == member.id
                                 ? .attack : .defense
-                        case .reroll:
+                        case .reroll, .opponentMinus:
                             if unitState.members.count == 1 {
                                 return .either
                             }
