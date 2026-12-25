@@ -5634,11 +5634,22 @@ struct BoardView: View {
     private var phoneUIScale: CGFloat {
         stageWidth >= 1100 ? 1.25 : 1
     }
+    // 하단 패널만 세로 배율을 따로 둔다. 가로·글자
+    // 크기는 1.25배를 유지하되 높이는 1.1배(152->167.2)
+    // 로 낮춰 보드 높이를 372.5에서 395.3으로 넓힌다.
+    // 1.25배 높이(190)에서는 전투 ROLL 아래가 하단
+    // 창에 잘리고 2줄 주사위가 창에 닿을 듯 붙었다
+    // (2026-12-25 실기기 사진). 내용을 잘라내지 않고
+    // 세로로만 살짝 눌러 미니맵·채팅·어빌리티 칸이
+    // 모두 그대로 보이게 한다. 태블릿은 1배 그대로다.
+    private var phonePanelScale: CGFloat {
+        phoneUIScale > 1 ? 1.1 : 1
+    }
     private var stageTopBarHeight: CGFloat {
         30 * phoneUIScale
     }
     private var stagePanelHeight: CGFloat {
-        152 * phoneUIScale
+        152 * phonePanelScale
     }
 
     private var stageBoardSize: CGSize {
@@ -6253,6 +6264,51 @@ struct BoardView: View {
         return nil
     }
 
+    // 어빌리티 제단 슬롯 14 자체 효과 스폰. 별빛
+    // 1118은 제단 뒤에 따로 그리므로 중복해 그리지
+    // 않고, 그 밖의 효과(시라노 보라 소용돌이 513
+    // 등)는 멤버 앞에 원본 시작 틱·길이·dx/dy 그대로
+    // 겹친다. 제단에서는 슬롯 14 프레임만 그리고
+    // 스폰을 버려 시라노 마법 동작만 취하고 이펙트가
+    // 안 나왔다(2026-12-25 실기기 지적).
+    @ViewBuilder
+    private func abilityAltarEffects(
+        _ member: Chessman, tick: Int
+    ) -> some View {
+        let animations = store.chessmanAnimations(member)
+        if animations.indices.contains(14),
+           animations[14].isUsable {
+            ForEach(Array(animations[14].effects.enumerated()),
+                    id: \.offset) { _, effect in
+                if effect.effectID != 1118,
+                   tick >= effect.start,
+                   tick < effect.start + effect.duration {
+                    let effectAnimations = store
+                        .effectAnimations(
+                            effectID: effect.effectID)
+                    if effectAnimations.indices
+                        .contains(effect.variant),
+                       effectAnimations[effect.variant]
+                        .isUsable,
+                       let step = effectAnimations[
+                        effect.variant].step(
+                            atTick: tick - effect.start,
+                            loop: false) {
+                        OriginalOBSImage(
+                            objectID: effect.effectID,
+                            sprite: step.sprite,
+                            frame: step.frame,
+                            useAnchor: true)
+                            .position(
+                                x: 190 + CGFloat(effect.dx),
+                                y: 190 + CGFloat(effect.dy))
+                            .zIndex(4)
+                    }
+                }
+            }
+        }
+    }
+
     private var hasEventWindow: Bool {
         guard let highlight, let label = bannerText else {
             return false
@@ -6308,21 +6364,58 @@ struct BoardView: View {
                         // 제단·받침·별빛보다 앞에 둔다.
                         // 실기기 사진에서 제단만 보이고
                         // 멤버가 없던 문제의 수정이다.
-                        if let member = eventMember(highlight),
-                           let frame = abilityMemberFrame(
-                               member, tick: tick) {
-                            Image(uiImage: frame.image)
-                                .resizable()
-                                .interpolation(.none)
-                                .frame(
-                                    width: CGFloat(frame.width),
-                                    height: CGFloat(frame.height))
-                                .position(
-                                    x: 190 + CGFloat(frame.anchorX)
-                                        + CGFloat(frame.width) / 2,
-                                    y: 190 + CGFloat(frame.anchorY)
-                                        + CGFloat(frame.height) / 2)
-                                .zIndex(3)
+                        if let member = eventMember(highlight) {
+                            // 슬롯 14 동작과 자체 효과를
+                            // 제단 연출 시간(별빛 1118
+                            // 66틱)에 비례해 재생한다.
+                            // 원본 슬롯 14는 69~75틱이라
+                            // 거의 그대로고, 시라노처럼
+                            // 20틱인 마법 동작·이펙트
+                            // 513도 처음 0.67초에 끝나지
+                            // 않고 제단이 떠 있는 동안
+                            // 손 뻗는 동작에 맞춰 보인다.
+                            let memberAnimations = store
+                                .chessmanAnimations(member)
+                            let slotTicks = memberAnimations
+                                .indices.contains(14)
+                                && memberAnimations[14]
+                                    .isUsable
+                                ? memberAnimations[14]
+                                    .totalTicks : 0
+                            let highlightTicks = max(
+                                1, Int(highlight.duration
+                                    / max(0.1, playbackSpeed)
+                                    * 30))
+                            let memberTick = slotTicks > 0
+                                ? min(slotTicks - 1,
+                                      max(0, tick) * slotTicks
+                                          / highlightTicks)
+                                : tick
+                            if let frame = abilityMemberFrame(
+                                member, tick: memberTick) {
+                                Image(uiImage: frame.image)
+                                    .resizable()
+                                    .interpolation(.none)
+                                    .frame(
+                                        width: CGFloat(
+                                            frame.width),
+                                        height: CGFloat(
+                                            frame.height))
+                                    .position(
+                                        x: 190
+                                            + CGFloat(
+                                                frame.anchorX)
+                                            + CGFloat(
+                                                frame.width) / 2,
+                                        y: 190
+                                            + CGFloat(
+                                                frame.anchorY)
+                                            + CGFloat(
+                                                frame.height) / 2)
+                                    .zIndex(3)
+                            }
+                            abilityAltarEffects(
+                                member, tick: memberTick)
                         }
                     } else if label.contains("감옥") {
                         // winJail 창 안에 멤버를 세우고
@@ -6498,29 +6591,37 @@ struct BoardView: View {
         // 미니맵/어빌리티는 원본 크기 그대로 두고 채팅 영역만
         // 늘어난 폭을 가져간다.
         // 스마트폰에서는 미니맵/채팅/어빌리티를 원본 설계
-        // 크기(172/406/222x152)로 그린 뒤 통째로
-        // phoneUIScale배 확대한다. 내부 좌표·글자·버튼이
-        // 같은 비율로 커지고, 채팅 설계 폭만 줄어든
-        // 만큼 조정해 전체 폭이 무대 폭과 정확히 맞는다.
+        // 크기(172/406/222x152)로 그린 뒤 가로는
+        // phoneUIScale배, 세로는 phonePanelScale배로
+        // 확대한다. 하단 창 높이를 낮춰 전투 ROLL·주사위가
+        // 창에 잘리거나 닿지 않게 보드 높이를 넓히기
+        // 위해서다(2026-12-25 실기기 사진). 내부 좌표·
+        // 글자·버튼은 잘리지 않고 세로로만 살짝 눌리며,
+        // 채팅 설계 폭만 줄어든 만큼 조정해 전체 폭이
+        // 무대 폭과 정확히 맞는다.
         let uiScale = phoneUIScale
+        let panelScale = phonePanelScale
         let chatDesignWidth = max(
             406, (stageWidth - 394 * uiScale) / uiScale)
         HStack(alignment: .top, spacing: 0) {
             minimapView(height: 152)
                 .frame(width: 172, height: 152)
-                .scaleEffect(uiScale, anchor: .topLeading)
+                .scaleEffect(x: uiScale, y: panelScale,
+                             anchor: .topLeading)
                 .frame(width: 172 * uiScale,
                        height: panelHeight,
                        alignment: .topLeading)
             chatPanel(height: 152, width: chatDesignWidth)
                 .frame(width: chatDesignWidth, height: 152)
-                .scaleEffect(uiScale, anchor: .topLeading)
+                .scaleEffect(x: uiScale, y: panelScale,
+                             anchor: .topLeading)
                 .frame(width: chatDesignWidth * uiScale,
                        height: panelHeight,
                        alignment: .topLeading)
             selectorPanel(height: 152)
                 .frame(width: 222, height: 152)
-                .scaleEffect(uiScale, anchor: .topLeading)
+                .scaleEffect(x: uiScale, y: panelScale,
+                             anchor: .topLeading)
                 .frame(width: 222 * uiScale,
                        height: panelHeight,
                        alignment: .topLeading)
@@ -10407,17 +10508,20 @@ struct BoardView: View {
             let now = timeline.date
             let entryElapsed = now.timeIntervalSince(
                 battle.enteredAt)
-            // 스마트폰은 상단 바·하단 패널이 1.25배라
-            // 보드 높이가 418에서 372.5로 줄어든다.
-            // 원본 전투 좌표를 그대로 쓰면 2줄 주사위
-            // 아래쪽(원본 y 402)과 전투 ROLL(중심 y 384,
-            // 확대 높이 70)이 하단 패널 뒤로 잘린다
-            // (2026-12-24 실기기 사진). 체스맨·대좌·
-            // 주사위 크기는 그대로 두고 스마트폰에서만
-            // 머리글/아래 연출/ROLL을 나눠 위로 올린다.
-            // 주사위 아래변은 y 367, ROLL 아래변은
-            // y 372로 보드 안에 들어온다. 태블릿은
-            // 오프셋 0이라 원본 좌표 그대로다.
+            // 스마트폰은 상단 바 1.25배·하단 패널 세로
+            // 1.1배라 보드 높이가 418에서 395.3으로
+            // 줄어든다. 원본 전투 좌표를 그대로 쓰면
+            // 2줄 주사위 아래쪽(원본 y 402)과 전투
+            // ROLL(중심 y 384, 확대 높이 70)이 하단
+            // 패널 뒤로 잘린다(2026-12-24 실기기 사진).
+            // 체스맨·대좌·주사위 크기는 그대로 두고
+            // 스마트폰에서만 머리글/아래 연출/ROLL을
+            // 나눠 위로 올린다. 주사위 아래변은 y 367,
+            // ROLL 아래변은 y 372라 하단 창까지 각각
+            // 약 28·23 여백이 남는다(2026-12-25 사진에서
+            // ROLL 잘림·주사위 닿음 지적 뒤 하단 창
+            // 높이를 낮춘 값이다). 태블릿은 오프셋
+            // 0이라 원본 좌표 그대로다.
             let battleHeaderYOffset: CGFloat =
                 phoneUIScale > 1 ? -20 : 0
             let battleLowerYOffset: CGFloat =
