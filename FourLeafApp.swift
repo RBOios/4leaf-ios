@@ -9366,9 +9366,33 @@ struct BoardView: View {
             // 순서를 다시 재생한다.
             battle.attackDice = Array(
                 repeating: 1, count: presentation.rolls.count)
+            // 왼쪽 공개 이벤트는 아직 공개되지 않은 오른쪽
+            // 눈을 숨기려고 secondaryRolls를 비워 보낸다
+            // (엔진 logBattleRoll side 0). 그 빈 배열을
+            // 주사위 0개로 읽으면 오른쪽 자리표시가 왼쪽
+            // ROLL 순간 사라졌다가 오른쪽 ROLL 때 다시
+            // 나타난다(2026-12-25 실기기 영상: 왼쪽 합 12,
+            // 오른쪽 합 4인 노동자스켈톤전). 원본처럼 양쪽
+            // 자리표시는 전투 내내 함께 있어야 하므로,
+            // 오른쪽을 함께 공개하는 이벤트일 때만 개수를
+            // secondaryRolls에 맞추고, 왼쪽만 공개할 때는
+            // 기존 개수를 유지한 채 자리표시로만 되돌린다.
+            // 화면이 자리표시 없이 만들어진 경우에만 추정
+            // 개수로 채운다.
+            let defensePlaceholderCount: Int
+            if sides.contains(1)
+                || !presentation.secondaryRolls.isEmpty {
+                defensePlaceholderCount =
+                    presentation.secondaryRolls.count
+            } else if battle.defenseDice.isEmpty {
+                defensePlaceholderCount =
+                    estimatedBattleDiceCount(battle, side: 1)
+            } else {
+                defensePlaceholderCount = battle.defenseDice.count
+            }
             battle.defenseDice = Array(
                 repeating: 1,
-                count: presentation.secondaryRolls.count)
+                count: defensePlaceholderCount)
             battle.attackTotal = nil
             battle.defenseTotal = nil
             battle.attackCountUp = 0
@@ -9386,6 +9410,32 @@ struct BoardView: View {
             battle.resultWinSide = nil
             battle.resultText = nil
             battle.bannerText = nil
+        }
+        // 오른쪽만 공개하는 구간으로 바로 들어와도(이어하기·
+        // 화면 재생성) 빛·공격 구간부터 양쪽 자리표시가
+        // 보여야 한다. 주사위 확정 직전에야 개수를 맞추면
+        // 그때까지 오른쪽 칸이 비어 보인다.
+        if battle.attackDice.isEmpty {
+            // 오른쪽 공개 이벤트의 rolls는 이미 공개된 왼쪽
+            // 최종 눈이라 자리표시가 아니라 그대로 보여준다.
+            if sides.contains(1), !presentation.rolls.isEmpty {
+                battle.attackDice = presentation.rolls
+            } else {
+                let attackPlaceholderCount =
+                    presentation.rolls.isEmpty
+                    ? estimatedBattleDiceCount(battle, side: 0)
+                    : presentation.rolls.count
+                battle.attackDice = Array(
+                    repeating: 1, count: attackPlaceholderCount)
+            }
+        }
+        if battle.defenseDice.isEmpty {
+            let defensePlaceholderCount =
+                presentation.secondaryRolls.isEmpty
+                ? estimatedBattleDiceCount(battle, side: 1)
+                : presentation.secondaryRolls.count
+            battle.defenseDice = Array(
+                repeating: 1, count: defensePlaceholderCount)
         }
         battle.glowSide = nil
         battle.glowMemberID = nil
