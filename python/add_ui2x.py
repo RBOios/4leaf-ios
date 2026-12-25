@@ -16,7 +16,9 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from pack_dice import (assert_2x_matches_original,  # noqa: E402
+from pack_dice import (assert_2x_matches_original,
+                       assert_out_path_available,
+                       split_force_flag,  # noqa: E402
                        check_zip_limits, pack, prune_prefix,
                        read_4lpk, read_zip_entry,
                        replacement_summary, validate_png)
@@ -48,21 +50,43 @@ def parse_ui2x_name(name):
     return m.group(1)
 
 
+def load_ui2x_png(data, name):
+    """UI2X 입력이 실제 PNG인지 보고 RGBA로 다시 쓴다.
+
+    .png 이름만으로 JPEG 손실 압축본을 받아들이지
+    않는다(176회차 13번). Waifu2x 출력은 알파 없는
+    RGB라 픽셀은 그대로 두고 RGBA로 다시 인코딩한다.
+    """
+    from PIL import Image
+    with Image.open(io.BytesIO(data)) as opened:
+        assert opened.format == "PNG", \
+            f"{name}: PNG 아님 ({opened.format})"
+        assert getattr(opened, "n_frames", 1) == 1, name
+        if opened.mode != "RGBA":
+            buffer = io.BytesIO()
+            opened.convert("RGBA").save(buffer, format="PNG")
+            return buffer.getvalue()
+    return data
+
+
 def main():
-    argv = sys.argv[1:]
+    argv, force = split_force_flag(sys.argv[1:])
     out_path = None
     if len(argv) == 4 and argv[2] == "--out":
         out_path = Path(argv[3])
         argv = argv[:2]
     if len(argv) != 2:
         print(f"사용법: {sys.argv[0]} <dice.pak> <zip> "
-              "[--out <출력 pak>]",
+              "[--out <출력 pak>] [--force]",
               file=sys.stderr)
         return 2
     pak_path = Path(argv[0])
     zip_path = Path(argv[1])
     if out_path is None:
         out_path = pak_path
+    # --out이 입력 pak 아닌 기존 파일을 덮지 않게 한다
+    # (174회차 14번). 제자리 갱신은 허용한다.
+    assert_out_path_available(out_path, [pak_path], force)
     assert out_path.resolve() != zip_path.resolve(), \
         "출력 pak과 zip 경로가 같음"
     assert pak_path.resolve() != zip_path.resolve(), \
@@ -87,16 +111,7 @@ def main():
             original = Image.open(
                 io.BytesIO(items[original_entry])
             ).convert("RGBA")
-            data = read_zip_entry(z, name)
-            # Waifu2x 출력은 알파 없는 RGB라 기존 2배
-            # PNG 검증(알파 필수)에 걸린다. 픽셀은
-            # 그대로 두고 RGBA로 다시 인코딩한다.
-            with Image.open(io.BytesIO(data)) as opened:
-                if opened.mode != "RGBA":
-                    buffer = io.BytesIO()
-                    opened.convert("RGBA").save(
-                        buffer, format="PNG")
-                    data = buffer.getvalue()
+            data = load_ui2x_png(read_zip_entry(z, name), name)
             validate_png(
                 data, (original.width * 2,
                        original.height * 2))

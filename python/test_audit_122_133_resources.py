@@ -232,8 +232,28 @@ def main():
     validate_png(make_png(extra=[(
         b"pCAL", b"cal\0" + struct.pack(">iiB", 0, 255, 0)
         + b"\0" + b"1.0\0-2")]))
-    profile = bytearray(132)
-    struct.pack_into(">I", profile, 0, 132)
+    # 필수 태그(desc·wtpt·원색·전송)를 갖춘 mntr
+    # 프로필. 태그 0개 프로필은 176회차 14번으로
+    # 거부되므로 정상 프로필 형태로 만든다.
+    _tags = [(b"desc", b"desc" + b"\0" * 4 + b"test\0\0\0\0"),
+             (b"wtpt", b"xyz " + b"\0" * 16),
+             (b"rXYZ", b"xyz " + b"\0" * 16),
+             (b"gXYZ", b"xyz " + b"\0" * 16),
+             (b"bXYZ", b"xyz " + b"\0" * 16),
+             (b"rTRC", b"curv" + b"\0" * 8),
+             (b"gTRC", b"curv" + b"\0" * 8),
+             (b"bTRC", b"curv" + b"\0" * 8)]
+    _data_off = 132 + len(_tags) * 12
+    profile = bytearray(_data_off)
+    _offset = _data_off
+    for _index, (_sig, _data) in enumerate(_tags):
+        struct.pack_into(">4sII", profile,
+                         132 + _index * 12, _sig,
+                         _offset, len(_data))
+        profile += _data
+        _offset += len(_data)
+    struct.pack_into(">I", profile, 0, len(profile))
+    struct.pack_into(">I", profile, 128, len(_tags))
     profile[12:16] = b"mntr"
     profile[16:20] = b"RGB "
     profile[20:24] = b"XYZ "

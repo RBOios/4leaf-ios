@@ -24,14 +24,19 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from pack_dice import (BG_BACKDROPS,  # noqa: E402
+from pack_dice import (BG_BACKDROPS,
+                       assert_out_path_available,
+                       split_force_flag,  # noqa: E402
                        assert_2x_matches_original, pack,
                        prune_prefix, read_4lpk,
                        replacement_summary, validate_png,
                        validate_resource_content)
 
-# 입력 파일명 -> pak 항목. 파일명이 달라도 이 순서의
-# 인자로 받는다: bgtile2x village forest cliff ice cave.
+# 입력 파일명 -> pak 항목. 이 순서의 인자로 받는다:
+# bgtile2x village forest cliff ice cave. 파일명에 다른
+# 배경 이름이 들어 있으면 맞바꾼 인자로 보고 거부한다
+# (174회차 10번). forest/cliff/ice는 치수가 같아 내용
+# 검사만으로는 맞바꿈을 잡을 수 없다.
 BACKGROUND_ENTRIES = (
     "BG/bgtile2x.png",
     "BG/village.jpg",
@@ -42,6 +47,33 @@ BACKGROUND_ENTRIES = (
 )
 
 MAX_BACKDROP_WIDTH = 1920
+
+# 배경 역할별 파일명 토큰. 입력 파일명에 다른 역할
+# 토큰이 있으면 순서가 바뀐 것이다.
+BACKGROUND_NAME_TOKENS = (
+    ("bgtile",),
+    ("village", "마을"),
+    ("forest", "숲"),
+    ("cliff", "절벽"),
+    ("ice", "얼음"),
+    ("cave", "어두운"),
+)
+
+
+def assert_background_input_names(inputs):
+    """입력 파일명 토큰과 인자 순서가 맞는지 본다."""
+    for index, input_path in enumerate(inputs):
+        name = Path(input_path).name.lower()
+        for role, tokens in enumerate(
+                BACKGROUND_NAME_TOKENS):
+            if role == index:
+                continue
+            for token in tokens:
+                assert token not in name, (
+                    f"배경 입력 순서 의심: {input_path}는 "
+                    f"{BACKGROUND_ENTRIES[role]} 이름인데 "
+                    f"{BACKGROUND_ENTRIES[index]} 자리에 있음")
+
 
 
 def _backdrop_bytes(data: bytes) -> bytes:
@@ -61,7 +93,7 @@ def _backdrop_bytes(data: bytes) -> bytes:
 
 
 def main():
-    argv = sys.argv[1:]
+    argv, force = split_force_flag(sys.argv[1:])
     out_path = None
     if len(argv) == 9 and argv[7] == "--out":
         out_path = Path(argv[8])
@@ -70,12 +102,16 @@ def main():
         print(f"사용법: {sys.argv[0]} <dice.pak> "
               "<bgtile2x.png> <village.jpg> <forest.jpg> "
               "<cliff.jpg> <ice.jpg> <cave.jpg> "
-              "[--out <출력 pak>]", file=sys.stderr)
+              "[--out <출력 pak>] [--force]", file=sys.stderr)
         return 2
     pak_path = Path(argv[0])
     inputs = [Path(arg) for arg in argv[1:]]
     if out_path is None:
         out_path = pak_path
+    # --out이 입력 pak 아닌 기존 파일을 덮지 않게 한다
+    # (174회차 14번). 제자리 갱신은 허용한다.
+    assert_out_path_available(out_path, [pak_path], force)
+    assert_background_input_names(inputs)
     for input_path in inputs:
         assert out_path.resolve() != input_path.resolve(), \
             "출력 pak과 입력 경로가 같음"

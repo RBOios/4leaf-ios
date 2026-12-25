@@ -520,6 +520,41 @@ def parse_tis(data: bytes):
     return result
 
 
+# --verify가 요구하는 Dice 폴더 핵심 자원(173회차
+# 15번). OBS/SND/IMG 등 핵심 pak이 없어도 성공하던
+# 것을 막는다. 원본 extracted/4LEAF/Dice 실측 목록이다.
+VERIFY_REQUIRED_PAKS = (
+    "ABL.pak", "BNR.pak", "CHR.pak", "CRD.pak",
+    "D1Region.pak", "DMP.pak", "Dialog.pak", "Gif.pak",
+    "IMG.pak", "Map.pak", "OBS.pak", "OBS2.pak",
+    "OBS3.pak", "Region.pak", "Room.pak", "SND.pak",
+    "SND2.pak", "SND3.pak", "TIS.pak")
+VERIFY_REQUIRED_FILES = (
+    "MapList.d1", "Dice.ini", "G3P1.crd",
+    "dice_banner.ini")
+
+
+def verify_dice_folder(dice):
+    """Dice 폴더 핵심 자원이 전부 있고 읽히는지 본다."""
+    dice = Path(dice)
+    assert dice.is_dir(), f"Dice 폴더 없음: {dice}"
+    for name in VERIFY_REQUIRED_FILES:
+        assert (dice / name).is_file(), \
+            f"핵심 자원 누락: {name}"
+    total = 0
+    for name in VERIFY_REQUIRED_PAKS:
+        pak = dice / name
+        assert pak.is_file(), f"핵심 PAK 누락: {name}"
+        entries = read_pak(pak)
+        assert entries, f"핵심 PAK 빈 항목: {name}"
+        total += len(entries)
+    for track in range(7):
+        assert (dice / "MIDI" / f"{track:02d}.mp3").is_file() \
+            or (dice / "MIDI" / f"{track:02d}.mid").is_file(), \
+            f"BGM 누락: MIDI/{track:02d}"
+    return total
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("dice_dir", help="extracted/4LEAF/Dice 폴더")
@@ -527,6 +562,10 @@ def main():
     ap.add_argument("--verify", action="store_true", help="맵 그래프 검증 출력")
     args = ap.parse_args()
     dice = Path(args.dice_dir)
+    if args.verify:
+        total = verify_dice_folder(dice)
+        print(f"verify: 핵심 PAK {len(VERIFY_REQUIRED_PAKS)}개, "
+              f"항목 {total}개, BGM 7곡 확인")
 
     # 출력이 입력 파일과 같으면 원본을 JSON으로 덮지
     # 않는다(71회차). 쓰기는 전부 파싱한 뒤 마지막에 한다.

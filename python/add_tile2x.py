@@ -20,7 +20,9 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from pack_dice import (assert_2x_matches_original,  # noqa: E402
+from pack_dice import (assert_2x_matches_original,
+                       assert_out_path_available,
+                       split_force_flag,  # noqa: E402
                        check_zip_limits, pack, prune_prefix,
                        read_4lpk, read_zip_entry,
                        replacement_summary, validate_png)
@@ -77,20 +79,23 @@ def apply_original_alpha_mask(data, original):
 
 
 def main():
-    argv = sys.argv[1:]
+    argv, force = split_force_flag(sys.argv[1:])
     out_path = None
     if len(argv) == 4 and argv[2] == "--out":
         out_path = Path(argv[3])
         argv = argv[:2]
     if len(argv) != 2:
         print(f"사용법: {sys.argv[0]} <dice.pak> <zip> "
-              "[--out <출력 pak>]",
+              "[--out <출력 pak>] [--force]",
               file=sys.stderr)
         return 2
     pak_path = Path(argv[0])
     zip_path = Path(argv[1])
     if out_path is None:
         out_path = pak_path
+    # --out이 입력 pak 아닌 기존 파일을 덮지 않게 한다
+    # (174회차 14번). 제자리 갱신은 허용한다.
+    assert_out_path_available(out_path, [pak_path], force)
     assert out_path.resolve() != zip_path.resolve(), \
         "출력 pak과 zip 경로가 같음"
     assert pak_path.resolve() != zip_path.resolve(), \

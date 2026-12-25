@@ -18,7 +18,12 @@ CHR 512/OBS 512/ABL 902, 소드·이동 네모 주사위 2개·
 14~16에서 손 앞 (-75,-40)에 4틱부터 16틱 스폰해
 손에 붙지 않고 앞에 떨어져 나와야 한다. 어빌리티
 제단 창에서도 슬롯 14 스폰(별빛 1118 제외)을
-멤버 앞에 그려야 한다.
+멤버 앞에 그려야 한다. 앞 기본 자세는 012~015
+4장(각 6틱, 슬롯 2), 전투 기본 자세는 024~027
+4장(각 6틱, 슬롯 1, 거울상) 반복이어야 하고,
+상태이상 옆/앞(슬롯 10/11)과 선행(슬롯 13)도
+같은 자세를 써야 한다. 뒤 대기(슬롯 0)는 전용
+반복이 없어 084 한 장이다.
 """
 import hashlib
 import io
@@ -45,7 +50,7 @@ def main():
     items = read_4lpk(pak_path)
     assert len(items) == 1090, len(items)
     digest = hashlib.md5(pak_path.read_bytes()).hexdigest()
-    assert digest == "169300d1f82998ecfd9d32cb25f65776", digest
+    assert digest == "3bc8b8de5997dc1b06f00a828c3278f3", digest
 
     chr_data = items["CHR/0512.chr"]
     assert chr_data[196:260].split(b"\0")[0].decode("cp949") \
@@ -66,10 +71,35 @@ def main():
 
     sprites, _ = parse_sprites(items["OBS/512.obs"])
     animations = parse_animations(items["OBS/512.obs"])
-    assert len(sprites[0].frames) == 28
+    assert len(sprites[0].frames) == 34
     assert [a.total_ticks for a in animations] == [
         24, 24, 24, 24, 24, 24, 36, 36, 36, 36, 36, 36,
         71, 24, 20, 20, 20]
+    # 앞 기본 012~015·전투 기본 024~027 반복.
+    # 선택 순서: 0=084, 1~4=024~027(거울상),
+    # 5~8=012~015다. 슬롯 총 틱은 기존과 같다.
+    assert animations[1].frame_steps == \
+        [(i * 6, 6, 1 + i) for i in range(4)]
+    assert animations[2].frame_steps == \
+        [(i * 6, 6, 5 + i) for i in range(4)]
+    assert animations[10].frame_steps == \
+        [(i * 9, 9, 1 + i) for i in range(4)]
+    assert animations[11].frame_steps == \
+        [(i * 9, 9, 5 + i) for i in range(4)]
+    assert animations[13].frame_steps == \
+        animations[1].frame_steps
+    assert animations[0].frame_steps == [(0, 24, 0)]
+    battle_frames = sprites[0].frames[1:5]
+    assert [(f.width, f.height) for f in battle_frames] == \
+        [(57, 67), (55, 67), (53, 65), (55, 67)]
+    assert [(f.anchor_x, f.anchor_y)
+            for f in battle_frames] == \
+        [(-29, -58), (-28, -58), (-27, -56), (-28, -58)]
+    front_frames = sprites[0].frames[5:9]
+    assert [(f.width, f.height) for f in front_frames] == \
+        [(47, 68)] * 4
+    assert [(f.anchor_x, f.anchor_y)
+            for f in front_frames] == [(-23, -59)] * 4
     # 301~308은 흑태자 앞 2타 속도인 51틱이다.
     assert [step[1] for step in animations[12].frame_steps[:8]] == \
         [6, 10, 6, 6, 8, 3, 3, 9]

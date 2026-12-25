@@ -2,8 +2,9 @@
 """시라노를 dice.pak에 커스텀 체스맨으로 추가한다.
 
 원작 주사위의 잔영에는 없는 캐릭터다. 사용자가 추출해 준
-스프라이트 zip(공격 301~313, 맵 이동 072~087, 맵 기본
-자세 002, 전투 기본 자세 300, 전투 패배 192)과 초상화
+스프라이트 zip(공격 301~313, 맵 이동 072~087,
+전투 패배 192), 앞 기본 자세 반복 012~015(pose.zip),
+전투 기본 자세 반복 024~027과 초상화
 원본 56x69·2배본 112x138만 쓴다. 새로 그린 그림은 없다.
 
 사용자 지정(2026-12-25): 이름 시라노, 속성 소드,
@@ -49,20 +50,25 @@
 (나야트레이 발밑 +9, 살라딘2(C) +7~+10)과 맞춘다.
 이동·대기·패배는 발밑 +9, 가로 중심 정렬이다.
 
-방향: 공격 301~313과 전투 기본 300은 오른쪽을 본다.
-주사위 OBS 옆모습 규약은 왼쪽이고 앱이 왼쪽 진영만
-거울상으로 뒤집으므로, 공격·전투 대기·선행 프레임은
-pak 변환 때 거울상으로 넣어 왼쪽을 보게 한다. 맵 이동
-옆 080~083은 이미 왼쪽을 봐 원본 그대로 넣는다.
+방향: 공격 301~313과 전투 기본 024~027은 오른쪽을
+본다. 주사위 OBS 옆모습 규약은 왼쪽이고 앱이 왼쪽
+진영만 거울상으로 뒤집으므로, 공격·전투 대기·선행
+프레임은 pak 변환 때 거울상으로 넣어 왼쪽을 보게
+한다. 앞 기본 012~015와 맵 이동 옆 080~083은 원본
+그대로 넣는다. 뒤 대기만 전용 반복 프레임이 없어
+이동 뒤 첫 자세 084 한 장을 유지한다.
 
 슬롯 구성:
-  0 대기 뒤 084, 1 대기 옆 300(거울상), 2 대기 앞 002
+  0 대기 뒤 084, 1 대기 옆(전투 기본) 024~027
+    반복(거울상, 각 6틱 총 24틱),
+    2 대기 앞(기본 자세) 012~015 반복(각 6틱 총 24틱)
   3 이동 뒤 084~087, 4 이동 옆 080~083, 5 이동 앞 076~079
   6~8 패배 뒤/옆/앞 전부 192 + 패배 구체 1112 변이 1
-  9~11 상태이상 뒤/옆/앞 + 저주 코어 1114
+  9~11 상태이상 뒤 084/옆 024~027/앞 012~015
+        + 저주 코어 1114(총 36틱 유지)
   12 공격 301~313(거울상, 301~308은 흑태자 앞
      2타 속도인 51틱, 309~313은 기존 GIF 간격)
-  13 선행 300(거울상) + 작은 빛 1099 변이 1
+  13 선행 024~027 반복(거울상) + 작은 빛 1099 변이 1
   14~16 어빌리티/승리 망토 펼치기 309~313(거울상)
         + 손 앞 보라 소용돌이 이펙트 513 스폰
 
@@ -85,7 +91,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 from add_veramod_awakened import (assert_frame_pixels_equal,
                                    encode_obs, put_cstring)  # noqa: E402
-from pack_dice import (assert_preview_path_available,  # noqa: E402
+from pack_dice import (assert_out_path_available,
+                       assert_preview_path_available,  # noqa: E402
                        check_zip_limits, is_same_file,
                        pack, read_4lpk, read_zip_entry)
 from sprite_decode import decode_frame, parse_animations, parse_sprites  # noqa: E402
@@ -155,10 +162,14 @@ BOTTOM = 9
 
 # 슬롯 단계: (프레임 번호, 틱). 거울상 여부는
 # MIRRORED_SLOTS로 정한다.
+# 앞 기본 자세 012~015, 전투 기본 자세 024~027.
+FRONT_POSE = list(range(12, 16))
+BATTLE_POSE = list(range(24, 28))
+
 SLOTS = [
     ([(84, 24)], [], []),
-    ([(300, 24)], [], []),
-    ([(2, 24)], [], []),
+    ([(frame, 6) for frame in BATTLE_POSE], [], []),
+    ([(frame, 6) for frame in FRONT_POSE], [], []),
     ([(frame, 6) for frame in range(84, 88)], [], []),
     ([(frame, 6) for frame in range(80, 84)], [], []),
     ([(frame, 6) for frame in range(76, 80)], [], []),
@@ -166,8 +177,10 @@ SLOTS = [
     ([(192, 36)], [(0, 15, 1112, 1, -4, -30)], []),
     ([(192, 36)], [(0, 15, 1112, 1, -4, -30)], []),
     ([(84, 36)], [(0, 35, 1114, 0, -20, -48)], []),
-    ([(300, 36)], [(0, 35, 1114, 0, -20, -48)], []),
-    ([(2, 36)], [(0, 35, 1114, 0, -2, -42)], []),
+    ([(frame, 9) for frame in BATTLE_POSE],
+     [(0, 35, 1114, 0, -20, -48)], []),
+    ([(frame, 9) for frame in FRONT_POSE],
+     [(0, 35, 1114, 0, -2, -42)], []),
     # 공격 슬롯 12 뒤쪽 309~313도 마법 동작이라
     # 어빌리티 슬롯과 같은 효과음 1878·이펙트 513을
     # 넣는다. 슬롯 14~16에만 넣으면 전투 공격에서
@@ -179,7 +192,8 @@ SLOTS = [
      [(tick, 30, ATTACK_SOUND)
       for tick in ATTACK_SOUND_TICKS]
      + [(MAGIC_START_TICK, 20, MAGIC_SOUND)]),
-    ([(300, 24)], [(3, 10, 1099, 1, -18, -54)], []),
+    ([(frame, 6) for frame in BATTLE_POSE],
+     [(3, 10, 1099, 1, -18, -54)], []),
     ([(frame, 4) for frame in range(309, 314)],
      [(3, 17, 1118, 0, -1, -90), MAGIC_EFFECT],
      [(0, 20, MAGIC_SOUND)]),
@@ -191,9 +205,36 @@ SLOTS = [
 
 # 오른쪽을 보는 원본을 왼쪽 규약으로 뒤집는 슬롯.
 # 공격(12)·어빌리티(14~16)와 전투 대기(1)·상태이상
-# 옆(10)·선행(13)의 300이 대상이다. 맵 이동 옆(4)
-# 080~083은 이미 왼쪽을 봐 뒤집지 않는다.
+# 옆(10)·선행(13)의 024~027이 대상이다. 앞 기본
+# 012~015와 맵 이동 옆(4) 080~083은 뒤집지 않는다.
 MIRRORED_SLOTS = {1, 10, 12, 13, 14, 15, 16}
+
+
+def load_numbered_frames(zip_path, expected, sizes):
+    """번호 PNG만 든 zip(기본 자세 반복 등)을 읽는다."""
+    frames = {}
+    with zipfile.ZipFile(zip_path) as archive:
+        check_zip_limits(archive)
+        for info in archive.infolist():
+            name = Path(info.filename).name
+            assert name.endswith(".png") and name[:-4].isdigit(), name
+            frame_id = int(name[:-4])
+            assert frame_id not in frames, frame_id
+            with Image.open(io.BytesIO(
+                    read_zip_entry(archive,
+                                   info.filename))) as opened:
+                assert opened.format == "PNG", \
+                    (frame_id, opened.format)
+                assert getattr(opened, "n_frames", 1) == 1
+                assert opened.size == sizes[frame_id], \
+                    (frame_id, opened.size)
+                frames[frame_id] = opened.convert("RGBA")
+    assert set(frames) == set(expected), \
+        sorted(set(frames) ^ set(expected))
+    for frame_id, image in frames.items():
+        assert image.getchannel("A").getbbox() == \
+            (0, 0, image.width, image.height), frame_id
+    return frames
 
 
 def load_frames(zip_path):
@@ -214,10 +255,20 @@ def load_frames(zip_path):
                 with Image.open(io.BytesIO(
                         read_zip_entry(archive,
                                        info.filename))) as opened:
+                    assert opened.format == "PNG", \
+                        (frame_id, opened.format)
                     assert getattr(opened, "n_frames", 1) == 1
                     frames[frame_id] = opened.convert("RGBA")
             elif name == "attack_timed.gif":
+                # 폴더만 다른 attack_timed.gif 중복은
+                # 마지막 항목이 조용히 채택되던 것을
+                # 막는다(176회차 10번).
+                assert gif_data is None, \
+                    "attack_timed.gif 중복"
                 gif_data = read_zip_entry(archive, info.filename)
+            else:
+                raise AssertionError(
+                    f"시라노 zip 알 수 없는 항목: {info.filename}")
     expected = {2, 192, 300} | set(range(72, 88)) \
         | set(range(301, 314))
     assert set(frames) == expected, sorted(set(frames) ^ expected)
@@ -258,22 +309,28 @@ def attack_offsets(frames, gif_data):
                       for y in range(template.height)
                       for x in range(template.width)
                       if template_px[x, y][3] > 0]
-            best = None
+            # 표본(coords[::7])은 후보를 거르는 데만
+            # 쓰고, 확정은 전 픽셀 오차 0으로 한다.
+            # 표본만으로 확정하면 비교하지 않은 픽셀이
+            # 달라도 통과한다(176회차 11번). 전 픽셀
+            # 오차 0인 위치가 정확히 하나여야 한다.
+            candidates = []
             for oy in range(103 - template.height + 1):
                 for ox in range(136 - template.width + 1):
-                    error = 0
-                    for x, y, color in coords[::7]:
-                        found = canvas_data[ox + x, oy + y]
-                        error += (abs(found[0] - color[0])
-                                  + abs(found[1] - color[1])
-                                  + abs(found[2] - color[2]))
-                        if best is not None and error >= best[0]:
-                            break
-                    if best is None or error < best[0]:
-                        best = (error, ox, oy)
-            assert best is not None and best[0] == 0, \
-                (frame_id, best)
-            offsets[frame_id] = (best[1], best[2])
+                    if all(canvas_data[ox + x, oy + y] == color
+                           for x, y, color in coords[::7]):
+                        candidates.append((ox, oy))
+            exact = []
+            for ox, oy in candidates:
+                if all(canvas_data[ox + x, oy + y] == color
+                       for x, y, color in coords):
+                    exact.append((ox, oy))
+                    if len(exact) > 1:
+                        break
+            assert len(exact) == 1, \
+                (frame_id, "전 픽셀 일치 위치", exact,
+                 "표본 후보", len(candidates))
+            offsets[frame_id] = exact[0]
     return offsets
 
 
@@ -375,6 +432,23 @@ def build_obs(frames, offsets):
             else [(3, 17, 1118, 0, -1, -90), MAGIC_EFFECT]
         assert magic_effects == expected_effects, \
             (slot, magic_effects)
+    # 앞 기본 012~015·전투 기본 024~027(각 6틱)
+    # 반복이고, 상태이상·선행도 같은 자세를
+    # 쓴다. 뒤 대기는 전용 반복이 없어 084 한 장이다.
+    idle_ids = {slot: [selected[s[2]][0]
+                       for s in slot_steps[slot]]
+                for slot in (0, 1, 2, 10, 11, 13)}
+    assert idle_ids[0] == [84], idle_ids
+    assert idle_ids[1] == BATTLE_POSE, idle_ids
+    assert idle_ids[2] == FRONT_POSE, idle_ids
+    assert idle_ids[10] == BATTLE_POSE, idle_ids
+    assert idle_ids[11] == FRONT_POSE, idle_ids
+    assert idle_ids[13] == BATTLE_POSE, idle_ids
+    assert [s[1] for s in slot_steps[1]] == [6, 6, 6, 6]
+    assert [s[1] for s in slot_steps[2]] == [6, 6, 6, 6]
+    assert [s[1] for s in slot_steps[10]] == [9, 9, 9, 9]
+    assert [s[1] for s in slot_steps[11]] == [9, 9, 9, 9]
+    assert [s[1] for s in slot_steps[13]] == [6, 6, 6, 6]
     # 패배 슬롯 6·7·8은 전부 192다.
     defeat_ids = [selected[slot_steps[slot][0][2]][0]
                   for slot in (6, 7, 8)]
@@ -409,14 +483,23 @@ def build_effect_obs(effect_zip_path):
     frames = []
     with zipfile.ZipFile(effect_zip_path) as archive:
         check_zip_limits(archive)
-        names = {Path(info.filename).name: info.filename
-                 for info in archive.infolist()}
+        names = {}
+        for info in archive.infolist():
+            base = Path(info.filename).name
+            # 폴더만 다른 같은 basename 중복은 마지막
+            # 항목이 조용히 채택되던 것을 막는다
+            # (175회차 14번).
+            assert base not in names, \
+                f"이펙트 zip basename 중복: {base}"
+            names[base] = info.filename
         assert set(names) == {f"{i:03d}.png"
                               for i in range(8)}, names
         for index in range(8):
             with Image.open(io.BytesIO(read_zip_entry(
                     archive, names[f"{index:03d}.png"]))) \
                     as opened:
+                assert opened.format == "PNG", \
+                    (index, opened.format)
                 assert opened.size == EFFECT_SIZES[index], \
                     (index, opened.size)
                 assert getattr(opened, "n_frames", 1) == 1
@@ -495,11 +578,21 @@ def build_abl(items):
 
 
 def build_portrait(original_path, portrait2x_path):
-    """준 초상 원본 56x69를 GIF로, 2배본은 PNG 그대로 쓴다."""
+    """준 초상 원본 56x69를 GIF로, 2배본은 PNG 그대로 쓴다.
+
+    치수만으로 채택하지 않는다(173회차 11번): 둘 다
+    PNG·단일 프레임·완전 불투명이어야 하고(176회차
+    12번, 1배 GIF와 2배 PNG 투명도 불일치 방지),
+    2배본 내용이 원본을 키운 것이어야 한다.
+    """
     with Image.open(original_path) as opened:
+        assert opened.format == "PNG", opened.format
         assert opened.size == (56, 69), opened.size
         assert getattr(opened, "n_frames", 1) == 1
-        image = opened.convert("RGB")
+        image_rgba = opened.convert("RGBA")
+    assert image_rgba.getchannel("A").getextrema()[0] == 255, \
+        "시라노 초상 원본에 투명 픽셀이 있음"
+    image = image_rgba.convert("RGB")
     out = io.BytesIO()
     image.convert("P", palette=Image.ADAPTIVE, colors=256) \
         .save(out, format="GIF")
@@ -507,12 +600,19 @@ def build_portrait(original_path, portrait2x_path):
     with Image.open(portrait2x_path) as opened:
         assert opened.size == (112, 138), opened.size
         assert opened.format == "PNG", opened.format
+        assert getattr(opened, "n_frames", 1) == 1
         # CHM2X 규격은 알파 있는 PNG다. 준 2배본은 RGB라
         # 픽셀 그대로 RGBA로 다시 쓴다.
         image2x = opened.convert("RGBA")
+    assert image2x.getchannel("A").getextrema()[0] == 255, \
+        "시라노 초상 2배본에 투명 픽셀이 있음"
     out2x = io.BytesIO()
     image2x.save(out2x, format="PNG")
-    return portrait, out2x.getvalue()
+    portrait2x = out2x.getvalue()
+    from pack_dice import assert_2x_matches_original
+    assert_2x_matches_original(
+        portrait2x, image_rgba, "CHM2X/chm_512.png")
+    return portrait, portrait2x
 
 
 def find_custom_file(*relative_paths):
@@ -534,31 +634,52 @@ def find_custom_file(*relative_paths):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--zip", help="스프라이트 zip 경로")
+    parser.add_argument("--pose-zip",
+                        help="앞 기본 자세 012~015 zip 경로")
+    parser.add_argument("--battle-pose-zip",
+                        help="전투 기본 자세 024~027 zip 경로")
     parser.add_argument("--portrait", help="초상 원본 경로")
     parser.add_argument("--portrait2x", help="초상 2배본 경로")
     parser.add_argument("--effect-zip",
                         help="마법 이펙트 PNG zip 경로")
     parser.add_argument("--pak", required=True)
     parser.add_argument("--out", required=True)
+    parser.add_argument("--force", action="store_true",
+                        help="기존 출력 파일을 교체한다")
     parser.add_argument("--preview",
                         help="변환 미리보기 PNG를 쓸 경로")
     args = parser.parse_args()
+    # --out이 입력 pak 아닌 기존 파일을 덮지 않게
+    # 한다(174회차 14번). 제자리 갱신은 허용한다.
+    assert_out_path_available(
+        args.out, [args.pak], args.force)
 
     zip_path = Path(args.zip) if args.zip else find_custom_file(
         "custom/cyrano/cyrano-sprites.zip",
         "games/4leaf/ios-port/custom/cyrano/cyrano-sprites.zip",
         "user/files/upload-a1e6e357.zip")
+    pose_path = Path(args.pose_zip) if args.pose_zip \
+        else find_custom_file(
+            "custom/cyrano/cyrano-pose.zip",
+            "games/4leaf/ios-port/custom/cyrano/cyrano-pose.zip",
+            "user/files/pose.zip")
+    battle_pose_path = Path(args.battle_pose_zip) \
+        if args.battle_pose_zip else find_custom_file(
+            "custom/cyrano/cyrano-battle-pose.zip",
+            "games/4leaf/ios-port/custom/cyrano/"
+            "cyrano-battle-pose.zip")
+    # 초상 기본 입력은 전용 파일만 쓴다. 일반 이름
+    # original.png/2x.png로 떨어지면 같은 치수의 다른
+    # 이미지가 출처 확인 없이 들어간다(173회차 11번).
     portrait_path = Path(args.portrait) if args.portrait \
         else find_custom_file(
             "custom/cyrano/portrait-original.png",
             "games/4leaf/ios-port/custom/cyrano/"
-            "portrait-original.png",
-            "user/media_library/image/original.png")
+            "portrait-original.png")
     portrait2x_path = Path(args.portrait2x) \
         if args.portrait2x else find_custom_file(
             "custom/cyrano/portrait-2x.png",
-            "games/4leaf/ios-port/custom/cyrano/portrait-2x.png",
-            "user/media_library/image/2x.png")
+            "games/4leaf/ios-port/custom/cyrano/portrait-2x.png")
     effect_path = Path(args.effect_zip) if args.effect_zip \
         else find_custom_file(
             "custom/cyrano/cyrano-magic-effect.zip",
@@ -569,7 +690,8 @@ def main():
         if not output:
             continue
         resolved = Path(output).resolve()
-        for input_path in (zip_path, portrait_path,
+        for input_path in (zip_path, pose_path,
+                           battle_pose_path, portrait_path,
                            portrait2x_path, effect_path):
             assert resolved != Path(input_path).resolve() \
                 and not is_same_file(output, input_path), \
@@ -585,6 +707,19 @@ def main():
             "미리보기 경로가 출력 pak과 같음"
         assert_preview_path_available(args.preview)
     frames, gif_data = load_frames(zip_path)
+    # 앞 기본 012~015와 전투 기본 024~027을 합친다.
+    # 기존 한 장 기본 자세 002·300은 슬롯에서 빠진다.
+    pose_frames = load_numbered_frames(
+        pose_path, FRONT_POSE,
+        {frame: (47, 68) for frame in FRONT_POSE})
+    battle_frames = load_numbered_frames(
+        battle_pose_path, BATTLE_POSE,
+        {24: (57, 67), 25: (55, 67), 26: (53, 65),
+         27: (55, 67)})
+    assert not (set(frames) & set(pose_frames))
+    assert not (set(frames) & set(battle_frames))
+    frames.update(pose_frames)
+    frames.update(battle_frames)
     offsets = attack_offsets(frames, gif_data)
     obs, frame_count, color_count = build_obs(frames, offsets)
     items = read_4lpk(Path(args.pak))
@@ -606,7 +741,9 @@ def main():
     total = pack(items, Path(args.out))
     assert read_4lpk(Path(args.out)) == items
     if args.preview:
-        picks = [(84, False), (300, True), (2, False),
+        picks = [(84, False), (24, True), (25, True),
+                 (26, True), (27, True), (12, False),
+                 (15, False),
                  (82, False), (301, True), (304, True),
                  (307, True), (313, True), (192, False)]
         sheet = Image.new(

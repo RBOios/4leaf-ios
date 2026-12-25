@@ -301,24 +301,48 @@ def simulate_game(tiles, routes, dist, rng, player_count,
     return None
 
 
-def main():
+def _default_dice_dir():
+    candidates = [
+        Path(__file__).parent.parent / "extracted/4LEAF/Dice",
+        Path(__file__).parents[2] / "extracted/4LEAF/Dice",
+        Path.home() / "workspace/games/4leaf/extracted/4LEAF/Dice",
+    ]
+    for candidate in candidates:
+        if (candidate / "MapList.d1").is_file():
+            return candidate
+    return None
+
+
+def main(argv=None):
     # 여분 인자와 --help를 argparse가 처리한다(104회차).
     parser = argparse.ArgumentParser(
         description="이동 규칙 다인전 시뮬레이션")
     parser.add_argument("dice_dir", nargs="?",
-                        help="extracted/4LEAF/Dice 폴더")
+                        help="extracted/4LEAF/Dice 폴더 "
+                             "(판수만 숫자로 줘도 됨)")
     parser.add_argument("games", nargs="?", type=int,
                         default=200, help="맵·인원별 판수")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    games = args.games
+    # 판수만으로 실행하면(simulate_rules.py 10) 숫자를
+    # dice_dir로 해석해 죽던 것을 판수로 받는다
+    # (174회차 11번).
+    if args.dice_dir and args.dice_dir.isdigit() \
+            and games == 200:
+        games = int(args.dice_dir)
+        args.dice_dir = None
     if args.dice_dir:
         dice = Path(args.dice_dir)
     else:
-        dice = next(
-            cand for cand in [
-                Path(__file__).parent.parent / "extracted/4LEAF/Dice",
-                Path(__file__).parents[2] / "extracted/4LEAF/Dice",
-            ] if cand.exists())
-    games = args.games
+        dice = _default_dice_dir()
+        if dice is None:
+            parser.error(
+                "Dice 폴더를 찾지 못했다. "
+                "extracted/4LEAF/Dice 경로를 인자로 줄 것")
+    if not (dice / "MapList.d1").is_file() \
+            or not (dice / "DMP.pak").is_file():
+        parser.error(
+            f"Dice 폴더에 MapList.d1/DMP.pak이 없음: {dice}")
     # 게임 수 0 이하는 "실패: 0"으로 성공 종료하지 않는다
     # (60회차).
     assert games > 0, f"게임 수는 1 이상이어야 함: {games}"
