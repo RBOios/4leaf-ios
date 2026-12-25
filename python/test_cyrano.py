@@ -11,6 +11,9 @@ CHR 512/OBS 512/ABL 902, 소드·이동 네모 주사위 2개·
 16틱과 돌진 타격 자세 307 시작 다음 틱인 40틱에
 총 2타 있어야 한다. 마법 동작 슬롯 14~16은 309~313
 순서이고 효과음 1878이 시작 틱에 1타만 있어야 한다.
+공격 슬롯 12 뒤쪽 309~313(51틱부터)에도 같은
+효과음 1878과 이펙트 513(55틱부터 16틱)이 있어야
+전투 공격에서 마법 동작 소리·이펙트가 나온다.
 마법 이펙트 OBS 513(보라 소용돌이 8프레임)은 슬롯
 14~16에서 손 앞 (-75,-40)에 4틱부터 16틱 스폰해
 손에 붙지 않고 앞에 떨어져 나와야 한다. 어빌리티
@@ -42,7 +45,7 @@ def main():
     items = read_4lpk(pak_path)
     assert len(items) == 1090, len(items)
     digest = hashlib.md5(pak_path.read_bytes()).hexdigest()
-    assert digest == "fc55c2b566ac25f5bd3023a52bdba522", digest
+    assert digest == "169300d1f82998ecfd9d32cb25f65776", digest
 
     chr_data = items["CHR/0512.chr"]
     assert chr_data[196:260].split(b"\0")[0].decode("cp949") \
@@ -66,7 +69,7 @@ def main():
     assert len(sprites[0].frames) == 28
     assert [a.total_ticks for a in animations] == [
         24, 24, 24, 24, 24, 24, 36, 36, 36, 36, 36, 36,
-        70, 24, 20, 20, 20]
+        71, 24, 20, 20, 20]
     # 301~308은 흑태자 앞 2타 속도인 51틱이다.
     assert [step[1] for step in animations[12].frame_steps[:8]] == \
         [6, 10, 6, 6, 8, 3, 3, 9]
@@ -77,7 +80,13 @@ def main():
     # 2179 총 2타로, 흑태자 앞 2타 소리 시점과 같다.
     sounds = [(r[0], r[1], r[3]) for r in animations[12].records
               if r[2] == 1]
-    assert sounds == [(16, 30, 2179), (40, 30, 2179)], sounds
+    assert sounds == [(16, 30, 2179), (40, 30, 2179),
+                      (51, 20, 1878)], sounds
+    attack_effects = [(r[0], r[1], r[3], r[4], r[5], r[6])
+                      for r in animations[12].records
+                      if r[2] == 2]
+    assert attack_effects == [(55, 16, 513, 0, -75, -40)], \
+        attack_effects
     assert animations[12].frame_steps[2][0] == 16
     assert animations[12].frame_steps[6][0] == 39
     assert "SND2/2179.snd" in items
@@ -130,6 +139,9 @@ def main():
     # 20틱 마법 동작·이펙트를 제단 시간(66틱)에
     # 비례해 재생한다.
     assert "max(0, tick) * slotTicks" in app
+    # 제단·보드 어빌리티/승리 슬롯 소리(1878 등)를
+    # 버리지 않고 연출 시간에 비례해 재생한다.
+    assert "playHighlightSlotSounds" in app
     print("test_cyrano ok")
     return 0
 

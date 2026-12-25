@@ -21,7 +21,9 @@
 원본 소리 2179(SND2/2179.snd)를 찌르기 끝 303
 시작 16틱과 돌진 타격 자세 307 시작 다음 틱인
 40틱에 각각 한 번 재생해, 흑태자 앞 2타 소리
-시점·간격(24틱)과 같게 한다. 마법 동작 309~313(어빌리티 슬롯 14~16)
+시점·간격(24틱)과 같게 한다. 마법 동작 309~313은 공격 슬롯 12 뒤쪽에도
+이어지므로, 슬롯 12의 309 시작(51틱)에도 같은
+효과음·이펙트를 넣는다. 어빌리티 슬롯 14~16
 효과음은 사용자가 준 1878.wav와 바이트 단위로 같은
 원본 소리 1878(SND/1878.snd, MS ADPCM이라 앱이 PCM으로
 변환해 재생)을 슬롯 시작 틱에 한 번 재생한다. 마법
@@ -127,7 +129,18 @@ _GIF_TICKS = [max(1, round(ms * 30 / 1000))
 # 타격 자세 307 시작이 39틱이 된다. 뒤 309~313은
 # 기존 GIF 간격을 유지한다.
 ATTACK_TICKS = [6, 10, 6, 6, 8, 3, 3, 9] + _GIF_TICKS[8:]
+# 마법 이펙트(51+4틱 시작, 16틱)와 효과음(51틱
+# 시작, 20틱)이 71틱에 끝나게 마지막 자세를 1틱
+# 늘린다. 안 늘리면 슬롯 총 70틱에서 이펙트
+# 마지막 프레임이 잘린다.
+ATTACK_TICKS[-1] += 1
 assert sum(ATTACK_TICKS[:8]) == 51
+assert sum(ATTACK_TICKS) == 71
+# 공격 슬롯 12 안 마법 동작 시작 틱(309 시작)과
+# 손 뻗는 310 시작 틱이다.
+MAGIC_START_TICK = sum(ATTACK_TICKS[:8])
+MAGIC_EFFECT_TICK = MAGIC_START_TICK + ATTACK_TICKS[8]
+assert (MAGIC_START_TICK, MAGIC_EFFECT_TICK) == (51, 55)
 # 공격 효과음 2타 시작 틱. 찌르기 끝 303 시작
 # 16틱과 돌진 타격 자세 307 시작(39틱) 다음 틱인
 # 40틱으로, 흑태자 앞 2타 소리 시점과 같다.
@@ -155,9 +168,17 @@ SLOTS = [
     ([(84, 36)], [(0, 35, 1114, 0, -20, -48)], []),
     ([(300, 36)], [(0, 35, 1114, 0, -20, -48)], []),
     ([(2, 36)], [(0, 35, 1114, 0, -2, -42)], []),
+    # 공격 슬롯 12 뒤쪽 309~313도 마법 동작이라
+    # 어빌리티 슬롯과 같은 효과음 1878·이펙트 513을
+    # 넣는다. 슬롯 14~16에만 넣으면 전투 공격에서
+    # 마법 동작만 취하고 소리·이펙트가 안 나온다
+    # (2026-12-25 실기기 영상·로그 지적).
     ([(301 + i, ATTACK_TICKS[i]) for i in range(13)],
-     [], [(tick, 30, ATTACK_SOUND)
-          for tick in ATTACK_SOUND_TICKS]),
+     [(MAGIC_EFFECT_TICK, MAGIC_EFFECT[1], EFFECT_ID,
+       MAGIC_EFFECT[3], MAGIC_EFFECT[4], MAGIC_EFFECT[5])],
+     [(tick, 30, ATTACK_SOUND)
+      for tick in ATTACK_SOUND_TICKS]
+     + [(MAGIC_START_TICK, 20, MAGIC_SOUND)]),
     ([(300, 24)], [(3, 10, 1099, 1, -18, -54)], []),
     ([(frame, 4) for frame in range(309, 314)],
      [(3, 17, 1118, 0, -1, -90), MAGIC_EFFECT],
@@ -316,8 +337,16 @@ def build_obs(frames, offsets):
                      for r in animations[12].records if r[2] == 1]
     assert attack_sounds == [(tick, 30, ATTACK_SOUND)
                              for tick in
-                             ATTACK_SOUND_TICKS], \
+                             ATTACK_SOUND_TICKS] \
+        + [(MAGIC_START_TICK, 20, MAGIC_SOUND)], \
         attack_sounds
+    attack_effects = [(r[0], r[1], r[3], r[4], r[5], r[6])
+                      for r in animations[12].records
+                      if r[2] == 2]
+    assert attack_effects == [
+        (MAGIC_EFFECT_TICK, MAGIC_EFFECT[1], EFFECT_ID,
+         MAGIC_EFFECT[3], MAGIC_EFFECT[4],
+         MAGIC_EFFECT[5])], attack_effects
     # 301~308은 흑태자 앞 2타 속도인 51틱이고,
     # 효과음은 303 시작과 307 시작 다음 틱이다.
     assert [step[1] for step in slot_steps[12][:8]] == \

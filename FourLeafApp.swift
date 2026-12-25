@@ -9808,6 +9808,88 @@ struct BoardView: View {
         return 1118
     }
 
+    // 어빌리티/승리 강조 슬롯(15/16, 없으면 14)의
+    // 종류 1 소리 이벤트를 연출 시간에 비례해
+    // 재생한다. 슬롯 소리를 버리면 시라노 마법
+    // 동작 309~313 효과음 1878이 제단·보드 어디서도
+    // 안 나온다(2026-12-25 실기기 지적). 원본 슬롯
+    // 15 소리는 시라노뿐이고, 슬롯 16 소리는 승리
+    // 음성 25종이다. 자식 효과 OBS 안 소리도
+    // 시작 틱 기준으로 합친다.
+    private func playHighlightSlotSounds(
+        _ presentation: PresentationEvent, duration: Double
+    ) {
+        guard presentation.kind == .ability
+                || presentation.kind == .win,
+              let shown = presentationEngine ?? engine,
+              shown.players.indices.contains(
+                presentation.player)
+        else { return }
+        let player = shown.players[presentation.player]
+        let unit = player.units.first {
+            $0.id == presentation.unitID
+        } ?? player.activeUnit
+        let preferred = presentation.kind == .ability
+            ? 15 : 16
+        func slotSounds(
+            _ member: Chessman
+        ) -> (slot: Int, sounds: [(tick: Int, soundID: Int)],
+              totalTicks: Int)? {
+            let animations = store.chessmanAnimations(member)
+            for slot in [preferred, 14]
+            where animations.indices.contains(slot)
+                && animations[slot].isUsable {
+                var sounds = animations[slot].sounds.map {
+                    (tick: $0.start, soundID: $0.soundID)
+                }
+                for effect in animations[slot].effects {
+                    let child = store.effectAnimations(
+                        effectID: effect.effectID)
+                    guard child.indices.contains(
+                        effect.variant) else { continue }
+                    sounds += child[effect.variant].sounds
+                        .map {
+                            (tick: effect.start + $0.start,
+                             soundID: $0.soundID)
+                        }
+                }
+                return (slot, sounds,
+                        animations[slot].totalTicks)
+            }
+            return nil
+        }
+        // 발동 멤버는 어빌리티 이름이 라벨과 같은
+        // 멤버, 없으면 슬롯 소리가 있는 멤버, 그래도
+        // 없으면 리더다.
+        let member = unit.members.first {
+            $0.ability?.displayName == presentation.label
+        } ?? unit.members.first {
+            !(slotSounds($0)?.sounds.isEmpty ?? true)
+        } ?? unit.leader
+        guard let found = slotSounds(member),
+              found.totalTicks > 0 else { return }
+        for sound in found.sounds.sorted(
+            by: { $0.tick < $1.tick }) {
+            let delay = Double(sound.tick)
+                / Double(found.totalTicks)
+                * duration * playbackSpeed
+            if delay <= 0.01 {
+                store.audio.playSoundID(sound.soundID)
+            } else {
+                let generation = playbackGeneration
+                Task { @MainActor in
+                    try? await Task.sleep(
+                        nanoseconds: UInt64(
+                            delay * 1_000_000_000))
+                    guard !skipRequested,
+                          generation == playbackGeneration
+                    else { return }
+                    store.audio.playSoundID(sound.soundID)
+                }
+            }
+        }
+    }
+
     @MainActor
     private func playHighlight(_ presentation: PresentationEvent) async {
         // 전투 시작: BATTLE 화면으로 전환한다. 합계는 00부터다.
@@ -9947,6 +10029,8 @@ struct BoardView: View {
                || label.contains("짝수저주") {
             store.audio.playSoundID(2135)
         }
+        playHighlightSlotSounds(
+            presentation, duration: duration)
         highlight = HighlightState(
             center: center,
             kind: presentation.kind,
