@@ -6571,12 +6571,23 @@ struct BoardView: View {
     // 체스맨정보 탭: 원본 stats.bmp 틀 위에 선택 말 멤버 능력치.
     @ViewBuilder
     private func chessmanInfoPanel(_ engine: GameEngine) -> some View {
+        // player/unit은 ZStack 밖 accessibilityLabel에서도 쓰므로
+        // ZStack 앞에 둔다(빌드 #195 범위 오류·타입 검사 시간 초과).
+        let player = engine.players[localPlayerID]
+        let unit = player.units.indices.contains(selectedUnit)
+            ? player.units[selectedUnit] : player.activeUnit
+        let infoParts: [String] = unit.members.prefix(3).map { member in
+            "\(member.name) 이동 \(member.moveDice) "
+                + "공격 \(member.attackDice) "
+                + "방어 \(member.defenseDice) "
+                + "지력 \(member.intellect) "
+                + "게이지 \(player.gaugePercent(member: member))"
+        }
+        let infoLabel: String =
+            "체스맨정보 " + infoParts.joined(separator: ", ")
         ZStack(alignment: .topLeading) {
             DiceResourceImage(entry: "IMG/stats.bmp")
                 .frame(width: 164, height: 125)
-            let player = engine.players[localPlayerID]
-            let unit = player.units.indices.contains(selectedUnit)
-                ? player.units[selectedUnit] : player.activeUnit
             // stats.bmp 격자: 열은 이동/공격/방어/지력/
             // 게이지, 행은 멤버다. 값을 칸 중심에 둔다.
             let columnX: [CGFloat] = [52, 76, 100, 124, 148]
@@ -6613,15 +6624,7 @@ struct BoardView: View {
         }
         .frame(width: 164, height: 125)
         .offset(y: 11)
-        .accessibilityLabel(
-            "체스맨정보 "
-            + unit.members.prefix(3).map { member in
-                "\(member.name) 이동 \(member.moveDice) "
-                + "공격 \(member.attackDice) "
-                + "방어 \(member.defenseDice) "
-                + "지력 \(member.intellect) "
-                + "게이지 \(player.gaugePercent(member: member))"
-            }.joined(separator: ", "))
+        .accessibilityLabel(infoLabel)
     }
 
     // 파티/콤비 합류 창. 원본 영상(video4 0:12, 0:17)과

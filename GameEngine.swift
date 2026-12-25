@@ -9987,7 +9987,7 @@ struct GameEngine {
                                     where: {
                                         graph.sameCell(
                                             $0.position,
-                                            landingRef)
+                                            ref)
                                             && keeperIsHostile(
                                                 $0, to: player)
                                     }) {
@@ -9996,7 +9996,7 @@ struct GameEngine {
                                 }
                                 penalty += opponentLandingPenalty(
                                     player: player, unit: unitState,
-                                    at: landingRef)
+                                    at: ref)
                                 cumulativePenalty += penalty
                                 candidates.append(
                                     (spent, ref, allyHere,
@@ -13249,7 +13249,7 @@ struct GameEngine {
             var guardCount = 0
             while graph.contains(resolvedTarget),
                   graph.node(resolvedTarget).linkType == 12,
-                  tile(at: resolvedTarget) == .dummy,
+                  self.tile(at: resolvedTarget) == .dummy,
                   guardCount < 32 {
                 warpPath.append(resolvedTarget)
                 guard let next = graph.successors(
@@ -13259,7 +13259,7 @@ struct GameEngine {
             }
             let warpTargetValid = graph.contains(resolvedTarget)
                 && !(graph.node(resolvedTarget).linkType == 12
-                    && tile(at: resolvedTarget) == .dummy)
+                    && self.tile(at: resolvedTarget) == .dummy)
             if warpTargetValid, chain <= 1 {
                 consecutiveWarpCount = chain
                 let from = players[player].position
@@ -14363,7 +14363,7 @@ struct GameEngine {
                 // 172-4: 상대 무장 상대 주사위-6 반영.
                 if let opponentUnit,
                    opponentUnit.armedBattleEffects(
-                       attacking: !isAttacker).opponentMinus,
+                       attacking: !isAttackerSide).opponentMinus,
                    !context.triggeredEffects.contains(
                        "opponentMinus-\(opponent)") {
                     let floor = (isAttackerSide
@@ -14830,7 +14830,7 @@ struct GameEngine {
                 // 172-4: 상대 무장 상대 주사위-6 반영.
                 if let opponentUnit,
                    opponentUnit.armedBattleEffects(
-                       attacking: !isAttacker).opponentMinus,
+                       attacking: !isAttackerSide).opponentMinus,
                    !context.triggeredEffects.contains(
                        "opponentMinus-\(opponent)") {
                     let floor: Int = (isAttackerSide
@@ -16504,28 +16504,28 @@ extension GameEngine: Codable {
         // 건너뛰는 누수보다는 낫다.
         _ = try container.decodeIfPresent(
             String.self, forKey: .skipEncounterKey)
-        skipEncounterKeys = container.contains(
-            .skipEncounterKeys)
-            && !(try container.decodeNil(
-                forKey: .skipEncounterKeys))
-            ? Set(try bounded(String.self,
-                              forKey: .skipEncounterKeys,
-                              limit: 64))
-            : []
+        if container.contains(.skipEncounterKeys),
+           !(try container.decodeNil(forKey: .skipEncounterKeys)) {
+            skipEncounterKeys = Set(try bounded(
+                String.self, forKey: .skipEncounterKeys, limit: 64))
+        } else {
+            skipEncounterKeys = []
+        }
         pendingStepGaugeCharge = try container.decodeIfPresent(
             Bool.self, forKey: .pendingStepGaugeCharge)
         landChainCount = try container.decodeIfPresent(
             Int.self, forKey: .landChainCount)
         peaceAvoidanceLogged = try container.decodeIfPresent(
             Bool.self, forKey: .peaceAvoidanceLogged)
-        battleLoserContinuation = container.contains(
-            .battleLoserContinuation)
-            && !(try container.decodeNil(
-                forKey: .battleLoserContinuation))
-            ? try bounded(Continuation.self,
-                          forKey: .battleLoserContinuation,
-                          limit: 100)
-            : nil
+        if container.contains(.battleLoserContinuation),
+           !(try container.decodeNil(
+               forKey: .battleLoserContinuation)) {
+            battleLoserContinuation = try bounded(
+                Continuation.self,
+                forKey: .battleLoserContinuation, limit: 100)
+        } else {
+            battleLoserContinuation = nil
+        }
         consecutiveWarpCount = try container.decodeIfPresent(
             Int.self, forKey: .consecutiveWarpCount)
         skipStartEncounterOnce = try container.decodeIfPresent(

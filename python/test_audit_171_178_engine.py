@@ -167,6 +167,18 @@ def main():
     # 178-1: 캡 간격 곱셈 안전
     assert 25 * 3 < 2**63
 
+    # 빌드 #195 컴파일 오류 재발 방지
+    assert "attacking: !isAttacker).opponentMinus" not in ENGINE
+    assert ENGINE.count(
+        "attacking: !isAttackerSide).opponentMinus") >= 3
+    assert ENGINE.count("self.tile(at: resolvedTarget)") == 2
+    assert "? Set(try bounded" not in ENGINE
+    assert "? try bounded" not in ENGINE
+    assert ("opponentLandingPenalty(\n"
+            "                                    player: player, "
+            "unit: unitState,\n"
+            "                                    at: ref)") in ENGINE
+
     print("test_audit_171_178_engine: OK "
           f"(패턴 {len(PATTERNS)}개, 수치 모델 통과)")
 
