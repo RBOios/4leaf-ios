@@ -1,0 +1,577 @@
+#!/usr/bin/env python3
+"""시라노를 dice.pak에 커스텀 체스맨으로 추가한다.
+
+원작 주사위의 잔영에는 없는 캐릭터다. 사용자가 추출해 준
+스프라이트 zip(공격 301~313, 맵 이동 072~087, 맵 기본
+자세 002, 전투 기본 자세 300, 전투 패배 192)과 초상화
+원본 56x69·2배본 112x138만 쓴다. 새로 그린 그림은 없다.
+
+사용자 지정(2026-12-25): 이름 시라노, 속성 소드,
+이동 네모 주사위 2개, 공격 4, 방어 2, 지력 3, 소환 190,
+어빌리티는 전투에서 상대 주사위 합 -6(신규 ABL 902,
+엔진 구현은 GameEngine AbilityKind.opponentMinus).
+공격 효과음은 찌르기 301~303에 흑태자 공격 효과음
+1타, 돌진 베기 304~308에 1타로 총 2타를 넣는다.
+흑태자 효과 OBS3/1273이 쓰는 원본 소리
+2179(SND2/2179.snd)를 찌르기 끝 303 시작 틱과
+돌진 베기 시작 304 시작 틱에 각각 한 번 재생한다. 마법 동작 309~313(어빌리티 슬롯 14~16)
+효과음은 사용자가 준 1878.wav와 바이트 단위로 같은
+원본 소리 1878(SND/1878.snd, MS ADPCM이라 앱이 PCM으로
+변환해 재생)을 슬롯 시작 틱에 한 번 재생한다. 마법
+이펙트는 사용자가 준 보라 소용돌이 PNG 8장
+(O1SUL-S.zip, 000~007)을 효과 OBS 513으로 변환해,
+손을 뻗는 310 시작 틱(4틱)부터 16틱 동안 손 앞
+(-75,-40)에 스폰한다. 뻗은 손은 원점 기준 약
+(-24,-38)이라 이펙트 중심이 손에서 약 51px 떨어져
+손에 딱 붙지 않고 앞에 떨어져 나온다(2026-12-25
+사용자 지정). 기존 커스텀 어빌리티 이펙트(별빛
+1118, 살라딘2(C) 분홍 이펙트 OBS 511)와 같은
+효과 OBS 스폰 방식이다.
+
+이동 네모 주사위 2개는 원본 인코딩(능력치[7]=2는 삼각
+2개)과 달라, CHR에는 이동 2를 적고 앱 엔진이 CHR 512만
+6면체로 판정한다(Chessman.moveDiceSides).
+
+앵커: 공격 프레임은 zip의 attack_timed.gif가 원본
+앵커로 정렬된 4배 확대본이라, GIF 프레임에 원본 PNG를
+템플릿 매칭해 상대 위치를 역추적한다(전 프레임 오차 0
+확인). 기준점은 서 있는 자세(301) 몸 중심 x=62,
+발밑이 원점 +9가 되는 y=84로 잡아 기존 커스텀
+(나야트레이 발밑 +9, 살라딘2(C) +7~+10)과 맞춘다.
+이동·대기·패배는 발밑 +9, 가로 중심 정렬이다.
+
+방향: 공격 301~313과 전투 기본 300은 오른쪽을 본다.
+주사위 OBS 옆모습 규약은 왼쪽이고 앱이 왼쪽 진영만
+거울상으로 뒤집으므로, 공격·전투 대기·선행 프레임은
+pak 변환 때 거울상으로 넣어 왼쪽을 보게 한다. 맵 이동
+옆 080~083은 이미 왼쪽을 봐 원본 그대로 넣는다.
+
+슬롯 구성:
+  0 대기 뒤 084, 1 대기 옆 300(거울상), 2 대기 앞 002
+  3 이동 뒤 084~087, 4 이동 옆 080~083, 5 이동 앞 076~079
+  6~8 패배 뒤/옆/앞 전부 192 + 패배 구체 1112 변이 1
+  9~11 상태이상 뒤/옆/앞 + 저주 코어 1114
+  12 공격 301~313(거울상, GIF 시간 간격을 틱으로 환산)
+  13 선행 300(거울상) + 작은 빛 1099 변이 1
+  14~16 어빌리티/승리 망토 펼치기 309~313(거울상)
+        + 손 앞 보라 소용돌이 이펙트 513 스폰
+
+추가 항목:
+  CHR/0512.chr          시라노 능력치
+  OBS/512.obs           스프라이트 변환본
+  OBS/513.obs           마법 이펙트 변환본
+  ABL/0902.abl          상대 주사위 합 -6
+  CardData/chm_512.gif  초상 원본 변환본
+  CHM2X/chm_512.png     초상 2배본
+"""
+import argparse
+import hashlib
+import io
+import struct
+import sys
+import zipfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+from add_veramod_awakened import (assert_frame_pixels_equal,
+                                   encode_obs, put_cstring)  # noqa: E402
+from pack_dice import (assert_preview_path_available,  # noqa: E402
+                       check_zip_limits, is_same_file,
+                       pack, read_4lpk, read_zip_entry)
+from sprite_decode import decode_frame, parse_animations, parse_sprites  # noqa: E402
+
+try:
+    from PIL import Image
+except ImportError as exc:  # pragma: no cover
+    raise SystemExit("Pillow가 필요하다: pip install Pillow") from exc
+
+CHAR_ID = 512
+EFFECT_ID = 513
+ABILITY_ID = 902
+NAME = "시라노"
+ABILITY_NAME = "상대 주사위-6"
+SUMMON_POINT = 190
+GAUGE_CAP = 50
+# 흑태자 효과 OBS3/1273이 쓰는 원본 공격 소리.
+ATTACK_SOUND = 2179
+# 마법 동작 309~313 효과음. 준 1878.wav와 같은 원본.
+MAGIC_SOUND = 1878
+# 마법 이펙트 스폰: 손 뻗는 310 시작(4틱)부터
+# 8프레임 x 2틱 = 16틱, 슬롯 끝(20틱)에 맞춘다.
+# 중심 (-75,-40)은 뻗은 손(약 -24,-38)에서 약
+# 51px 앞이라 손에 붙지 않고 떨어져 나온다.
+MAGIC_EFFECT = (4, 16, EFFECT_ID, 0, -75, -40)
+# 공격 GIF 프레임 유지 시간(ms). attack_timed.py의
+# hand-tuned hold times와 같다.
+ATTACK_HOLD_MS = [120, 200, 120, 140, 160, 60, 50, 200,
+                  120, 80, 80, 80, 300]
+# 30틱/초로 환산한 공격 단계 틱.
+ATTACK_TICKS = [max(1, round(ms * 30 / 1000))
+                for ms in ATTACK_HOLD_MS]
+# 공격 효과음 2타 시작 틱. 찌르기 끝 303 시작
+# (301~302 뒤)과 돌진 베기 304 시작(301~303 뒤)이다.
+ATTACK_SOUND_TICKS = (sum(ATTACK_TICKS[:2]),
+                      sum(ATTACK_TICKS[:3]))
+# 공격 GIF 캔버스(136x103) 안 기준점. 서 있는 301의
+# 몸 중심 x, 발밑 +9가 되는 y다.
+ATTACK_ORIGIN = (62, 84)
+# 이동·대기·패배 발밑 오프셋. 기존 커스텀 기준이다.
+BOTTOM = 9
+
+# 슬롯 단계: (프레임 번호, 틱). 거울상 여부는
+# MIRRORED_SLOTS로 정한다.
+SLOTS = [
+    ([(84, 24)], [], []),
+    ([(300, 24)], [], []),
+    ([(2, 24)], [], []),
+    ([(frame, 6) for frame in range(84, 88)], [], []),
+    ([(frame, 6) for frame in range(80, 84)], [], []),
+    ([(frame, 6) for frame in range(76, 80)], [], []),
+    ([(192, 36)], [(0, 15, 1112, 1, -4, -30)], []),
+    ([(192, 36)], [(0, 15, 1112, 1, -4, -30)], []),
+    ([(192, 36)], [(0, 15, 1112, 1, -4, -30)], []),
+    ([(84, 36)], [(0, 35, 1114, 0, -20, -48)], []),
+    ([(300, 36)], [(0, 35, 1114, 0, -20, -48)], []),
+    ([(2, 36)], [(0, 35, 1114, 0, -2, -42)], []),
+    ([(301 + i, ATTACK_TICKS[i]) for i in range(13)],
+     [], [(tick, 30, ATTACK_SOUND)
+          for tick in ATTACK_SOUND_TICKS]),
+    ([(300, 24)], [(3, 10, 1099, 1, -18, -54)], []),
+    ([(frame, 4) for frame in range(309, 314)],
+     [(3, 17, 1118, 0, -1, -90), MAGIC_EFFECT],
+     [(0, 20, MAGIC_SOUND)]),
+    ([(frame, 4) for frame in range(309, 314)],
+     [MAGIC_EFFECT], [(0, 20, MAGIC_SOUND)]),
+    ([(frame, 4) for frame in range(309, 314)],
+     [MAGIC_EFFECT], [(0, 20, MAGIC_SOUND)]),
+]
+
+# 오른쪽을 보는 원본을 왼쪽 규약으로 뒤집는 슬롯.
+# 공격(12)·어빌리티(14~16)와 전투 대기(1)·상태이상
+# 옆(10)·선행(13)의 300이 대상이다. 맵 이동 옆(4)
+# 080~083은 이미 왼쪽을 봐 뒤집지 않는다.
+MIRRORED_SLOTS = {1, 10, 12, 13, 14, 15, 16}
+
+
+def load_frames(zip_path):
+    """zip에서 PNG 프레임과 공격 GIF를 읽는다.
+
+    파일명은 폴더와 무관하게 002.png처럼 번호로 찾는다.
+    반환값은 프레임 번호 -> RGBA 이미지, 공격 GIF 바이트다.
+    """
+    frames = {}
+    gif_data = None
+    with zipfile.ZipFile(zip_path) as archive:
+        check_zip_limits(archive)
+        for info in archive.infolist():
+            name = Path(info.filename).name
+            if name.endswith(".png") and name[:-4].isdigit():
+                frame_id = int(name[:-4])
+                assert frame_id not in frames, frame_id
+                with Image.open(io.BytesIO(
+                        read_zip_entry(archive,
+                                       info.filename))) as opened:
+                    assert getattr(opened, "n_frames", 1) == 1
+                    frames[frame_id] = opened.convert("RGBA")
+            elif name == "attack_timed.gif":
+                gif_data = read_zip_entry(archive, info.filename)
+    expected = {2, 192, 300} | set(range(72, 88)) \
+        | set(range(301, 314))
+    assert set(frames) == expected, sorted(set(frames) ^ expected)
+    assert gif_data is not None
+    # 전 프레임 투명 배경·딱 잘린 상태여야 한다.
+    for frame_id, image in frames.items():
+        assert image.getchannel("A").getbbox() == \
+            (0, 0, image.width, image.height), frame_id
+    return frames, gif_data
+
+
+def attack_offsets(frames, gif_data):
+    """공격 GIF에서 프레임별 상대 위치를 역추적한다.
+
+    GIF는 원본 앵커로 정렬한 캔버스를 4배 확대한
+    것이라, 4x4 블록 중심 픽셀만 뽑으면 원본 캔버스가
+    복원된다. 각 PNG를 템플릿 매칭해 오차 0인 위치를
+    찾는다.
+    """
+    offsets = {}
+    with Image.open(io.BytesIO(gif_data)) as gif:
+        assert gif.size == (544, 412), gif.size
+        assert getattr(gif, "n_frames", 1) == 13
+        for index in range(13):
+            gif.seek(index)
+            big = gif.convert("RGB")
+            canvas = Image.new("RGB", (136, 103))
+            big_px = big.load()
+            canvas_px = canvas.load()
+            for y in range(103):
+                for x in range(136):
+                    canvas_px[x, y] = big_px[4 * x + 2, 4 * y + 2]
+            frame_id = 301 + index
+            template = frames[frame_id]
+            template_px = template.load()
+            canvas_data = canvas.load()
+            coords = [(x, y, template_px[x, y][:3])
+                      for y in range(template.height)
+                      for x in range(template.width)
+                      if template_px[x, y][3] > 0]
+            best = None
+            for oy in range(103 - template.height + 1):
+                for ox in range(136 - template.width + 1):
+                    error = 0
+                    for x, y, color in coords[::7]:
+                        found = canvas_data[ox + x, oy + y]
+                        error += (abs(found[0] - color[0])
+                                  + abs(found[1] - color[1])
+                                  + abs(found[2] - color[2]))
+                        if best is not None and error >= best[0]:
+                            break
+                    if best is None or error < best[0]:
+                        best = (error, ox, oy)
+            assert best is not None and best[0] == 0, \
+                (frame_id, best)
+            offsets[frame_id] = (best[1], best[2])
+    return offsets
+
+
+def converted_frame(frames, offsets, frame_id, mirrored):
+    image = frames[frame_id].copy()
+    if frame_id in offsets:
+        offset_x, offset_y = offsets[frame_id]
+        anchor_x = offset_x - ATTACK_ORIGIN[0]
+        anchor_y = offset_y - ATTACK_ORIGIN[1]
+    else:
+        # 이동·대기·패배는 가로 중심, 발밑 +9로 맞춘다.
+        anchor_x = -(image.width // 2)
+        anchor_y = BOTTOM - image.height
+    if mirrored:
+        image = image.transpose(Image.FLIP_LEFT_RIGHT)
+        anchor_x = -anchor_x - image.width
+    return image, anchor_x, anchor_y
+
+
+def build_obs(frames, offsets):
+    selected = []
+    index_of = {}
+    for slot, (steps, _, _) in enumerate(SLOTS):
+        for frame_id, _ in steps:
+            entry = (frame_id, slot in MIRRORED_SLOTS)
+            if entry not in index_of:
+                index_of[entry] = len(selected)
+                selected.append(entry)
+    converted = [converted_frame(frames, offsets, frame_id,
+                                 mirrored)
+                 for frame_id, mirrored in selected]
+    slot_steps = []
+    slots = []
+    for slot, (steps, effects, sounds) in enumerate(SLOTS):
+        converted_steps = []
+        tick = 0
+        for frame_id, duration in steps:
+            converted_steps.append(
+                (tick, duration,
+                 index_of[(frame_id, slot in MIRRORED_SLOTS)]))
+            tick += duration
+        slot_steps.append(converted_steps)
+        slots.append((None, None, tick, None, effects, sounds))
+    obs, color_count = encode_obs(converted, slot_steps, slots)
+
+    # 변환본을 다시 읽어 슬롯·타이밍·픽셀·앵커를 확인한다.
+    sprites, _ = parse_sprites(obs)
+    animations = parse_animations(obs)
+    assert len(sprites) == 1
+    assert len(sprites[0].frames) == len(selected)
+    assert len(animations) == 17
+    assert [a.total_ticks for a in animations] == \
+        [slot[2] for slot in slots]
+    for slot, steps in enumerate(slot_steps):
+        assert animations[slot].frame_steps == steps, slot
+    # 공격 순서와 효과음 2타(303·304 시작, 흑태자
+    # 2179)를 고정한다.
+    attack_ids = [selected[s[2]][0] for s in slot_steps[12]]
+    assert attack_ids == list(range(301, 314)), attack_ids
+    attack_sounds = [(r[0], r[1], r[3])
+                     for r in animations[12].records if r[2] == 1]
+    assert attack_sounds == [(tick, 30, ATTACK_SOUND)
+                             for tick in
+                             ATTACK_SOUND_TICKS], \
+        attack_sounds
+    # 효과음 시작 틱이 303·304 단계 경계와 같은지 본다.
+    assert slot_steps[12][2][0] == ATTACK_SOUND_TICKS[0]
+    assert slot_steps[12][3][0] == ATTACK_SOUND_TICKS[1]
+    # 마법 동작 슬롯 14~16은 309~313 순서이고
+    # 효과음 1878이 시작 틱에 1타만 있어야 한다.
+    for slot in (14, 15, 16):
+        magic_ids = [selected[s[2]][0]
+                     for s in slot_steps[slot]]
+        assert magic_ids == list(range(309, 314)), magic_ids
+        magic_sounds = [(r[0], r[1], r[3])
+                        for r in animations[slot].records
+                        if r[2] == 1]
+        assert magic_sounds == [(0, 20, MAGIC_SOUND)], \
+            (slot, magic_sounds)
+        # 마법 이펙트 513은 손 앞 (-75,-40)에
+        # 4틱부터 16틱 스폰한다. 슬롯 14는 기존
+        # 별빛 1118도 함께 있다.
+        magic_effects = [(r[0], r[1], r[3], r[4], r[5], r[6])
+                         for r in animations[slot].records
+                         if r[2] == 2]
+        expected_effects = [MAGIC_EFFECT] if slot > 14 \
+            else [(3, 17, 1118, 0, -1, -90), MAGIC_EFFECT]
+        assert magic_effects == expected_effects, \
+            (slot, magic_effects)
+    # 패배 슬롯 6·7·8은 전부 192다.
+    defeat_ids = [selected[slot_steps[slot][0][2]][0]
+                  for slot in (6, 7, 8)]
+    assert defeat_ids == [192, 192, 192], defeat_ids
+    for index, (frame_id, mirrored) in enumerate(selected):
+        image, anchor_x, anchor_y = converted_frame(
+            frames, offsets, frame_id, mirrored)
+        frame = sprites[0].frames[index]
+        assert (frame.width, frame.height) == image.size
+        assert (frame.anchor_x, frame.anchor_y) == \
+            (anchor_x, anchor_y)
+        rgba = decode_frame(frame, sprites[0].palette)
+        assert_frame_pixels_equal(rgba, image, frame_id)
+    return obs, len(selected), color_count
+
+
+# 마법 이펙트 원본 프레임 크기(000~007 순서).
+EFFECT_SIZES = [(119, 120), (132, 100), (127, 111),
+                (104, 125), (116, 122), (132, 99),
+                (128, 111), (103, 124)]
+
+
+def build_effect_obs(effect_zip_path):
+    """보라 소용돌이 PNG 8장을 효과 OBS 513으로 바꾼다.
+
+    밝은 중심이 프레임마다 이미지 가운데라 앵커를
+    가로·세로 절반으로 잡아 스폰 위치 (-75,-40)가
+    이펙트 중심이 되게 한다. 살라딘2(C) 분홍
+    이펙트 OBS 511과 같은 효과 OBS 방식이며 그림은
+    원본 그대로다. 8프레임을 각 2틱씩 16틱 재생한다.
+    """
+    frames = []
+    with zipfile.ZipFile(effect_zip_path) as archive:
+        check_zip_limits(archive)
+        names = {Path(info.filename).name: info.filename
+                 for info in archive.infolist()}
+        assert set(names) == {f"{i:03d}.png"
+                              for i in range(8)}, names
+        for index in range(8):
+            with Image.open(io.BytesIO(read_zip_entry(
+                    archive, names[f"{index:03d}.png"]))) \
+                    as opened:
+                assert opened.size == EFFECT_SIZES[index], \
+                    (index, opened.size)
+                assert getattr(opened, "n_frames", 1) == 1
+                image = opened.convert("RGBA")
+            assert image.getchannel("A").getbbox() == \
+                (0, 0, image.width, image.height), index
+            frames.append((image, -(image.width // 2),
+                           -(image.height // 2)))
+    slot_steps = [[(i * 2, 2, i) for i in range(8)]]
+    slots = [(None, None, 16, None, [], [])]
+    obs, color_count = encode_obs(frames, slot_steps, slots)
+    sprites, _ = parse_sprites(obs)
+    animations = parse_animations(obs)
+    assert len(sprites[0].frames) == 8
+    assert [a.total_ticks for a in animations] == [16]
+    assert animations[0].frame_steps == slot_steps[0]
+    for index, (image, anchor_x, anchor_y) in \
+            enumerate(frames):
+        frame = sprites[0].frames[index]
+        assert (frame.width, frame.height) == image.size
+        assert (frame.anchor_x, frame.anchor_y) == \
+            (anchor_x, anchor_y)
+        rgba = decode_frame(frame, sprites[0].palette)
+        assert_frame_pixels_equal(rgba, image, index)
+    return obs, len(frames), color_count
+
+
+def build_chr(items):
+    """기존 베라모드 CHR을 복제해 이름/능력치만 바꾼다."""
+    data = bytearray(items["CHR/0136.chr"])
+    assert len(data) == 472
+    from dice_parse import parse_chr
+    source = parse_chr(bytes(data))
+    assert source["name"] == "베라모드" \
+        and source["obs_id"] == "1210", source
+    assert source["stats"] == \
+        [0, 0, 2, 0, 24, 3, 3, 1, 167, 3, 0, 0], source
+    put_cstring(data, 196, 64, NAME)
+    put_cstring(data, 260, 64, str(CHAR_ID))
+    struct.pack_into("<I", data, 388, 1)  # 분류
+    # 능력치: [2]방어2 [3]소드(1) [4]상대 주사위-6(902)
+    # [5]복제 잔존 제거 [6]공격4 [7]이동2(네모 주사위
+    # 2개, 면수는 엔진이 CHR 512만 6면체로 판정)
+    # [8]소환190 [9]지력3.
+    stats = {2: 2, 3: 1, 4: ABILITY_ID, 5: 0, 6: 4, 7: 2,
+             8: SUMMON_POINT, 9: 3}
+    for index, value in stats.items():
+        struct.pack_into("<H", data, 448 + index * 2, value)
+    # 어빌리티 타일 성공 눈: 지력3 원본에서 가장 흔한
+    # 2·3·4눈 마스크를 쓴다(지정값이 없어 기본값).
+    for eye in range(6):
+        struct.pack_into("<I", data, 392 + eye * 4,
+                         1 if eye in (1, 2, 3) else 0)
+    return bytes(data)
+
+
+def build_abl(items):
+    """GS ABL을 복제해 상대 주사위-6으로 바꾼다."""
+    assert len(items["ABL/0056.abl"]) == 344
+    from dice_parse import parse_abl
+    source_abl = parse_abl(items["ABL/0056.abl"])
+    assert source_abl["name"] == "GS" \
+        and source_abl["id"] == 56 \
+        and source_abl["gauge_cap"] == 74, source_abl
+    data = bytearray(items["ABL/0056.abl"])
+    struct.pack_into("<I", data, 252, GAUGE_CAP)
+    struct.pack_into("<I", data, 256, ABILITY_ID)
+    put_cstring(data, 260, 64, ABILITY_NAME)
+    # 지속 2턴. GS 꼬리 필드 잔존은 제거한다.
+    struct.pack_into("<H", data, 324, 2)
+    struct.pack_into("<H", data, 326, 0)
+    struct.pack_into("<H", data, 328, 0)
+    struct.pack_into("<H", data, 330, 0)
+    struct.pack_into("<I", data, 332, 0)
+    return bytes(data)
+
+
+def build_portrait(original_path, portrait2x_path):
+    """준 초상 원본 56x69를 GIF로, 2배본은 PNG 그대로 쓴다."""
+    with Image.open(original_path) as opened:
+        assert opened.size == (56, 69), opened.size
+        assert getattr(opened, "n_frames", 1) == 1
+        image = opened.convert("RGB")
+    out = io.BytesIO()
+    image.convert("P", palette=Image.ADAPTIVE, colors=256) \
+        .save(out, format="GIF")
+    portrait = out.getvalue()
+    with Image.open(portrait2x_path) as opened:
+        assert opened.size == (112, 138), opened.size
+        assert opened.format == "PNG", opened.format
+        # CHM2X 규격은 알파 있는 PNG다. 준 2배본은 RGB라
+        # 픽셀 그대로 RGBA로 다시 쓴다.
+        image2x = opened.convert("RGBA")
+    out2x = io.BytesIO()
+    image2x.save(out2x, format="PNG")
+    return portrait, out2x.getvalue()
+
+
+def find_custom_file(*relative_paths):
+    here = Path(__file__).resolve().parent
+    candidates = []
+    for relative in relative_paths:
+        candidates += [
+            here / relative,
+            here / ".." / ".." / "ios-port" / relative,
+            here / ".." / relative,
+            Path.home() / "workspace" / relative,
+        ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    raise SystemExit(f"파일을 찾지 못했다: {candidates}")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--zip", help="스프라이트 zip 경로")
+    parser.add_argument("--portrait", help="초상 원본 경로")
+    parser.add_argument("--portrait2x", help="초상 2배본 경로")
+    parser.add_argument("--effect-zip",
+                        help="마법 이펙트 PNG zip 경로")
+    parser.add_argument("--pak", required=True)
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--preview",
+                        help="변환 미리보기 PNG를 쓸 경로")
+    args = parser.parse_args()
+
+    zip_path = Path(args.zip) if args.zip else find_custom_file(
+        "custom/cyrano/cyrano-sprites.zip",
+        "games/4leaf/ios-port/custom/cyrano/cyrano-sprites.zip",
+        "user/files/upload-a1e6e357.zip")
+    portrait_path = Path(args.portrait) if args.portrait \
+        else find_custom_file(
+            "custom/cyrano/portrait-original.png",
+            "games/4leaf/ios-port/custom/cyrano/"
+            "portrait-original.png",
+            "user/media_library/image/original.png")
+    portrait2x_path = Path(args.portrait2x) \
+        if args.portrait2x else find_custom_file(
+            "custom/cyrano/portrait-2x.png",
+            "games/4leaf/ios-port/custom/cyrano/portrait-2x.png",
+            "user/media_library/image/2x.png")
+    effect_path = Path(args.effect_zip) if args.effect_zip \
+        else find_custom_file(
+            "custom/cyrano/cyrano-magic-effect.zip",
+            "games/4leaf/ios-port/custom/cyrano/"
+            "cyrano-magic-effect.zip",
+            "user/files/O1SUL-S.zip")
+    for output in (args.out, args.preview):
+        if not output:
+            continue
+        resolved = Path(output).resolve()
+        for input_path in (zip_path, portrait_path,
+                           portrait2x_path, effect_path):
+            assert resolved != Path(input_path).resolve() \
+                and not is_same_file(output, input_path), \
+                f"출력 경로가 입력 원본과 같음: {output}"
+    if args.preview:
+        assert Path(args.preview).resolve() != \
+            Path(args.pak).resolve() \
+            and not is_same_file(args.preview, args.pak), \
+            "미리보기 경로가 pak과 같음"
+        assert Path(args.preview).resolve() != \
+            Path(args.out).resolve() \
+            and not is_same_file(args.preview, args.out), \
+            "미리보기 경로가 출력 pak과 같음"
+        assert_preview_path_available(args.preview)
+    frames, gif_data = load_frames(zip_path)
+    offsets = attack_offsets(frames, gif_data)
+    obs, frame_count, color_count = build_obs(frames, offsets)
+    items = read_4lpk(Path(args.pak))
+    # 흑태자 공격 소리와 마법 효과음 원본이 pak에
+    # 있어야 한다.
+    assert f"SND2/{ATTACK_SOUND}.snd" in items
+    assert f"SND/{MAGIC_SOUND}.snd" in items
+    items[f"CHR/{CHAR_ID:04d}.chr"] = build_chr(items)
+    items[f"OBS/{CHAR_ID}.obs"] = obs
+    effect_obs, effect_frames, effect_colors = \
+        build_effect_obs(effect_path)
+    items[f"OBS/{EFFECT_ID}.obs"] = effect_obs
+    items[f"ABL/{ABILITY_ID:04d}.abl"] = build_abl(items)
+    portrait, portrait2x = build_portrait(
+        portrait_path, portrait2x_path)
+    items[f"CardData/chm_{CHAR_ID}.gif"] = portrait
+    items[f"CHM2X/chm_{CHAR_ID}.png"] = portrait2x
+    items = dict(sorted(items.items()))
+    total = pack(items, Path(args.out))
+    assert read_4lpk(Path(args.out)) == items
+    if args.preview:
+        picks = [(84, False), (300, True), (2, False),
+                 (82, False), (301, True), (304, True),
+                 (307, True), (313, True), (192, False)]
+        sheet = Image.new(
+            "RGBA", (150 * len(picks), 130), (105, 112, 120, 255))
+        for i, (frame_id, mirrored) in enumerate(picks):
+            image, anchor_x, anchor_y = converted_frame(
+                frames, offsets, frame_id, mirrored)
+            sheet.alpha_composite(
+                image, (i * 150 + 75 + anchor_x, 115 + anchor_y))
+        sheet.convert("RGB").save(args.preview)
+    digest = hashlib.md5(Path(args.out).read_bytes()).hexdigest()
+    print(f"{args.out}: {len(items)} entries, {total} bytes, "
+          f"md5 {digest}")
+    print(f"OBS/{CHAR_ID}.obs: {len(obs)} bytes, "
+          f"{frame_count} frames, {color_count} colors")
+    print(f"OBS/{EFFECT_ID}.obs: {len(effect_obs)} bytes, "
+          f"{effect_frames} frames, {effect_colors} colors")
+    print(f"attack offsets: {offsets}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""시라노 커스텀 체스맨 검증.
+
+CHR 512/OBS 512/ABL 902, 소드·이동 네모 주사위 2개·
+공격 4·방어 2·지력 3·소환 190, 어빌리티 상대
+주사위 합 -6이어야 한다. 공격 슬롯 12는 301~313
+순서이고, 흑태자 공격 효과음 2179가 찌르기 끝
+303 시작 틱과 돌진 베기 304 시작 틱에 총 2타
+있어야 한다. 마법 동작 슬롯 14~16은 309~313
+순서이고 효과음 1878이 시작 틱에 1타만 있어야 한다.
+마법 이펙트 OBS 513(보라 소용돌이 8프레임)은 슬롯
+14~16에서 손 앞 (-75,-40)에 4틱부터 16틱 스폰해
+손에 붙지 않고 앞에 떨어져 나와야 한다.
+"""
+import hashlib
+import io
+import struct
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from pack_dice import read_4lpk  # noqa: E402
+from sprite_decode import parse_animations, parse_sprites  # noqa: E402
+
+from PIL import Image  # noqa: E402
+
+
+def main():
+    pak_candidates = [
+        HERE.parents[1] / "dice.pak",
+        Path.home() / "workspace/games/4leaf/dice.pak",
+    ]
+    pak_path = next((c for c in pak_candidates if c.exists()),
+                    None)
+    assert pak_path is not None, pak_candidates
+    items = read_4lpk(pak_path)
+    assert len(items) == 1090, len(items)
+    digest = hashlib.md5(pak_path.read_bytes()).hexdigest()
+    assert digest == "c1bbbf698fbcd70d5967b0217df700c8", digest
+
+    chr_data = items["CHR/0512.chr"]
+    assert chr_data[196:260].split(b"\0")[0].decode("cp949") \
+        == "시라노"
+    assert chr_data[260:324].split(b"\0")[0] == b"512"
+    stats = [struct.unpack_from("<H", chr_data, 448 + i * 2)[0]
+             for i in range(12)]
+    # 방어2·소드1·어빌리티902·공격4·이동2·소환190·지력3
+    assert stats == [0, 0, 2, 1, 902, 0, 4, 2, 190, 3, 0, 0], \
+        stats
+
+    abl = items["ABL/0902.abl"]
+    assert struct.unpack_from("<I", abl, 252)[0] == 50
+    assert struct.unpack_from("<I", abl, 256)[0] == 902
+    assert abl[260:324].split(b"\0")[0].decode("cp949") \
+        == "상대 주사위-6"
+    assert struct.unpack_from("<H", abl, 324)[0] == 2
+
+    sprites, _ = parse_sprites(items["OBS/512.obs"])
+    animations = parse_animations(items["OBS/512.obs"])
+    assert len(sprites[0].frames) == 28
+    assert [a.total_ticks for a in animations] == [
+        24, 24, 24, 24, 24, 24, 36, 36, 36, 36, 36, 36,
+        52, 24, 20, 20, 20]
+    # 공격 효과음은 찌르기 끝 303 시작 10틱과 돌진
+    # 베기 304 시작 14틱에 흑태자 2179 총 2타.
+    sounds = [(r[0], r[1], r[3]) for r in animations[12].records
+              if r[2] == 1]
+    assert sounds == [(10, 30, 2179), (14, 30, 2179)], sounds
+    assert animations[12].frame_steps[2][0] == 10
+    assert animations[12].frame_steps[3][0] == 14
+    assert "SND2/2179.snd" in items
+    # 마법 동작 효과음은 슬롯 14~16 시작 틱에 1878 1타만.
+    for slot in (14, 15, 16):
+        magic = [(r[0], r[1], r[3])
+                 for r in animations[slot].records if r[2] == 1]
+        assert magic == [(0, 20, 1878)], (slot, magic)
+    assert "SND/1878.snd" in items
+    # 마법 이펙트 513은 슬롯 14~16 손 앞
+    # (-75,-40)에 4틱부터 16틱 스폰한다. 슬롯 14는
+    # 기존 별빛 1118도 함께 있다.
+    for slot in (14, 15, 16):
+        effects = [(r[0], r[1], r[3], r[4], r[5], r[6])
+                   for r in animations[slot].records
+                   if r[2] == 2]
+        expected = [(4, 16, 513, 0, -75, -40)] \
+            if slot > 14 else \
+            [(3, 17, 1118, 0, -1, -90),
+             (4, 16, 513, 0, -75, -40)]
+        assert effects == expected, (slot, effects)
+    effect_sprites, _ = parse_sprites(items["OBS/513.obs"])
+    effect_animations = parse_animations(items["OBS/513.obs"])
+    assert len(effect_sprites[0].frames) == 8
+    assert [a.total_ticks for a in effect_animations] == [16]
+    assert effect_animations[0].frame_steps == \
+        [(i * 2, 2, i) for i in range(8)]
+
+    portrait = Image.open(io.BytesIO(items["CardData/chm_512.gif"]))
+    assert portrait.size == (56, 69), portrait.size
+    portrait2x = Image.open(io.BytesIO(items["CHM2X/chm_512.png"]))
+    assert portrait2x.size == (112, 138), portrait2x.size
+
+    # 엔진·앱 연결: 어빌리티 902, 네모 주사위 예외,
+    # 초상 표 512가 있어야 한다.
+    repo = HERE.parent
+    engine = (repo / "GameEngine.swift").read_text()
+    assert "case opponentMinus = 902" in engine
+    assert "id == 512 || moveDice <= 1 ? 6 : 4" in engine
+    app = (repo / "FourLeafApp.swift").read_text()
+    assert "512: 512," in app
+    print("test_cyrano ok")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -873,7 +873,7 @@ enum DiceParser {
         func stat(_ index: Int) -> Int { data.u16(at: 448 + index * 2) }
         // 능력치 범위를 본다(81회차). 원본 방어·공격
         // 0~6·이동 0~2·지력 0~5·소환 0~221, 커스텀
-        // 나야트레이 이동 3·어빌리티 900/901까지 허용한다.
+        // 나야트레이 이동 3·어빌리티 900/901/902까지 허용한다.
         let obsID = cString(data, at: 260, length: 64)
         // stat0/1/11은 원본 전부 0, stat5 0~5, stat10 0~2,
         // obsID는 숫자 문자열이다(85회차).
@@ -2695,6 +2695,8 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
         509: 509,
         // 살라딘2(C)는 앞모습 원본 프레임 초상을 쓴다.
         510: 510,
+        // 시라노는 사용자가 준 초상화를 쓴다.
+        512: 512,
     ]
 
     // 플레이어 아바타. 양옆 패널은 체스맨 초상이 아니라 자기

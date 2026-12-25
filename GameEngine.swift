@@ -44,6 +44,13 @@ struct Chessman: Identifiable, Hashable, Codable {
     // 6개가 눈 1~6에 대응한다(Dice.dll 로더 0x21c0).
     // 구버전 저장에는 없어 옵셔널로 둔다.
     var successMask: Int? = nil
+
+    // 이동 주사위 면수. 원본은 이동 1개=네모(6면체),
+    // 2개 이상=삼각(4면체)이다. 시라노(CHR 512)는
+    // 사용자 지정으로 네모 주사위 2개라 예외로 6면체다.
+    var moveDiceSides: Int {
+        id == 512 || moveDice <= 1 ? 6 : 4
+    }
 }
 
 enum TileKind: String, Codable {
@@ -225,6 +232,9 @@ enum AbilityKind: Int, Codable, CaseIterable {
     // 원작에 없는 나야트레이 전용. 무장한 전투에서 상대보다
     // 숫자가 낮게 나오면 자기 주사위를 한 번 더 굴린다.
     case reroll = 901
+    // 원작에 없는 시라노 전용. 무장한 전투에서 상대
+    // 주사위 합에서 6을 뺀다.
+    case opponentMinus = 902
 
     var displayName: String {
         switch self {
@@ -264,6 +274,7 @@ enum AbilityKind: Int, Codable, CaseIterable {
         case .exWarp: return "ExWarp"
         case .destroyBlock: return "Destroy+Block"
         case .reroll: return "재굴림"
+        case .opponentMinus: return "상대 주사위-6"
         }
     }
 
@@ -304,6 +315,7 @@ enum AbilityKind: Int, Codable, CaseIterable {
         case .exWarp: return "후방 6칸~전방 6칸 자유 이동 (0칸 제외)"
         case .destroyBlock: return "2턴간 공격 주사위 4개 전부 6, 3턴간 방어 주사위 4개 전부 6 (아마게돈 중 각 2개)"
         case .reroll: return "2턴간 전투에서 상대보다 숫자가 낮게 나오면 자기 주사위 한 번 더 굴림"
+        case .opponentMinus: return "2턴간 전투에서 상대 주사위 합 -6"
         case .ggg: return "배정된 체스맨 없음"
         }
     }
@@ -317,7 +329,7 @@ enum AbilityKind: Int, Codable, CaseIterable {
         case .intellectA, .attackC, .defenseB, .raider, .keeperC:
             return 40
         case .moveC, .gaugeMinus50: return 42
-        case .moveB, .teamIntellect, .attackA, .duckFeet, .reroll:
+        case .moveB, .teamIntellect, .attackA, .duckFeet, .reroll, .opponentMinus:
             return 50
         case .moveA, .teleport, .freeWarp: return 55
         case .attackB, .keeper: return 45
@@ -362,7 +374,7 @@ struct TimedEffect: Codable, Equatable {
         case attackFinal, defenseFinal, moveFinal, intellect, teamIntellect
         case fixedAttack, fixedDefense
         case valkyrie, duckFeet, change, oddCurse, evenCurse, selfDestruct
-        case reroll
+        case reroll, opponentMinus
         case keeperAura, raiderAura, goddessShoes, peace, wisdomRing
 
         // 말 전체에 걸리는 효과. 멤버가 달라도 중첩하지 않고
@@ -373,7 +385,8 @@ struct TimedEffect: Codable, Equatable {
             case .moveDice, .moveFinal, .teamIntellect,
                  .valkyrie, .duckFeet, .change, .oddCurse,
                  .evenCurse, .selfDestruct, .keeperAura,
-                 .raiderAura, .goddessShoes, .peace, .reroll:
+                 .raiderAura, .goddessShoes, .peace, .reroll,
+                 .opponentMinus:
                 return true
             case .attackDice, .defenseDice, .attackFinal,
                  .defenseFinal, .intellect, .fixedAttack,
@@ -671,7 +684,7 @@ struct UnitState: Identifiable {
         max(1, members.map(\.moveDice).min() ?? 1)
     }
     var moveDiceSides: Int {
-        members.contains { $0.moveDice <= 1 } ? 6 : 4
+        members.map(\.moveDiceSides).max() ?? 6
     }
 
     // 순간이동 패널티는 발동 멤버가 지원 위치로 밀려도
@@ -2249,6 +2262,7 @@ struct GameEngine {
         // 재굴림도 사양표에 넣어 재무장 차단·만충 가치·
         // 위협 평가에서 예외가 되지 않게 한다(85회차).
         case .reroll: return (.reroll, 2, 1)
+        case .opponentMinus: return (.opponentMinus, 2, 6)
         case .duckFeet: return (.duckFeet, 2, 1)
         case .change: return (.change, 2, 1)
         case .oddCurse: return (.oddCurse, 3, 1)
@@ -2337,6 +2351,8 @@ struct GameEngine {
             return spec([(.selfDestruct, 1, 1)])
         case .reroll:
             return spec([(.reroll, 1, 2)])
+        case .opponentMinus:
+            return spec([(.opponentMinus, 6, 2)])
         case .keeperAura:
             return spec([(.keeper, 1, 3)])
         case .raiderAura:
@@ -2364,7 +2380,7 @@ struct GameEngine {
             .valkyrie, .duckFeet, .change, .oddCurse,
             .evenCurse, .selfDestruct, .keeperAura,
             .raiderAura, .goddessShoes, .peace, .reroll,
-            .teamIntellect,
+            .opponentMinus, .teamIntellect,
         ]
         guard singleKinds.allSatisfy({ kind in
             unit.effects.filter { $0.kind == kind }.count <= 1
@@ -2482,7 +2498,7 @@ struct GameEngine {
             let defender = unitState.members.count > 1
                 ? unitState.members[1] : unitState.members[0]
             guard defender.id == member.id else { return false }
-        case .destroyBlock, .reroll:
+        case .destroyBlock, .reroll, .opponentMinus:
             // 단독이면 공격/방어 모두, 파티에서는 참가 위치에
             // 맞는 쪽이 적용된다. 세 번째 서포트에서는 둘 다
             // 닿지 않으므로 발동을 막는다. 재굴림도 참가한
@@ -14443,7 +14459,8 @@ struct GameEngine {
                     }
                     for kind in [TimedEffect.Kind.valkyrie, .duckFeet,
                                  .change, .oddCurse, .evenCurse,
-                                 .selfDestruct, .reroll] {
+                                 .selfDestruct, .reroll,
+                                 .opponentMinus] {
                         context.triggeredEffects.insert(
                             "\(kind)-\(player)")
                     }
@@ -14679,6 +14696,29 @@ struct GameEngine {
                 swap(&context.attackTotal, &context.defenseTotal)
                 log("\(name(player)) 체인지 어빌리티 발동: 최종값 교환 "
                     + "(\(context.attackTotal) vs \(context.defenseTotal))",
+                    sound: .ability)
+            }
+            // 시라노 상대 주사위-6: 저주 판정 전에 상대
+            // 주사위 몫에서 6을 뺀다. 지력 지원 몫은
+            // 빼지 않는다(하한은 지원 총합).
+            if pass == 0, isArmed(unit: unit,
+                                  kind: .opponentMinus,
+                                  player: player,
+                                  context: context) {
+                context.triggeredEffects.insert(
+                    "opponentMinus-\(player)")
+                if isAttacker {
+                    let floor = context.defenseSupportTotal ?? 0
+                    context.defenseTotal = max(
+                        floor, context.defenseTotal - 6)
+                } else {
+                    let floor = context.attackSupportTotal ?? 0
+                    context.attackTotal = max(
+                        floor, context.attackTotal - 6)
+                }
+                log("\(name(player)) 상대 주사위-6 어빌리티 발동 "
+                    + "(\(context.attackTotal) vs "
+                    + "\(context.defenseTotal))",
                     sound: .ability)
             }
             let curseKind: TimedEffect.Kind? =
@@ -15136,6 +15176,10 @@ struct GameEngine {
         case .reroll:
             addEffect(player: player, kind: .reroll, turns: 2,
                       magnitude: 1, sourceMemberID: memberID)
+        case .opponentMinus:
+            addEffect(player: player, kind: .opponentMinus,
+                      turns: 2, magnitude: 6,
+                      sourceMemberID: memberID)
         case .duckFeet:
             addEffect(player: player, kind: .duckFeet, turns: 2,
                       magnitude: 1, sourceMemberID: memberID)
@@ -17401,7 +17445,8 @@ struct GameSaveSnapshot: Codable {
                 guard parts.count == 2,
                       ["valkyrie", "valkyrieCard", "duckFeet",
                        "change", "oddCurse", "evenCurse",
-                       "selfDestruct", "reroll", "wisdomRing"]
+                       "selfDestruct", "reroll", "opponentMinus",
+                       "wisdomRing"]
                         .contains(String(parts[0])),
                       let owner = Int(parts[1]),
                       owner == context.attacker
@@ -17424,6 +17469,7 @@ struct GameSaveSnapshot: Codable {
                         case "oddCurse": .oddCurse
                         case "evenCurse": .evenCurse
                         case "reroll": .reroll
+                        case "opponentMinus": .opponentMinus
                         case "wisdomRing": .wisdomRing
                         default: nil
                         }
