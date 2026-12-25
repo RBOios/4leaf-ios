@@ -43,11 +43,23 @@ def test_phone_ui_scale() -> None:
     assert "96 * phoneUIScale" in src
     assert "183 * phoneUIScale" in src
     # 아바타 카드 높이는 인원수에 맞춰 주고, 좁으면
-    # 아바타만 줄여 얼굴이 이름 바에 가려지지 않는다
-    assert "105 * phoneUIScale" in src
+    # 아바타만 줄여 얼굴이 이름 바에 가려지지 않는다.
+    # 박스는 몸에 맞게 틀 78 + 이름 바 13 = 91이다.
+    # 원본 치비(OBS 1187) 높이 70, 앵커 Y -33~-39라
+    # 틀 78이면 윗변이 잘리지 않고 이름 바가 몸 바로
+    # 아래에 붙는다(2026-12-25 사용자 캡처).
+    assert "91 * phoneUIScale" in src
+    assert "105 * phoneUIScale" not in src
     assert "max(players.count, 1)" in src
     assert "let avatarScale = min(" in src
-    assert "(height - 13 * phoneUIScale) / 92" in src
+    assert "(height - 13 * phoneUIScale) / 78" in src
+    assert "height: 78 * avatarScale" in src
+    assert "height: 92 * avatarScale" not in src
+    # 기하: 틀 78 안에서 얼굴 높이 70, 앵커 오프셋
+    # -4~+2라 얼굴 위아래가 틀 안에 들어간다.
+    for anchor_y in (-39, -33):
+        top = (78 - 70) / 2 + (anchor_y + 35)
+        assert 0 <= top and top + 70 <= 78
     # 아바타 기둥 배경은 박스 아래 빈 공간까지 하단
     # 패널에 이어지게 보드 높이 전체에 깐다
     assert "let panelHeight" not in src
