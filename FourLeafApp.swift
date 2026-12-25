@@ -69,10 +69,17 @@ struct MapData {
         tiles.first(where: { $0.name == name })?.file
     }
 
-    // 보드 배치: 육각 타일(145x97) 중심 간격 실측값.
-    // 중심 = ((x-y)*108, (x+y)*48), 스프라이트는 중심+앵커 위치에 그린다.
+    // 보드 배치: 육각 타일(145x97) 중심 간격.
+    // 타일 윗면은 높이 72인 육각형이고 아래 24는
+    // 옆면 두께다. 윗면이 맞물리는 간격은 가로
+    // 108(너비 144의 3/4), 세로 36(윗면 높이의
+    // 1/2)이다. 세로를 실루엣 높이의 1/2인 48로
+    // 잡으면 타일 사이에 틈이 벌어져 떠 보인다
+    // (2026-12-25 사용자 스크린샷, 원본 대조).
+    // 중심 = ((x-y)*108, (x+y)*36), 스프라이트는
+    // 중심+앵커(-72,-48) 위치에 그린다.
     static func center(x: Int, y: Int) -> CGPoint {
-        CGPoint(x: CGFloat(x - y) * 108, y: CGFloat(x + y) * 48)
+        CGPoint(x: CGFloat(x - y) * 108, y: CGFloat(x + y) * 36)
     }
 }
 
@@ -6121,7 +6128,7 @@ struct BoardView: View {
                         // 오른쪽위/오른쪽아래/아래/왼쪽아래를 가리킨다
                         // (프레임 앵커 중심 각도 약 -154/-90/-26/26/
                         // 90/154도). 격자 dx/dy 각도를 그대로 쓰면
-                        // 아이소메트릭 변환((x-y)*108, (x+y)*48)을
+                        // 아이소메트릭 변환((x-y)*108, (x+y)*36)을
                         // 거치지 않아 화살표가 거꾸로 나온다
                         // (빌드 #49 실기기 피드백).
                         let currentCenter = MapData.center(
@@ -6143,7 +6150,7 @@ struct BoardView: View {
                         // OBS 1117 앵커는 현재 칸을 원점으로
                         // 방향만큼 떨어진 위치다(예: 오른쪽위
                         // 프레임 앵커 (68,-69), 그림 중심이
-                        // 이웃 칸 중심 (108,-48) 근처). 원점을
+                        // 이웃 칸 중심 (108,-36) 근처). 원점을
                         // 선택지 칸에 두면 화살표가 한 칸 더
                         // 밀리고, 탭 영역만 선택지 칸에 남아
                         // 화살표를 눌러도 안 눌린다(빌드 #78
@@ -6745,10 +6752,9 @@ struct BoardView: View {
 
     // 원작 보드 화면처럼 홀수 플레이어는 왼쪽, 짝수는 오른쪽에
     // 세운다. 열 폭 96, 카드 높이는 아바타 틀 92 + 이름 바
-    // 13 = 105에 배율을 곱한 값으로 딱 맞춘다. 박스 배경도
-    // 카드가 있는 만큼만 깔고, 아래 빈 보라색 공간이 길게
-    // 남지 않게 지형이 그대로 보이게 한다
-    // (2026-12-24 사용자 지적).
+    // 13 = 105에 배율을 곱한 값으로 딱 맞춘다. 박스
+    // 아래 빈 공간은 기둥 배경으로 하단 패널까지
+    // 채운다(2026-12-25 사용자 캡처).
     @ViewBuilder
     private func playerSidePanel(_ engine: GameEngine,
                                  side: Int,
@@ -6764,18 +6770,18 @@ struct BoardView: View {
         let cardHeight = min(
             105 * phoneUIScale,
             boardHeight / CGFloat(max(players.count, 1)))
-        let panelHeight = cardHeight * CGFloat(players.count)
         // 원본 avatarBack.bmp(96x96)는 파란 그라데이션
-        // 기둥 텍스처다. 카드마다 늘이지 않고 카드가
-        // 있는 높이까지만 깐다.
+        // 기둥 텍스처다. 아바타 박스 아래 빈 공간도
+        // 기둥이 하단 패널까지 이어지게 보드 높이
+        // 전체에 깐다(2026-12-25 사용자 캡처).
         ZStack(alignment: .top) {
             DiceTheme.seamFill
                 .frame(width: 96 * phoneUIScale,
-                       height: panelHeight)
+                       height: boardHeight)
             DiceResourceImage(entry: "IMG/avatarBack.bmp")
                 .scaledToFill()
                 .frame(width: 96 * phoneUIScale,
-                       height: panelHeight)
+                       height: boardHeight)
                 .clipped()
             VStack(spacing: 0) {
                 ForEach(players) { player in
@@ -7178,7 +7184,7 @@ struct BoardView: View {
                             y: bounds.midY - liveOffset.height / max(scale, 0.01))
                         func gridPoint(_ p: CGPoint) -> CGPoint {
                             let a = p.x / 108
-                            let b = p.y / 48
+                            let b = p.y / 36
                             return point(x: (a + b) / 2, y: (b - a) / 2)
                         }
                         let c = gridPoint(center)
@@ -9468,7 +9474,7 @@ struct BoardView: View {
     // MVE 노드 방향값(0~5) -> 말 방향. 방향값은 도착 칸으로
     // 들어오는 이동 방향과 전수 일치한다(25개 맵, 도착 델타
     // 대조). 한 칸 이동은 화면에서 항상 옆으로 크게 움직이는
-    // 대각선(중심 간격 (108,48))이라, 참고 영상에서도
+    // 대각선(중심 간격 (108,36))이라, 참고 영상에서도
     // 체스맨은 위/앞을 본 채 옆으로 미끄러지지 않고 이동
     // 방향 쪽 옆을 보고 걷는다(사용자 확인). 그래서 왼쪽
     // 계열은 옆 왼쪽(1), 오른쪽 계열은 옆 오른쪽(3, 거울상),
@@ -9493,7 +9499,7 @@ struct BoardView: View {
     static func facing(dx: CGFloat, dy: CGFloat) -> Int {
         // 옆으로 이동하면 옆모습, 위로 이동하면 뒷모습,
         // 아래로 이동하면 앞모습이다. 육각 한 칸의 대각선
-        // (108,48)은 옆 이동이고, 곧장 위/아래(0,96)만
+        // (108,36)은 옆 이동이고, 곧장 위/아래(0,72)만
         // 뒤/앞이다.
         if abs(dx) > abs(dy) {
             return dx >= 0 ? 3 : 1
@@ -9545,7 +9551,7 @@ struct BoardView: View {
         // 중심에 나타난다. 끊김 판정은 원본 MVE 노드
         // 좌표로 계산한 화면 중심 거리다. 도달 가능
         // 이동 간선(다음 노드/분기/합류) 전수 대조에서
-        // 이어진 말판 중심 거리는 96px 또는 약 118px뿐이고,
+        // 이어진 말판 중심 거리는 72px 또는 약 114px뿐이고,
         // 그다음은 180px 이상이다. 특히 격자 델타
         // (1,-1)/(-1,1)인 동서 이동은 방향값이 2/5로
         // 정상 방향이지만 중심이 216px 떨어져 타일
@@ -9567,7 +9573,7 @@ struct BoardView: View {
         let stepDistance = Double(hypot(
             toCenter.x - fromCenter.x,
             toCenter.y - fromCenter.y))
-        // 이어진 말판 최대 중심 거리(약 118px)와 끊긴
+        // 이어진 말판 최대 중심 거리(약 114px)와 끊긴
         // 구간 최소 중심 거리(180px) 사이를 기준으로
         // 삼는다. 동서 216px 구간도 끊긴 발판이다.
         let disconnectedStep = stepDistance > 150
@@ -12742,7 +12748,7 @@ struct BoardView: View {
         func drawObjects(upToFootY footY: CGFloat,
                          in context: inout GraphicsContext) {
             while objectIndex < sortedObjects.count,
-                  CGFloat(sortedObjects[objectIndex].depth) * 48
+                  CGFloat(sortedObjects[objectIndex].depth) * 36
                     <= footY {
                 drawItem(sortedObjects[objectIndex], in: &context)
                 objectIndex += 1
