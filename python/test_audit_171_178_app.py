@@ -163,6 +163,10 @@ def test_audit_171_178_app() -> None:
     assert "effectiveWarpSteps" in ability
     assert "maxWarpForward" in ability
     assert "maxWarpBackward" in ability
+    # 빌드 #194: 줄 맨 앞 ...는 전위 연산자로 읽혀 파싱 실패.
+    # 범위는 한 줄 식 warpStepRange로 둔다.
+    assert "warpStepRange" in ability
+    assert "...maxWarpForward" not in src
     assert "어빌리티를 발동하지 못했어" in ability
     assert "후방으로 갈 수 있는 칸이 없어" in ability
     # FreeWarp 전방 6 선택은 4로, 후방 가능 2면 후방 2로
