@@ -12,7 +12,8 @@ HERE = Path(__file__).resolve().parent
 
 
 def read_engine():
-    for path in (HERE / "GameEngine.swift",
+    for path in (HERE.parent / "GameEngine.swift",
+                 HERE / "GameEngine.swift",
                  HERE.parents[1] / "repo" / "GameEngine.swift"):
         if path.exists():
             return path.read_text(encoding="utf-8")

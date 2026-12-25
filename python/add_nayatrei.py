@@ -73,8 +73,11 @@ from add_veramod_awakened import (assert_frame_pixels_equal,
                                    encode_obs, put_cstring,
                                    validate_pcm_wav,
                                    load_pc_frames as _load_pc_frames)  # noqa: E402
-from pack_dice import (assert_preview_path_available,  # noqa: E402
-                       is_same_file, pack, read_4lpk)
+from pack_dice import (assert_2x_matches_original,
+                       assert_out_path_available,
+                       assert_preview_path_available,  # noqa: E402
+                       is_same_file, pack, read_4lpk,
+                       validate_png)
 from sprite_decode import decode_frame, parse_animations, parse_sprites  # noqa: E402
 
 try:
@@ -428,6 +431,30 @@ def build_portrait(face_path):
     return out.getvalue()
 
 
+def drop_stale_portrait2x(items, portrait_gif):
+    """새 1배 초상과 어긋난 옛 CHM2X 2배본을 지운다.
+
+    앱은 CHM2X PNG를 먼저 읽으므로 얼굴을 바꿔
+    재실행해도 옛 2배본이 남으면 화면에 옛 얼굴이
+    나온다(177회차 15번). 내용이 새 초상과 맞으면
+    (Waifu2x본) 그대로 두고, 어긋나면 지워 GIF
+    폴백으로 새 얼굴이 나오게 한다.
+    """
+    entry = f"CHM2X/chm_{CHAR_ID}.png"
+    if entry not in items:
+        return False
+    try:
+        validate_png(items[entry], (112, 138))
+        assert_2x_matches_original(
+            items[entry],
+            Image.open(io.BytesIO(portrait_gif)).convert("RGBA"),
+            entry)
+    except AssertionError:
+        del items[entry]
+        return True
+    return False
+
+
 def find_custom_file(*relative_paths):
     here = Path(__file__).resolve().parent
     candidates = []
@@ -449,9 +476,15 @@ def main():
     parser.add_argument("--face", help="얼굴 사진 경로")
     parser.add_argument("--pak", required=True)
     parser.add_argument("--out", required=True)
+    parser.add_argument("--force", action="store_true",
+                        help="기존 출력 파일을 교체한다")
     parser.add_argument("--preview",
                         help="변환 미리보기 PNG를 쓸 경로")
     args = parser.parse_args()
+    # --out이 입력 pak 아닌 기존 파일을 덮지 않게
+    # 한다(174회차 14번). 제자리 갱신은 허용한다.
+    assert_out_path_available(
+        args.out, [args.pak], args.force)
 
     obs_path = Path(args.obs) if args.obs else find_custom_file(
         "../ios-port/custom/nayatrei/1277.obs",
@@ -488,8 +521,11 @@ def main():
     items[f"CHR/{CHAR_ID:04d}.chr"] = build_chr(items)
     items[f"OBS/{CHAR_ID}.obs"] = obs
     items[f"ABL/{ABILITY_ID:04d}.abl"] = build_abl(items)
-    items[f"CardData/chm_{CHAR_ID}.gif"] = \
-        build_portrait(face_path)
+    portrait = build_portrait(face_path)
+    items[f"CardData/chm_{CHAR_ID}.gif"] = portrait
+    if drop_stale_portrait2x(items, portrait):
+        print(f"CHM2X/chm_{CHAR_ID}.png: 새 초상과 어긋난 "
+              "옛 2배본 제거 (GIF 폴백 사용)")
     items[f"SND/{ATTACK_SOUND}.snd"] = \
         build_fast_attack_sound(items)
     items = dict(sorted(items.items()))

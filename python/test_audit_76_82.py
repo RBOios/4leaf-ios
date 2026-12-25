@@ -11,7 +11,8 @@ HERE = Path(__file__).resolve().parent
 
 
 def read_engine():
-    for path in (HERE / "GameEngine.swift",
+    for path in (HERE.parent / "GameEngine.swift",
+                 HERE / "GameEngine.swift",
                  HERE.parents[1] / "repo" / "GameEngine.swift"):
         if path.exists():
             return path.read_text(encoding="utf-8")
@@ -115,8 +116,8 @@ def main():
     # 아마게돈 선두 속도.
     has("아마게돈 반감도 반영한다(81회차)",
         "재굴림 기대값도 넣는다(81회차)",
-        "방향을 구분한다(81회차)",
-        "let inDirection: Bool",
+        "171-5·177-5: 상대 위치로 공격/방어",
+        "let scenarios: [Bool]",
         "뒤쪽 감옥 상대는 탈출 지연만큼 도달 범위가",
         "func foeReach(_ foe: UnitState, owner: Int) -> Int",
         "140회차 2번",  # 전진 중간 강제 상대 경로 위험

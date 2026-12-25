@@ -100,7 +100,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 from add_veramod_awakened import (assert_frame_pixels_equal,
                                    encode_obs, put_cstring,
                                    load_pc_frames as _load_pc_frames)  # noqa: E402
-from pack_dice import (assert_preview_path_available,  # noqa: E402
+from pack_dice import (assert_out_path_available,
+                       assert_preview_path_available,  # noqa: E402
                        check_zip_limits, is_same_file,
                        pack, read_4lpk, read_zip_entry)
 from sprite_decode import decode_frame, parse_animations, parse_sprites  # noqa: E402
@@ -613,9 +614,15 @@ def main():
                         help="0057 역재생 소리 경로")
     parser.add_argument("--pak", required=True)
     parser.add_argument("--out", required=True)
+    parser.add_argument("--force", action="store_true",
+                        help="기존 출력 파일을 교체한다")
     parser.add_argument("--preview",
                         help="변환 미리보기 PNG를 쓸 경로")
     args = parser.parse_args()
+    # --out이 입력 pak 아닌 기존 파일을 덮지 않게
+    # 한다(174회차 14번). 제자리 갱신은 허용한다.
+    assert_out_path_available(
+        args.out, [args.pak], args.force)
 
     obs_path = Path(args.obs) if args.obs else find_custom_file(
         "custom/saladin3/1185.obs",

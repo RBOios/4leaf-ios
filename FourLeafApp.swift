@@ -1929,6 +1929,11 @@ final class ArchiveStore: ObservableObject {
         } else if lower.hasSuffix(".mid") {
             guard Self.isValidMID(data)
             else { try fail(); return }
+        } else if lower.hasSuffix(".jpg")
+                    || lower.hasSuffix(".jpeg") {
+            // BG 배경 JPEG 5장도 내용 검사한다(178회차 12번).
+            guard Self.isValidJPEG(data)
+            else { try fail(); return }
         }
         // dmp/dmo/mve는 맵별로 위에서 파싱했고,
         // ini 등 나머지는 0바이트 거부로 충분하다.
@@ -2205,6 +2210,94 @@ final class ArchiveStore: ObservableObject {
         return frames > 0 && pos == end
     }
 
+    // JPEG 구조 검증(178회차 12번). SOI·세그먼트·SOF
+    // 치수·SOS 스캔·EOI 종료를 걷는다. 스캔 안의
+    // FF00 채움과 RST 마커는 건너뛴다.
+    private nonisolated static func isValidJPEG(
+        _ data: Data
+    ) -> Bool {
+        let bytes = [UInt8](data)
+        guard bytes.count >= 4,
+              bytes[0] == 0xFF, bytes[1] == 0xD8
+        else { return false }
+        var pos = 2
+        var seenSOF = false
+        var seenSOS = false
+        while pos + 1 < bytes.count {
+            guard bytes[pos] == 0xFF else { return false }
+            var marker = bytes[pos + 1]
+            // 채움 FF는 건너뛴다.
+            while marker == 0xFF {
+                pos += 1
+                guard pos + 1 < bytes.count else {
+                    return false
+                }
+                marker = bytes[pos + 1]
+            }
+            pos += 2
+            if marker == 0xD9 {
+                return seenSOF && seenSOS
+                    && pos == bytes.count
+            }
+            if marker == 0x01
+                || (0xD0...0xD7).contains(marker) {
+                continue
+            }
+            guard marker != 0x00, marker != 0xD8,
+                  pos + 2 <= bytes.count
+            else { return false }
+            let length = Int(bytes[pos]) << 8
+                | Int(bytes[pos + 1])
+            guard length >= 2,
+                  pos + length <= bytes.count
+            else { return false }
+            let isSOF = (0xC0...0xCF).contains(marker)
+                && marker != 0xC4 && marker != 0xC8
+                && marker != 0xCC
+            if isSOF {
+                guard length >= 8 else { return false }
+                let height = Int(bytes[pos + 3]) << 8
+                    | Int(bytes[pos + 4])
+                let width = Int(bytes[pos + 5]) << 8
+                    | Int(bytes[pos + 6])
+                guard width > 0, height > 0,
+                      width <= 8192, height <= 8192
+                else { return false }
+                seenSOF = true
+            }
+            pos += length
+            if marker == 0xDA {
+                guard seenSOF else { return false }
+                seenSOS = true
+                // 스캔 데이터: FF00은 채움, FFD0~D7은
+                // 재시작, 그 외 FF 마커에서 스캔이 끝난다.
+                var scan = pos
+                var ended = false
+                while scan + 1 < bytes.count {
+                    if bytes[scan] != 0xFF {
+                        scan += 1
+                        continue
+                    }
+                    let next = bytes[scan + 1]
+                    if next == 0x00
+                        || (0xD0...0xD7).contains(next) {
+                        scan += 2
+                        continue
+                    }
+                    if next == 0xFF {
+                        scan += 1
+                        continue
+                    }
+                    ended = true
+                    break
+                }
+                guard ended else { return false }
+                pos = scan
+            }
+        }
+        return false
+    }
+
     private nonisolated static func isValidMID(
         _ data: Data
     ) -> Bool {
@@ -2403,7 +2496,11 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
             seenIDs.insert(id)
             if let data = try? archive.entryData(name),
                let chessman = try? DiceParser.parseChessman(data, id: id),
-               PartyRules.isSelectable(chessman) {
+               PartyRules.isSelectable(chessman),
+               // 알 수 없는 어빌리티 ID는 선택 풀에서 뺀다.
+               // 고르면 자동 저장이 이어하기 검증을 통과하지
+               // 못한다(171회차 3번). 몬스터 조회는 그대로다.
+               chessman.ability != nil {
                 result.append(chessman)
             }
         }
@@ -4988,12 +5085,15 @@ struct ContentView: View {
         return store.maps.filter { $0.category == mapCategory }
     }
 
-    // 격자 한 칸. 왼쪽 위에 분류를 작게, 가운데 맵 이름.
-    // 누르면 기존과 같이 BoardView(셋업/미리보기)로 간다.
-    // 설명 문구는 칸에 넣지 않고 접근성 라벨로만 남긴다.
+    // 격자 한 칸. 왼쪽 위에 분류를 작게, 가운데 맵 이름과
+    // 설명을 작게 넣는다(176회차 22번). 누르면 기존과
+    // 같이 BoardView(셋업/미리보기)로 간다.
     private func mapGridCell(info: MapInfo) -> some View {
         let categoryName = ["초급", "중급", "고급"][
             min(2, max(0, info.category))]
+        let description = info.descriptions
+            .filter { !$0.isEmpty && $0 != "..." }
+            .joined(separator: " ")
         return Button {
             selectedMap = info
         } label: {
@@ -5002,19 +5102,29 @@ struct ContentView: View {
                     .font(.caption2)
                     .foregroundStyle(DiceTheme.accent)
                     .padding(6)
-                Text(info.name)
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.7)
-                    .padding(.horizontal, 4)
-                    .padding(.top, 16)
-                    .frame(maxWidth: .infinity,
-                           maxHeight: .infinity)
+                VStack(spacing: 2) {
+                    Text(info.name)
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.7)
+                    if !description.isEmpty {
+                        Text(description)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.8)
+                    }
+                }
+                .padding(.horizontal, 4)
+                .padding(.top, 16)
+                .frame(maxWidth: .infinity,
+                       maxHeight: .infinity)
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 68)
+            .frame(height: 88)
             .background(RoundedRectangle(cornerRadius: 8)
                 .fill(DiceTheme.panelDark.opacity(0.85)))
             .overlay(RoundedRectangle(cornerRadius: 8)
@@ -5023,10 +5133,7 @@ struct ContentView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(
-            "\(categoryName) \(info.name) "
-            + info.descriptions
-                .filter { !$0.isEmpty && $0 != "..." }
-                .joined(separator: " "))
+            "\(categoryName) \(info.name) " + description)
     }
 
     @ViewBuilder
@@ -5793,6 +5900,7 @@ struct BoardView: View {
         // 화면 비율만큼 설계 폭을 넓혀 꽉 채우게 한다.
         .fullScreenCover(isPresented: $showingPartySelection) {
             PartySelectionView(initialRoster: lastRoster,
+                               mapName: info.name,
                                initialBudget: lastBudget,
                                initialPlayerCount: lastPlayerCount,
                                initialHumanCount: lastHumanCount,
@@ -5936,7 +6044,8 @@ struct BoardView: View {
                     row: engine.mapAttribute.rawValue)
                     .scaleEffect(phoneUIScale)
                     .allowsHitTesting(false)
-                    .accessibilityLabel("맵 속성")
+                    .accessibilityLabel(
+                        "맵 속성 \(engine.mapAttribute.displayName)")
             }
             HStack(spacing: 2) {
                 Button { showingSettings = true } label: {
@@ -5958,7 +6067,8 @@ struct BoardView: View {
                                  layoutWidth: 26, layoutHeight: 24)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("전체 보기")
+                .accessibilityLabel(
+                    overviewMode ? "말 보기" : "전체 보기")
                 Spacer()
                 AudioToggleButtons(audio: store.audio)
                     .font(.system(size: 13, weight: .bold))
@@ -6473,6 +6583,15 @@ struct BoardView: View {
             let rowY: [CGFloat] = [58, 88, 112]
             ForEach(Array(unit.members.prefix(3).enumerated()),
                     id: \.offset) { row, member in
+                // 행 주인을 왼쪽에 적는다(177회차 18번).
+                Text(row == 0
+                     ? "★\(member.name)" : member.name)
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .frame(width: 46)
+                    .position(x: 24, y: rowY[row])
                 let values = [member.moveDice, member.attackDice,
                               member.defenseDice, member.intellect,
                               player.gaugePercent(member: member)]
@@ -6494,6 +6613,15 @@ struct BoardView: View {
         }
         .frame(width: 164, height: 125)
         .offset(y: 11)
+        .accessibilityLabel(
+            "체스맨정보 "
+            + unit.members.prefix(3).map { member in
+                "\(member.name) 이동 \(member.moveDice) "
+                + "공격 \(member.attackDice) "
+                + "방어 \(member.defenseDice) "
+                + "지력 \(member.intellect) "
+                + "게이지 \(player.gaugePercent(member: member))"
+            }.joined(separator: ", "))
     }
 
     // 파티/콤비 합류 창. 원본 영상(video4 0:12, 0:17)과
@@ -6777,9 +6905,20 @@ struct BoardView: View {
                        player == localPlayerID {
                         Button("카드") { showingCards = true }
                             .buttonStyle(.bordered)
+                        // 버튼 활성 범위를 시트와 같은 선택
+                        // 말로 맞춘다(177회차 20번). 다른 말만
+                        // 만충이면 이유를 옆에 적는다.
                         Button("어빌리티") { showingAbilities = true }
                             .buttonStyle(.bordered)
-                            .disabled(engine.players[localPlayerID].abilityGauge < 100)
+                            .disabled(
+                                !selectedUnitGaugeFull(engine))
+                        if !selectedUnitGaugeFull(engine),
+                           engine.players[localPlayerID]
+                            .abilityGauge >= 100 {
+                            Text("다른 말 게이지 만충 · ABILITY 칸에서 말 바꿔줘")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.orange)
+                        }
                     }
                     if !wide, !isAnimating, canDecide,
                        case .awaitingRoll(let player) = engine.phase,
@@ -6849,6 +6988,18 @@ struct BoardView: View {
             }
         }
         .controlSize(.small)
+    }
+
+    // 선택 말 멤버 중 게이지 만충이 있는지(177회차 20번).
+    private func selectedUnitGaugeFull(
+        _ engine: GameEngine
+    ) -> Bool {
+        let player = engine.players[localPlayerID]
+        guard player.units.indices.contains(selectedUnit)
+        else { return false }
+        return player.units[selectedUnit].members.contains {
+            player.gaugeFull(member: $0)
+        }
     }
 
     private func playerSummary(_ engine: GameEngine,
@@ -6944,8 +7095,9 @@ struct BoardView: View {
     private func playerCard(_ engine: GameEngine,
                             player: PlayerState,
                             height: CGFloat) -> some View {
+        let isWinner = engine.winner == player.id
         let isCurrent = engine.currentPlayer == player.id
-            || engine.winner == player.id
+            || isWinner
         // 카드 높이가 아바타 틀+이름 바보다 작으면
         // (스마트폰 4명 열) 아바타만 그만큼 줄여
         // 얼굴이 이름 바에 가려지지 않게 한다.
@@ -7114,7 +7266,7 @@ struct BoardView: View {
             lineWidth: 3))
         .clipped()
         .accessibilityLabel(
-            "\(player.displayName.isEmpty ? "플레이어 \(player.id + 1)" : player.displayName)\(isCurrent ? ", 현재 차례" : "")")
+            "\(player.displayName.isEmpty ? "플레이어 \(player.id + 1)" : player.displayName)\(isWinner ? ", 승리" : (isCurrent ? ", 현재 차례" : ""))")
     }
 
     // 왼쪽 카드 손패. 원본은 아바타 기둥(96) 바로
@@ -7356,6 +7508,11 @@ struct BoardView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("미니맵")
+                .accessibilityHint(showingChessmanInfo
+                    ? "미니맵으로 돌아간다"
+                    : (overviewMode
+                        ? "다시 누르면 말 보기로 돌아간다"
+                        : "다시 누르면 전체 보기로 바꾼다"))
                 .accessibilityAddTraits(
                     showingChessmanInfo ? [] : .isSelected)
                 Button { showingChessmanInfo.toggle() } label: {
@@ -7804,7 +7961,24 @@ struct BoardView: View {
                             frame: 0, useAnchor: true)
                             .offset(y: 120)
                         if let engine {
-                            ForEach(Array(engine.players.enumerated()),
+                            // 승자·팀 승자를 첫 행으로 올린다.
+                            // GP·WIN RATE 기록은 엔진에 없어
+                            // 지어내지 않고 —로 표시한다
+                            // (172회차 16번).
+                            let rankedPlayers = engine.players
+                                .enumerated().sorted { lhs, rhs in
+                                    let lhsWin = engine
+                                        .teamWinners
+                                        .contains(lhs.element.id)
+                                    let rhsWin = engine
+                                        .teamWinners
+                                        .contains(rhs.element.id)
+                                    if lhsWin != rhsWin {
+                                        return lhsWin
+                                    }
+                                    return lhs.offset < rhs.offset
+                                }.map(\.element)
+                            ForEach(Array(rankedPlayers.enumerated()),
                                     id: \.offset) { row, player in
                                 let rowY = CGFloat(row) * 30 + 120
                                 OriginalOBSImage(
@@ -7827,7 +8001,7 @@ struct BoardView: View {
                                     frame: min(7, player.id),
                                     useAnchor: true)
                                     .offset(y: rowY)
-                                Text(player.displayName)
+                                Text("\(row + 1)위 \(player.displayName)")
                                     .font(.system(size: 13,
                                                   weight: .bold))
                                     .foregroundStyle(.white)
@@ -7836,11 +8010,29 @@ struct BoardView: View {
                                            alignment: .leading)
                                     .offset(x: -140,
                                             y: rowY - 83)
-                                Text("\(engine.turn)턴")
+                                let completed = engine
+                                    .teamWinners
+                                    .contains(player.id)
+                                Text(completed
+                                     ? "완주 \(engine.turn)턴"
+                                     : "미완주")
                                     .font(.system(size: 13,
                                                   weight: .bold))
                                     .foregroundStyle(.white)
                                     .offset(x: 60, y: rowY - 83)
+                                Text("—")
+                                    .font(.system(size: 13,
+                                                  weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .offset(x: 150, y: rowY - 83)
+                                    .accessibilityLabel("GP 기록 없음")
+                                Text("—")
+                                    .font(.system(size: 13,
+                                                  weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .offset(x: 220, y: rowY - 83)
+                                    .accessibilityLabel(
+                                        "WIN RATE 기록 없음")
                             }
                         }
                         OriginalOBSImage(objectID: 1186, frame: 9,
@@ -8497,6 +8689,7 @@ struct BoardView: View {
         } else {
             playbackSpeed = 1
         }
+        let engineBeforeAction = engine
         probe.apply(action)
         guard probe.totalActionCount > logBefore else {
             GameLogStore.recordAction(
@@ -8522,10 +8715,7 @@ struct BoardView: View {
             room.broadcastApplied(action: action, engine: probe)
         }
         persistSave()
-        if selectedUnit >= probe.players[localPlayerID].units.count {
-            selectedUnit = max(
-                0, probe.players[localPlayerID].units.count - 1)
-        }
+        remapSelectedUnit(from: engineBeforeAction, to: probe)
         let engine = probe
         let newEvents = engine.events.filter { $0.id > before }
         // 전투 주사위가 있는 행동은 playSteps가 주사위
@@ -8584,6 +8774,30 @@ struct BoardView: View {
             if generation != playbackGeneration { return }
         }
         return true
+    }
+
+    // 합류·분리로 말 배열 순서가 바뀌어도 골랐던 말을
+    // 따라간다(178회차 19번). 옛 선택 말의 멤버 ID가
+    // 든 새 말 인덱스로 옮긴다.
+    private func remapSelectedUnit(from old: GameEngine?,
+                                   to new: GameEngine) {
+        guard let old,
+              old.players.indices.contains(localPlayerID),
+              new.players.indices.contains(localPlayerID)
+        else { return }
+        let oldUnits = old.players[localPlayerID].units
+        guard oldUnits.indices.contains(selectedUnit)
+        else { return }
+        let memberIDs = Set(
+            oldUnits[selectedUnit].members.map(\.id))
+        let newUnits = new.players[localPlayerID].units
+        if let index = newUnits.firstIndex(where: { unit in
+            unit.members.contains { memberIDs.contains($0.id) }
+        }) {
+            selectedUnit = index
+        } else if selectedUnit >= newUnits.count {
+            selectedUnit = max(0, newUnits.count - 1)
+        }
     }
 
     // MARK: 방 대전 메시지 처리
@@ -8667,17 +8881,21 @@ struct BoardView: View {
                 pendingBattleTotals = nil
                 pendingBattleResult = nil
                 visibleEventLimit = nil
+                let engineBeforeSnapshot = engine
                 engine = snapshotEngine
                 GameLogStore.record(
                     "방 스냅샷 수신: seq=\(seq) "
                         + "체크섬 \(snapshotEngine.syncChecksum)")
                 recordLogSnapshot("방 스냅샷 수신 seq=\(seq)")
                 room.resetAppliedSeq(seq)
-                if selectedUnit
-                    >= snapshotEngine.players[localPlayerID].units.count {
-                    selectedUnit = max(
-                        0, snapshotEngine.players[localPlayerID]
-                            .units.count - 1)
+                remapSelectedUnit(
+                    from: engineBeforeSnapshot,
+                    to: snapshotEngine)
+                // 같은 차례 스냅샷 복구 뒤에도 카메라가
+                // 현재 말을 다시 찾게 한다(178회차 20번).
+                lastCameraTurnKey = ""
+                if !overviewMode {
+                    followSuspended = false
                 }
                 syncDisplayPositions()
                 finishPlaybackSideEffects()
@@ -13466,6 +13684,9 @@ struct SettingsView: View {
                 DiceResourceImage(entry: "Setup/Dialog4.gif")
                     .scaledToFit()
                     .frame(maxWidth: 518, maxHeight: 450)
+                // 가로 화면·큰 글자에서 잘리지 않게
+                // 스크롤한다(176회차 16번).
+                ScrollView {
                 VStack(spacing: 18) {
                     Toggle("2배 업스케일링",
                            isOn: $upscale2xEnabled)
@@ -13520,6 +13741,8 @@ struct SettingsView: View {
                 .background(.black.opacity(0.45),
                             in: RoundedRectangle(cornerRadius: 10))
                 .foregroundStyle(.white)
+                }
+                .frame(maxWidth: 352)
             }
             .navigationTitle("설정")
             .navigationBarTitleDisplayMode(.inline)
@@ -13557,6 +13780,8 @@ struct AudioToggleButtons: View {
                 .hitArea(width: 48, height: 48,
                          layoutWidth: 24, layoutHeight: 24)
         }
+        .accessibilityLabel("효과음")
+        .accessibilityValue(audio.soundEnabled ? "켜짐" : "꺼짐")
         Button {
             audio.bgmEnabled.toggle()
         } label: {
@@ -13566,6 +13791,8 @@ struct AudioToggleButtons: View {
                 .hitArea(width: 48, height: 48,
                          layoutWidth: 24, layoutHeight: 24)
         }
+        .accessibilityLabel("BGM")
+        .accessibilityValue(audio.bgmEnabled ? "켜짐" : "꺼짐")
     }
 }
 
@@ -13582,6 +13809,7 @@ struct CardHandView: View {
     @State private var wingSteps = 6
     @State private var fourSteps = 2
     @State private var fourForward = true
+    @State private var failureMessage: String?
 
     // 후방 가능 칸수(50회차). 초과 선택을 막는다.
     private var backwardAvailable: Int {
@@ -13592,6 +13820,42 @@ struct CardHandView: View {
             unit: engine.players[player].units[unit])
     }
 
+    // 표시 칸수와 실제 이동 칸수를 같게 한다
+    // (176회차 19번). 후방 가능 칸이 모자라면 표시도 줄인다.
+    private var effectiveFourSteps: Int {
+        fourForward
+            ? min(4, max(1, fourSteps))
+            : min(fourSteps, max(1, backwardAvailable))
+    }
+
+    private var hasWingCard: Bool {
+        engine.players[player].cards.contains {
+            $0.effect == .wing
+        }
+    }
+
+    private var hasFourStepCard: Bool {
+        engine.players[player].cards.contains {
+            $0.effect == .fourStep
+        }
+    }
+
+    private func disabledReason(for card: CardKind) -> String? {
+        guard !engine.canUseCard(
+            player: player, card: card, unit: unit)
+        else { return nil }
+        if card.effect.isBattleOnly {
+            return "전투 중에만 사용"
+        }
+        if engine.players[player].cardUsedThisTurn {
+            return "이번 턴에 이미 카드를 썼어"
+        }
+        if engine.currentPlayer != player {
+            return "자기 차례에만 낼 수 있어"
+        }
+        return "지금 위치·단계에서는 낼 수 없어"
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -13599,19 +13863,39 @@ struct CardHandView: View {
                     Text("자기 턴에 한 장, 전투 중에도 한 장씩 낼 수 있어. 이동 카드는 그 턴의 이동을 대신해.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    Stepper("날개 이동 \(wingSteps)칸", value: $wingSteps,
-                            in: 1...12)
-                    HStack {
-                        Picker("방향", selection: $fourForward) {
-                            Text("전방").tag(true)
-                            Text("후방").tag(false)
-                        }
-                        .pickerStyle(.segmented)
-                        Stepper("\(fourSteps)칸", value: $fourSteps,
+                    if let failureMessage {
+                        Text(failureMessage)
+                            .font(.caption.bold())
+                            .foregroundStyle(.orange)
+                    }
+                    // 해당 이동 카드가 있을 때만 스테퍼를
+                    // 보여준다(174회차 17번).
+                    if hasWingCard {
+                        Stepper("날개 이동 \(wingSteps)칸",
+                                value: $wingSteps, in: 1...12)
+                    }
+                    if hasFourStepCard {
+                        HStack {
+                            Picker("방향", selection: $fourForward) {
+                                Text("전방").tag(true)
+                                Text("후방").tag(false)
+                            }
+                            .pickerStyle(.segmented)
+                            Stepper(
+                                "\(effectiveFourSteps)칸",
+                                value: Binding(
+                                    get: { effectiveFourSteps },
+                                    set: { fourSteps = $0 }),
                                 in: 1...(fourForward
                                     ? 4
                                     : max(1, min(
                                         4, backwardAvailable))))
+                        }
+                        if !fourForward, backwardAvailable <= 0 {
+                            Text("후방으로 갈 수 있는 칸이 없어")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                        }
                     }
                 }
                 Section("소지 카드 \(engine.players[player].cards.count)장") {
@@ -13638,8 +13922,9 @@ struct CardHandView: View {
                                 Text(card.effectDescription)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
-                                if card.effect.isBattleOnly {
-                                    Text("전투 중에만 사용")
+                                if let reason = disabledReason(
+                                    for: card) {
+                                    Text(reason)
                                         .font(.caption2)
                                         .foregroundStyle(.orange)
                                 }
@@ -13650,6 +13935,12 @@ struct CardHandView: View {
                                     cardID: card.id, unit: unit,
                                     parameter: parameter(for: card))) {
                                     dismiss()
+                                } else {
+                                    // 실패 이유를 시트 안에
+                                    // 남긴다(177회차 17번).
+                                    failureMessage =
+                                        "카드를 내지 못했어. "
+                                        + "연결·차례 상태를 확인해줘."
                                 }
                             }
                             .buttonStyle(.borderedProminent)
@@ -13674,8 +13965,8 @@ struct CardHandView: View {
         case .wing: return wingSteps
         case .fourStep:
             return fourForward
-                ? fourSteps
-                : -min(fourSteps, max(1, backwardAvailable))
+                ? effectiveFourSteps
+                : -effectiveFourSteps
         default: return 0
         }
     }
@@ -13689,6 +13980,7 @@ struct AbilityView: View {
     let onAction: (GameAction) -> Bool
 
     @State private var warpSteps = 3
+    @State private var failureMessage: String?
 
     private var backwardAvailable: Int {
         guard engine.players.indices.contains(player),
@@ -13696,6 +13988,36 @@ struct AbilityView: View {
         else { return 0 }
         return engine.backwardStepsAvailable(
             unit: engine.players[player].units[unit])
+    }
+
+    // 선택 말 멤버 중 가장 먼 자유 이동 범위.
+    // FreeWarp 4칸·ExWarp 6칸(176회차 18번).
+    private var maxWarpForward: Int {
+        if members.contains(where: {
+            $0.ability == .exWarp
+        }) {
+            return 6
+        }
+        if members.contains(where: {
+            $0.ability == .freeWarp
+        }) {
+            return 4
+        }
+        return 0
+    }
+
+    private var maxWarpBackward: Int {
+        min(maxWarpForward, backwardAvailable)
+    }
+
+    // 표시 칸수와 실제 이동 칸수를 같게 한다.
+    private var effectiveWarpSteps: Int {
+        if warpSteps < 0 {
+            // 후방 가능 칸이 없으면 전방 1칸으로 표시한다.
+            guard maxWarpBackward > 0 else { return 1 }
+            return -min(-warpSteps, maxWarpBackward)
+        }
+        return min(max(1, warpSteps), max(1, maxWarpForward))
     }
 
     private var members: [Chessman] {
@@ -13710,21 +14032,38 @@ struct AbilityView: View {
                     Text("어빌리티 게이지 \(engine.players[player].abilityGauge)% · 100%에서 발동하면 0%가 돼.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    if let failureMessage {
+                        Text(failureMessage)
+                            .font(.caption.bold())
+                            .foregroundStyle(.orange)
+                    }
                     // FreeWarp 후방4~전방4, ExWarp 후방6~전방6
                     // (Dice.dll 목적지 선택). 음수는 후방이다.
-                    Stepper(warpSteps < 0
-                            ? "자유 이동 후방 \(-warpSteps)칸"
-                            : "자유 이동 전방 \(warpSteps)칸",
-                            value: Binding(
-                                get: { warpSteps },
-                                set: { value in
-                                    // 0은 건너뛰어 후방 선택이
-                                    // 막히지 않게 한다.
-                                    warpSteps = value == 0
-                                        ? (warpSteps > 0 ? -1 : 1)
-                                        : value
-                                }),
-                            in: -6...6)
+                    // 범위는 멤버 능력과 후방 가능 칸까지로
+                    // 좁혀 표시와 실제가 어긋나지 않게 한다.
+                    if maxWarpForward > 0 {
+                        Stepper(effectiveWarpSteps < 0
+                                ? "자유 이동 후방 \(-effectiveWarpSteps)칸"
+                                : "자유 이동 전방 \(effectiveWarpSteps)칸",
+                                value: Binding(
+                                    get: { effectiveWarpSteps },
+                                    set: { value in
+                                        // 0은 건너뛰어 후방 선택이
+                                        // 막히지 않게 한다.
+                                        warpSteps = value == 0
+                                            ? (effectiveWarpSteps > 0
+                                                ? -1 : 1)
+                                            : value
+                                    }),
+                                in: (maxWarpBackward > 0
+                                    ? -maxWarpBackward : 1)
+                                    ...maxWarpForward)
+                        if maxWarpBackward <= 0 {
+                            Text("후방으로 갈 수 있는 칸이 없어 전방만 골라줘")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                        }
+                    }
                 }
                 Section("선택한 말의 체스맨") {
                     ForEach(members) { member in
@@ -13738,27 +14077,35 @@ struct AbilityView: View {
                             }
                             Spacer()
                             Button("발동") {
-                                // 범위를 벗어난 값이면 시트를
-                                // 닫지 않고 그대로 둔다.
+                                // 막히면 이유를 시트 안에
+                                // 남긴다(177회차 16번).
                                 let value = parameter(for: member)
                                 if member.ability == .freeWarp,
                                    !(-4...4).contains(value) {
+                                    failureMessage =
+                                        "FreeWarp는 후방 4칸~전방 4칸까지야."
                                     return
                                 }
                                 if member.ability == .exWarp,
                                    !(-6...6).contains(value) {
+                                    failureMessage =
+                                        "ExWarp는 후방 6칸~전방 6칸까지야."
                                     return
                                 }
-                                // 후방 가능 칸수가 없으면
-                                // 시트를 닫지 않는다(50회차).
                                 if value < 0,
                                    backwardAvailable <= 0 {
+                                    failureMessage =
+                                        "후방으로 갈 수 있는 칸이 없어."
                                     return
                                 }
                                 if onAction(.useAbility(
                                     memberID: member.id, unit: unit,
                                     parameter: value)) {
                                     dismiss()
+                                } else {
+                                    failureMessage =
+                                        "어빌리티를 발동하지 못했어. "
+                                        + "게이지·차례·연결 상태를 확인해줘."
                                 }
                             }
                             .buttonStyle(.borderedProminent)
@@ -13779,13 +14126,13 @@ struct AbilityView: View {
     }
 
     private func parameter(for member: Chessman) -> Int {
-        // 후방은 가능 칸수까지만 고른다(50회차).
-        let clamped = warpSteps < 0
-            ? -min(-warpSteps, max(1, backwardAvailable))
-            : warpSteps
+        // 표시값(effectiveWarpSteps) 그대로 발동한다.
+        // 멤버별 상한만 다시 확인한다(176회차 18번).
         switch member.ability {
-        case .freeWarp: return max(-4, min(4, clamped))
-        case .exWarp: return clamped
+        case .freeWarp:
+            return max(-4, min(4, effectiveWarpSteps))
+        case .exWarp:
+            return max(-6, min(6, effectiveWarpSteps))
         default: return 0
         }
     }
@@ -14127,6 +14474,7 @@ struct PartySelectionView: View {
     @EnvironmentObject private var store: ArchiveStore
     @Environment(\.dismiss) private var dismiss
     let initialRoster: [Chessman]
+    var mapName: String = ""
     let initialBudget: Int
     let initialPlayerCount: Int
     let initialHumanCount: Int
@@ -14146,6 +14494,10 @@ struct PartySelectionView: View {
     @State private var selected: [Chessman] = []
     @State private var searchText = ""
     @State private var sort: SortOrder = .summonPoint
+    @State private var sortReversed = false
+    // 이전 사람으로 돌아갔다 와도 고르던 파티가 남는다
+    // (176회차 20번).
+    @State private var draftRosters: [Int: [Chessman]] = [:]
     // 화면 비율에 따라 넓어지는 설계 폭(800 이상).
     @State private var stageWidthValue: CGFloat =
         StageMetrics.designWidth
@@ -14169,12 +14521,14 @@ struct PartySelectionView: View {
         case name = "이름"
     }
 
-    init(initialRoster: [Chessman], initialBudget: Int,
+    init(initialRoster: [Chessman], mapName: String = "",
+         initialBudget: Int,
          initialPlayerCount: Int, initialHumanCount: Int = 1,
          initialSlot: Int,
          roomMode: Bool = false,
          onStart: @escaping ([[Chessman]], Int, Int, Int, Int) -> Void) {
         self.initialRoster = initialRoster
+        self.mapName = mapName
         self.initialBudget = initialBudget
         self.initialPlayerCount = initialPlayerCount
         self.initialHumanCount = initialHumanCount
@@ -14196,16 +14550,33 @@ struct PartySelectionView: View {
         _humanAvatars = State(initialValue: savedAvatars)
     }
 
+    // 사람마다 기본 아바타를 다르게 준다(177회차 19번).
+    // 앞사람이 쓴 번호는 건너뛴다.
+    private func defaultAvatarIndex(for human: Int) -> Int {
+        let count = max(1, ArchiveStore.avatarEntries.count)
+        var used = Set(humanAvatars.prefix(human))
+        if human > 0 {
+            used.insert(avatarIndex)
+        }
+        var candidate = (avatarIndex + human) % count
+        while used.contains(candidate),
+              used.count < count {
+            candidate = (candidate + 1) % count
+        }
+        return candidate
+    }
+
     private var currentAvatarIndex: Int {
         if humanAvatars.indices.contains(selectingHuman) {
             return humanAvatars[selectingHuman]
         }
-        return avatarIndex
+        return defaultAvatarIndex(for: selectingHuman)
     }
 
     private func setCurrentAvatar(_ index: Int) {
         while humanAvatars.count <= selectingHuman {
-            humanAvatars.append(avatarIndex)
+            humanAvatars.append(
+                defaultAvatarIndex(for: humanAvatars.count))
         }
         humanAvatars[selectingHuman] = index
         if selectingHuman == 0 {
@@ -14216,6 +14587,10 @@ struct PartySelectionView: View {
     }
 
     private var totalPoint: Int { PartyRules.totalSummonPoint(selected) }
+
+    private var slotSummary: SaveStore.SlotSummary {
+        SaveStore.load(slot: slot)
+    }
 
     private var effectiveBudget: Int {
         roomMode ? initialBudget : budget
@@ -14228,10 +14603,17 @@ struct PartySelectionView: View {
         var list = store.chessmen()
         if !searchText.isEmpty {
             let query = searchText.lowercased()
-            list = list.filter {
-                $0.name.lowercased().contains(query)
-                    || Self.initials(of: $0.name)
+            let abilityNames = store.abilityNames()
+            // 이름·초성만이 아니라 어빌리티 이름으로도
+            // 찾는다(175회차 18번).
+            list = list.filter { chessman in
+                chessman.name.lowercased().contains(query)
+                    || Self.initials(of: chessman.name)
                         .contains(searchText)
+                    || (abilityNames[chessman.abilityID] ?? "")
+                        .lowercased().contains(query)
+                    || (chessman.ability?.displayName ?? "")
+                        .lowercased().contains(query)
             }
         }
         switch sort {
@@ -14252,6 +14634,10 @@ struct PartySelectionView: View {
             list.sort { ($0.attribute.rawValue, -$0.summonPoint) < ($1.attribute.rawValue, -$1.summonPoint) }
         case .name:
             list.sort { $0.name < $1.name }
+        }
+        // 정렬 방향을 뒤집을 수 있다(175회차 17번).
+        if sortReversed {
+            list.reverse()
         }
         return list
     }
@@ -14402,7 +14788,9 @@ struct PartySelectionView: View {
         RoomPanel(title: "ROOM INFO") {
             VStack(alignment: .leading, spacing: 2) {
                 infoRow(label: "MAP") {
-                    pill(roomMode ? "호스트 설정" : "선택한 맵", width: 82)
+                    pill(roomMode ? "호스트 설정"
+                         : (mapName.isEmpty
+                            ? "선택한 맵" : mapName), width: 82)
                     pill(roomMode ? "방 대전"
                          : (humanCount > 1 ? "한 기기 대전" : "컴퓨터 대전"),
                          width: 118)
@@ -14475,6 +14863,28 @@ struct PartySelectionView: View {
                         }
                     }
                 }
+                if !roomMode {
+                    // 저장 슬롯 점유 상태를 보여줘 기존
+                    // 이어하기를 모르고 덮지 않게 한다
+                    // (176회차 21번).
+                    if let snapshot = slotSummary.snapshot {
+                        Text("슬롯 \(slot) 사용 중 · \(snapshot.mapName) \(snapshot.engine.turn)턴 · 시작하면 덮어써")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(.orange)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    } else if slotSummary.errorMessage != nil {
+                        Text("슬롯 \(slot) 저장 파일을 읽을 수 없어")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(.orange)
+                            .lineLimit(1)
+                    } else {
+                        Text("슬롯 \(slot) 비어 있음")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
                 HStack(spacing: 8) {
                     Spacer()
                     Button("다시만들기") {
@@ -14537,6 +14947,15 @@ struct PartySelectionView: View {
                 ChessmanTableHeader(layout: layout.listLayout)
                 ScrollView {
                     LazyVStack(spacing: 2) {
+                        if visibleChessmen.isEmpty {
+                            Text(searchText.isEmpty
+                                 ? "고를 수 있는 체스맨이 없어"
+                                 : "검색 결과가 없어. 이름·초성·어빌리티 이름을 확인해줘")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 24)
+                        }
                         ForEach(visibleChessmen) { chessman in
                             Button {
                                 toggle(chessman)
@@ -14564,9 +14983,17 @@ struct PartySelectionView: View {
                         .foregroundStyle(DiceTheme.pink)
                     Text("\(totalPoint)/\(effectiveBudget)")
                         .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(
+                            totalPoint > effectiveBudget
+                                ? Color.red : Color.white)
                         .frame(width: 110, height: 24)
                         .background(RoundedRectangle(cornerRadius: 8)
                             .fill(DiceTheme.panelDark.opacity(0.9)))
+                    if totalPoint > effectiveBudget {
+                        Text("소환 제한 초과 · \(totalPoint - effectiveBudget) 줄여줘")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.red)
+                    }
                     Spacer()
                 }
                 .frame(height: 28)
@@ -14585,6 +15012,8 @@ struct PartySelectionView: View {
             if selectingHuman > 0 {
                 // 앞사람 파티로 돌아가 고칠 수 있다(41회차).
                 Button("이전 사람") {
+                    // 현재 사람이 고르던 파티를 보관한다.
+                    draftRosters[selectingHuman] = selected
                     selectingHuman -= 1
                     selected = humanRosters.removeLast()
                     searchText = ""
@@ -14601,7 +15030,7 @@ struct PartySelectionView: View {
                     // 선택할 수 있다.
                     humanRosters.append(selected)
                     selectingHuman += 1
-                    selected = []
+                    selected = draftRosters[selectingHuman] ?? []
                     searchText = ""
                 } else {
                     // 전원 파티가 현재 예산을 만족할 때만
@@ -14619,7 +15048,9 @@ struct PartySelectionView: View {
                         }
                     } else {
                         while humanAvatars.count < humanCount {
-                            humanAvatars.append(avatarIndex)
+                            humanAvatars.append(
+                                defaultAvatarIndex(
+                                    for: humanAvatars.count))
                         }
                         humanAvatarIndicesRaw = Array(
                             humanAvatars.prefix(humanCount))
@@ -14665,7 +15096,8 @@ struct PartySelectionView: View {
                      : "플레이어 \(selectingHuman + 1) 선택 \(selected.count)/\(PartyRules.maxRoster)명 · \(selected.map(\.name).joined(separator: ", "))")
                     .font(.system(size: 14))
                     .foregroundStyle(.black)
-                    .lineLimit(selected.isEmpty ? 2 : 1)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.85)
                 if !selected.isEmpty {
                     // 고른 체스맨 초상(CHM2X 2x 우선)을
                     // 원본 비율로 보여준다(47회차).
@@ -14692,7 +15124,8 @@ struct PartySelectionView: View {
                     .frame(height: 34)
                 }
                 HStack(spacing: 8) {
-                    TextField("이름 검색", text: $searchText)
+                    TextField("이름·어빌리티 검색",
+                              text: $searchText)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 14))
                     Picker("정렬", selection: $sort) {
@@ -14701,8 +15134,21 @@ struct PartySelectionView: View {
                         }
                     }
                     .pickerStyle(.menu)
-                    .frame(width: 120)
+                    .frame(width: 104)
                     .controlSize(.small)
+                    Button {
+                        sortReversed.toggle()
+                    } label: {
+                        Image(systemName: sortReversed
+                              ? "arrow.up" : "arrow.down")
+                            .font(.system(size: 12, weight: .bold))
+                            .frame(width: 28, height: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityLabel("정렬 방향 전환")
+                    .accessibilityValue(
+                        sortReversed ? "역순" : "기본순")
                 }
                 Spacer(minLength: 0)
             }
@@ -14714,9 +15160,12 @@ struct PartySelectionView: View {
             .overlay(RoundedRectangle(cornerRadius: 6)
                 .stroke(DiceTheme.panelLight, lineWidth: 1.5))
             VStack(alignment: .leading, spacing: 4) {
-                Text("내 아바타")
+                Text(humanCount > 1
+                     ? "플레이어 \(selectingHuman + 1) 아바타"
+                     : "내 아바타")
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(.black)
+                ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(
@@ -14758,8 +15207,20 @@ struct PartySelectionView: View {
                             .accessibilityAddTraits(
                                 currentAvatarIndex == index
                                     ? .isSelected : [])
+                            .id(index)
                         }
                     }
+                }
+                .onAppear {
+                    // 선택된 아바타가 보이게 스크롤한다
+                    // (174회차 22번).
+                    proxy.scrollTo(currentAvatarIndex,
+                                   anchor: .center)
+                }
+                .onChange(of: selectingHuman) { _ in
+                    proxy.scrollTo(currentAvatarIndex,
+                                   anchor: .center)
+                }
                 }
             }
             .padding(10)

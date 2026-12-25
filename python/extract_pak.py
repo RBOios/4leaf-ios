@@ -364,53 +364,78 @@ def main():
     catalog = {}
     total = 0
     for pak, entries in loaded:
-        catalog[str(pak)] = [{"name": n, "size": len(d)} for n, d in entries]
+        catalog[str(pak)] = [{"name": n, "size": len(d)}
+                             for n, d in entries]
         total += len(entries)
+
+    # 다중 PAK 추출은 전부 임시 폴더에 쓴 뒤 한 번에
+    # 확정한다(178회차 14번). 중간 실패 시 이미 확정된
+    # 앞 PAK 추출물이 남아 재실행을 막던 것을, 실패한
+    # 묶음 전체를 되돌려 막는다.
+    staged = []       # (tmp_dir, dest_dir, dest_existed)
+    committed = []    # (dest_dir, dest_existed)
+    catalog_tmp = None
+    try:
         if args.out:
-            dest_dir = dest_dirs[pak]
-            # 임시 폴더에 전부 쓴 뒤 한 번에 옮긴다
-            # (132회차). 중단돼도 부분 추출 폴더가 남아
-            # 재실행을 막지 않는다.
-            dest_dir.parent.mkdir(parents=True, exist_ok=True)
-            tmp_dir = Path(tempfile.mkdtemp(
-                dir=dest_dir.parent,
-                prefix=f".{dest_dir.name}.tmp-"))
-            try:
+            for pak, entries in loaded:
+                dest_dir = dest_dirs[pak]
+                dest_dir.parent.mkdir(
+                    parents=True, exist_ok=True)
+                tmp_dir = Path(tempfile.mkdtemp(
+                    dir=dest_dir.parent,
+                    prefix=f".{dest_dir.name}.tmp-"))
+                staged.append(
+                    (tmp_dir, dest_dir, dest_dir.exists()))
                 for name, data in entries:
                     (tmp_dir / name).write_bytes(data)
-                if dest_dir.exists():
-                    dest_dir.rmdir()  # 빈 폴더만 허용됨
-                os.rename(tmp_dir, dest_dir)
-            except BaseException:
-                for leftover in tmp_dir.iterdir():
-                    leftover.unlink()
-                tmp_dir.rmdir()
-                raise
-        print(f"{pak}: {len(entries)} entries")
-    print(f"total: {len(paks)} pak, {total} entries")
-    if args.catalog:
-        # catalog도 임시 파일에 쓰고 원자적으로 옮긴다
-        # (132회차).
-        catalog_path = Path(args.catalog)
-        catalog_path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(
-            dir=catalog_path.parent,
-            prefix=catalog_path.name + ".", suffix=".tmp")
-        try:
+        if args.catalog:
+            # catalog도 임시 파일에 먼저 써서 확정 단계
+            # 실패가 부분 추출을 남기지 않게 한다.
+            catalog_path = Path(args.catalog)
+            catalog_path.parent.mkdir(
+                parents=True, exist_ok=True)
+            fd, catalog_tmp = tempfile.mkstemp(
+                dir=catalog_path.parent,
+                prefix=catalog_path.name + ".", suffix=".tmp")
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(json.dumps(
                     catalog, ensure_ascii=False, indent=1))
                 f.flush()
                 os.fsync(f.fileno())
-            os.replace(tmp_name, catalog_path)
-        except BaseException:
+        # 확정: 임시 폴더를 목적지로 옮긴다. 실패하면
+        # 이미 옮긴 폴더를 되돌린다.
+        for tmp_dir, dest_dir, dest_existed in staged:
+            if dest_dir.exists():
+                dest_dir.rmdir()  # 빈 폴더만 허용됨
+            os.rename(tmp_dir, dest_dir)
+            committed.append((dest_dir, dest_existed))
+        staged = []
+        if args.catalog:
+            os.replace(catalog_tmp, Path(args.catalog))
+            catalog_tmp = None
+    except BaseException:
+        for tmp_dir, _dest, _existed in staged:
+            if tmp_dir.exists():
+                for leftover in tmp_dir.iterdir():
+                    leftover.unlink()
+                tmp_dir.rmdir()
+        for dest_dir, dest_existed in committed:
+            if dest_dir.exists():
+                for leftover in dest_dir.iterdir():
+                    leftover.unlink()
+                dest_dir.rmdir()
+            if dest_existed:
+                dest_dir.mkdir(parents=True, exist_ok=True)
+        if catalog_tmp:
             try:
-                os.unlink(tmp_name)
+                os.unlink(catalog_tmp)
             except OSError:
                 pass
-            raise
+        raise
+    for pak, entries in loaded:
+        print(f"{pak}: {len(entries)} entries")
+    print(f"total: {len(paks)} pak, {total} entries")
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

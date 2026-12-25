@@ -1456,8 +1456,12 @@ enum MidiSynth {
                    / 127 * 0.8)
             return note.end + release
         }.max() ?? 0
+        // effect2(CC13)만 켠 곡도 wet 전송이 생기므로
+        // 버퍼 할당·꼬리 판정에 함께 센다(177회차 12번).
         let hasReverb = notes.contains(where: {
-            $0.controls.contains(where: { $0.reverb > 0 })
+            $0.controls.contains(where: {
+                $0.reverb > 0 || $0.effect2 > 0
+            })
         })
         let duration = min(
             tail + (hasReverb ? 1.0 : 0.3), 240)
@@ -1806,14 +1810,9 @@ enum MidiSynth {
         var drumPhaserBuffer = [Float](repeating: 0, count: 128)
         var drumPhaserIndex = 0
         var drumVibratoPhase = 0.0
-        // decay는 노트당 한 번만 구한다(131회차 15번).
-        // CC75 디케이·CC72 릴리스를 함께 반영한다
-        // (123회차 9번).
-        let endControl = note.controls.last(
-            where: { $0.time <= note.end })
-        let drumDecay = kitDecay
-            * (endControl?.releaseScale ?? 1)
-            * (endControl?.decayScale ?? 1)
+        // CC75 디케이·CC72 릴리스는 종료 시점 값을
+        // 처음부터 소급하지 않고 프레임마다 현재
+        // 컨트롤로 반영한다(178회차 10번).
         var tonePhase = 0.0
         var tonePhase2 = 0.0
         var controlIndex = 0
@@ -1866,7 +1865,8 @@ enum MidiSynth {
                 previousNoise = current
                 return high
             }
-            let decay = drumDecay
+            let decay = kitDecay * control.releaseScale
+                * control.decayScale
             let value: Float
             switch note.pitch {
             case 35, 36: // 킥. 위상을 누적해 순간 주파수가
@@ -1968,9 +1968,13 @@ enum MidiSynth {
             mixed *= Float(0.7 + control.brightness * 0.6)
             mixed += (value - previousMixed)
                 * Float(control.resonance) * 0.3
-            if control.chorus > 0 {
+            // 멜로디처럼 effect1(CC12)도 코러스에 섞는다
+            // (178회차 9번).
+            let drumChorus = max(control.chorus,
+                                 control.effect1 * 0.5)
+            if drumChorus > 0 {
                 mixed += previousMixed * 0.2
-                    * Float(control.chorus)
+                    * Float(drumChorus)
             }
             previousMixed = mixed
             // 드럼 페이저 CC95(122회차 15번). 버퍼는
@@ -2007,7 +2011,8 @@ enum MidiSynth {
                 * (0.7 + 0.3 * control.pressure)
                 * control.softPedalFactor
                 * control.breathFootFactor
-                * attackFactor * tremoloFactor)
+                * attackFactor * tremoloFactor
+                * (0.7 + 0.6 * control.generalPurpose))
             let pan = max(-1, min(1, control.pan
                                       + control.balance * 0.5))
             let leftGain = Float(cos((pan + 1) * Double.pi / 4))
@@ -3187,15 +3192,21 @@ enum MidiSynth {
                 case 66:
                     // 소스테누토(84회차): 눌린 시점에 울리는
                     // 노트만 붙잡는다.
+                    // 켜진 채 값만 바뀌면 그 사이 시작한
+                    // 노트까지 캡처하지 않는다. 꺼짐→켜짐
+                    // 전이에서만 캡처한다(177회차 13번).
+                    let wasSostenuto =
+                        channels[channel].sostenuto
                     channels[channel].sostenuto = data2 >= 64
-                    if channels[channel].sostenuto {
+                    if channels[channel].sostenuto,
+                       !wasSostenuto {
                         for (key, indices) in active
                         where key >> 8 == channel {
                             for index in indices {
                                 sostenutoCaptured.insert(index)
                             }
                         }
-                    } else {
+                    } else if !channels[channel].sostenuto {
                         sostenutoCaptured =
                             sostenutoCaptured.filter {
                                 rawNotes[$0].channel != channel
@@ -3442,22 +3453,32 @@ enum MidiSynth {
         // 끊긴다(83회차).
         // 같은 포트·채널의 하이햇만 서로 끊는다
         // (140회차 15번).
-        var hatClosersByChannel: [Int: [Int]] = [:]
+        // 같은 틱이라도 오픈 하이햇 뒤 순서로 온
+        // 클로즈드/페달 하이햇은 초크한다. 틱만으로
+        // 거르면 같은 틱 클로저가 빠진다(177회차 14번).
+        var hatClosersByChannel:
+            [Int: [(tick: Int, order: Int)]] = [:]
         for note in rawNotes
         where note.channel % 16 == 9
             && (note.pitch == 42 || note.pitch == 44) {
             hatClosersByChannel[note.channel, default: []]
-                .append(note.startTick)
+                .append((tick: note.startTick,
+                         order: note.startOrder))
         }
         for index in rawNotes.indices
         where rawNotes[index].channel % 16 == 9
             && rawNotes[index].pitch == 46 {
             let closers = (hatClosersByChannel[
-                rawNotes[index].channel] ?? []).sorted()
+                rawNotes[index].channel] ?? []).sorted {
+                ($0.tick, $0.order) < ($1.tick, $1.order)
+            }
             if let closer = closers.first(where: {
-                $0 > rawNotes[index].startTick
-            }), closer < rawNotes[index].endTick {
-                rawNotes[index].endTick = closer
+                $0.tick > rawNotes[index].startTick
+                    || ($0.tick == rawNotes[index].startTick
+                        && $0.order
+                            > rawNotes[index].startOrder)
+            }), closer.tick < rawNotes[index].endTick {
+                rawNotes[index].endTick = closer.tick
             }
         }
 

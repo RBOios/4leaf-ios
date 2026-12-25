@@ -47,7 +47,7 @@ SPR 프레임 확인은 `tools/sprite_decode.py`로 디코딩해 눈으로 대�
 
 | 엔트리 | 크기 | 내용 | 앱 사용처 |
 |---|---|---|---|
-| `Gif/D1Lobby.gif` | 800x540 | 로비 배경(ROOM SELECT/ROOM INFO/CREATE/JOIN/CHAT) | 맵 목록 헤더 |
+| `Gif/D1Lobby.gif` | 800x540 | 로비 완성 화면(ROOM SELECT/ROOM INFO/CREATE/JOIN/CHAT 표가 찍혀 있음) | 배경으로 쓰지 않음(잔상, 171회차 정정) |
 | `Gif/D1WaitRoom.gif` | 800x540 | 대기실 완성 화면(PLAYER/CHESSMAN INFO/ROOM INFO/START/CHAT 표가 찍혀 있음) | 배경으로 쓰지 않음(잔상, 빌드 #81) |
 | `Gif/D1BtnStart.gif` | 760x36 | START 버튼 상태 4개(190씩) | 로비 START 버튼(잘라 씀) |
 | `Gif/D1BtnReady.gif` | 760x36 | READY 버튼 상태 4개 | 방 대기실 준비 버튼(상태 0 어두움/1 분홍 테두리/2 준비 완료) |
@@ -66,7 +66,7 @@ SPR 프레임 확인은 `tools/sprite_decode.py`로 디코딩해 눈으로 대�
 
 | 엔트리 | 내용 | 앱 사용처 |
 |---|---|---|
-| `CardData/chm_*.gif` | 체스맨 초상 56x69(원본 97종+커스텀 507·509·510) | 플레이어 패널/파티 선택/로비 초상, CHM2X 2x 우선 |
+| `CardData/chm_*.gif` | 체스맨 초상 56x69(원본 97종+커스텀 507·509·510·512, 총 101종) | 플레이어 패널/파티 선택/로비 초상, CHM2X 2x 우선 |
 | `MainFrame/SnapLogo.gif` | 4LEAF 로고 | 맵 목록 헤더/불러오기 화면 |
 | `MainFrame/Title.gif`, `wallpaper.gif`, `Pannel.gif` | 타이틀 바/벽지/패널 | (미사용, 예비) |
 
@@ -79,7 +79,8 @@ SPR 프레임 확인은 `tools/sprite_decode.py`로 디코딩해 눈으로 대�
 능력치 stats[8]과 97/97 일치, OBS 외형 대조도 일치했다.
 전체 표는 `ios-port/chm_mapping.csv`(확실 97 / 추정 1 /
 빈 레코드 37)이며 원본 초상 97종만 담는다. 커스텀 초상
-507(베라모드 각성)·509(나야트레이)는 CSV에 없고 앱 표와
+507(베라모드 각성)·509(나야트레이)·510(살라딘2(C))·
+512(시라노)는 CSV에 없고 앱 표와
 dice.pak에만 있다(65회차). 앱은 CHR→chm 표를 코드에 넣어 재포장 없이
 쓰고, 초상이 없는 CHR 22개(몬스터/특수 계열)는 OBS 크롭으로
 폴백한다. chm_124 프라이오스는 초상 파일이 없어 쓰지 않는다.
@@ -152,8 +153,10 @@ dice.pak에만 있다(65회차). 앱은 CHR→chm 표를 코드에 넣어 재포
   그린다.
 - ROLL: `IMG/roll.spr`. 카드 손패 그림은 기존 카드 자원을
   쓰고 겹침 배치만 사진대로 했다.
-- 방 상단 4LEAF 로고: `MainFrame/SnapLogo.gif`. 로비 배경은
-  `Gif/D1WaitRoom.gif`를 더 진하게 쓴다. START 글자는
+- 방 상단 4LEAF 로고: `MainFrame/SnapLogo.gif`. 로비·파티
+  선택 배경은 단색 `DiceTheme.deep`이며, 완성 화면 잔상
+  때문에 `Gif/D1Lobby.gif`·`Gif/D1WaitRoom.gif`를 배경으로
+  쓰지 않는다(171회차 정정). START 글자는
   `Gif/D1BtnStart.gif` 시트를 잘라 쓴다.
 - 방/파티 표의 체스맨 아이콘은 chm 초상, 1P~8P 배지는
   avatar.spr를 쓴다.
@@ -573,7 +576,7 @@ dice.pak 안 원본 OBS에 있고 앱이 직접 쓴다.
   타일 윗면 육각형 경계 92% 지점이며, 카메라는
   말이 보이지 않는 구간에만 팬한다.
 - 정정(56회차): 현재 판정은 화면 중심 거리 150px
-  초과(방향값 12 진입 139개 + 방향값 2/5 동서 216px
+  초과(방향값 12 진입 139개 + 방향값 2/5 동서 208px
   구간 411개)이며, 출발 말판 중심에서 제자리 발
   동작으로 사라져 다음 말판 중심에서 나타난다.
   끝자락까지 걸어가지 않는다.
@@ -814,8 +817,8 @@ dice.pak 안 원본 OBS에 있고 앱이 직접 쓴다.
 
 ## 검수 97~109회차 자원 영역 (2026-12-23, 로컬)
 
-- 초상은 원본 97종+커스텀 507·509·510으로 CardData 100종, CHM2X
-  100종이다. 2배 업스케일링 토글이 꺼져 있으면 AVA2X·CHM2X·CRD2X·
+- 초상은 원본 97종+커스텀 507·509·510·512로 CardData 101종,
+  CHM2X 101종이다(시라노 추가 뒤, 174·176회차 정정). 2배 업스케일링 토글이 꺼져 있으면 AVA2X·CHM2X·CRD2X·
   ATTR2X 사용자 2배 PNG를 쓰지 않고 원본으로 폴백한다.
 - dice.pak 현재본은 1,037항목, 30,256,721바이트, MD5 `6e016e8526f54170fd10aefe6d1513f7`이다.
 

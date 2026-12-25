@@ -10,3 +10,9 @@ archive-parts/
 resources/
 *.ipa
 .DS_Store
+__pycache__/
+*.pyc
+# 커스텀 체스맨 입력 원본·미리보기는 게임 파생이라 올리지 않는다(173회차)
+custom/
+preview.png
+*-preview.png
