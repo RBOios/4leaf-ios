@@ -4,8 +4,10 @@
 미니맵 172, 채팅 406, 어빌리티 222)다. 와이드
 스마트폰(설계 폭 약 1300)에서는 화면 높이가 작아
 그대로면 UI가 작게 보이므로 설계 폭 1100 이상에서만
-UI를 1.25배 키운다. 태블릿(설계 폭 800~914)은
-기존 그대로이고 보드 타일·카메라 배율은 안 바꾼다.
+UI를 1.25배 키운다. 하단 패널만 세로 1.1배로
+낮춰 전투 ROLL·주사위가 하단 창에 잘리거나 닿지
+않게 한다. 태블릿(설계 폭 800~914)은 기존 그대로이고
+보드 타일·카메라 배율은 안 바꾼다.
 """
 from pathlib import Path
 
@@ -25,9 +27,12 @@ def test_phone_ui_scale() -> None:
     src = _app_source()
     # 와이드 스마트폰에서만 1.25배, 태블릿은 1배
     assert "stageWidth >= 1100 ? 1.25 : 1" in src
-    # 상단 바·하단 패널 높이가 배율을 따른다
+    # 상단 바는 1.25배, 하단 패널 높이는 세로만
+    # 1.1배로 낮춘다(가로·글자 크기는 1.25배 유지).
     assert "30 * phoneUIScale" in src
-    assert "152 * phoneUIScale" in src
+    assert "phoneUIScale > 1 ? 1.1 : 1" in src
+    assert "152 * phonePanelScale" in src
+    assert src.count("y: panelScale") == 3
     # 하단 패널 세 조각을 설계 크기로 그리고 확대한다
     assert "minimapView(height: 152)" in src
     assert "selectorPanel(height: 152)" in src
@@ -74,15 +79,17 @@ def test_phone_ui_scale() -> None:
     assert "crop: CGRect(x: 606, y: 0," in src
     assert "width: 2, height: 30" in src
     # 스마트폰 전투 연출은 크기를 바꾸지 않고 위로
-    # 올린다. 보드 높이 372.5에서 2줄 주사위
-    # 아래변 402-35=367, 전투 ROLL 아래변
-    # 384-47+70/2=372로 패널에 가리지 않는다.
+    # 올린다. 하단 창을 낮춰 보드 높이가 395.3이라
+    # 2줄 주사위 아래변 367, 전투 ROLL 아래변 372
+    # 아래로 각각 약 28·23 여백이 남는다.
     # 태블릿은 오프셋 0이다.
     assert "phoneUIScale > 1 ? -20 : 0" in src
     assert "phoneUIScale > 1 ? -35 : 0" in src
     assert "phoneUIScale > 1 ? -47 : 0" in src
     assert "phoneUIScale > 1 ? -49 : 0" in src
-    assert 600 - 30 * 1.25 - 152 * 1.25 == 372.5
+    assert abs(600 - 30 * 1.25 - 152 * 1.1 - 395.3) < 1e-9
+    assert 395.3 - 367 > 28
+    assert 395.3 - 372 > 23
     assert 305 + 2 * 46 + 5 - 35 == 367
     assert 384 - 47 + 56 * 1.25 / 2 == 372
     # 채팅 가운데는 균일한 열(x 195~196)만 늘린다.

@@ -4,13 +4,18 @@
 CHR 512/OBS 512/ABL 902, 소드·이동 네모 주사위 2개·
 공격 4·방어 2·지력 3·소환 190, 어빌리티 상대
 주사위 합 -6이어야 한다. 공격 슬롯 12는 301~313
-순서이고, 흑태자 공격 효과음 2179가 찌르기 끝
-303 시작 틱과 돌진 베기 304 시작 틱에 총 2타
-있어야 한다. 마법 동작 슬롯 14~16은 309~313
+순서이고, 301~308은 흑태자 앞 2타 속도인 51틱
+(흑태자 공격 72틱 3타, 효과 스폰 15·39·60틱,
+소리 16·40·61틱, 2타 효과 종료 51틱)이어야 한다.
+흑태자 공격 효과음 2179가 찌르기 끝 303 시작
+16틱과 돌진 타격 자세 307 시작 다음 틱인 40틱에
+총 2타 있어야 한다. 마법 동작 슬롯 14~16은 309~313
 순서이고 효과음 1878이 시작 틱에 1타만 있어야 한다.
 마법 이펙트 OBS 513(보라 소용돌이 8프레임)은 슬롯
 14~16에서 손 앞 (-75,-40)에 4틱부터 16틱 스폰해
-손에 붙지 않고 앞에 떨어져 나와야 한다.
+손에 붙지 않고 앞에 떨어져 나와야 한다. 어빌리티
+제단 창에서도 슬롯 14 스폰(별빛 1118 제외)을
+멤버 앞에 그려야 한다.
 """
 import hashlib
 import io
@@ -37,7 +42,7 @@ def main():
     items = read_4lpk(pak_path)
     assert len(items) == 1090, len(items)
     digest = hashlib.md5(pak_path.read_bytes()).hexdigest()
-    assert digest == "c1bbbf698fbcd70d5967b0217df700c8", digest
+    assert digest == "fc55c2b566ac25f5bd3023a52bdba522", digest
 
     chr_data = items["CHR/0512.chr"]
     assert chr_data[196:260].split(b"\0")[0].decode("cp949") \
@@ -61,14 +66,20 @@ def main():
     assert len(sprites[0].frames) == 28
     assert [a.total_ticks for a in animations] == [
         24, 24, 24, 24, 24, 24, 36, 36, 36, 36, 36, 36,
-        52, 24, 20, 20, 20]
-    # 공격 효과음은 찌르기 끝 303 시작 10틱과 돌진
-    # 베기 304 시작 14틱에 흑태자 2179 총 2타.
+        70, 24, 20, 20, 20]
+    # 301~308은 흑태자 앞 2타 속도인 51틱이다.
+    assert [step[1] for step in animations[12].frame_steps[:8]] == \
+        [6, 10, 6, 6, 8, 3, 3, 9]
+    assert animations[12].frame_steps[7][0] + \
+        animations[12].frame_steps[7][1] == 51
+    # 공격 효과음은 찌르기 끝 303 시작 16틱과 돌진
+    # 타격 자세 307 시작 다음 틱인 40틱에 흑태자
+    # 2179 총 2타로, 흑태자 앞 2타 소리 시점과 같다.
     sounds = [(r[0], r[1], r[3]) for r in animations[12].records
               if r[2] == 1]
-    assert sounds == [(10, 30, 2179), (14, 30, 2179)], sounds
-    assert animations[12].frame_steps[2][0] == 10
-    assert animations[12].frame_steps[3][0] == 14
+    assert sounds == [(16, 30, 2179), (40, 30, 2179)], sounds
+    assert animations[12].frame_steps[2][0] == 16
+    assert animations[12].frame_steps[6][0] == 39
     assert "SND2/2179.snd" in items
     # 마법 동작 효과음은 슬롯 14~16 시작 틱에 1878 1타만.
     for slot in (14, 15, 16):
@@ -108,6 +119,17 @@ def main():
     assert "id == 512 || moveDice <= 1 ? 6 : 4" in engine
     app = (repo / "FourLeafApp.swift").read_text()
     assert "512: 512," in app
+    # 제단: 슬롯 14 자체 효과 스폰을 버리지 않는다.
+    # 별빛 1118은 제단 뒤에 따로 그려 중복 제외하고,
+    # 513은 멤버 앞(zIndex 4)에 dx/dy 그대로 둔다.
+    assert "abilityAltarEffects" in app
+    assert "effect.effectID != 1118" in app
+    assert "190 + CGFloat(effect.dx)" in app
+    assert "190 + CGFloat(effect.dy)" in app
+    assert ".zIndex(4)" in app
+    # 20틱 마법 동작·이펙트를 제단 시간(66틱)에
+    # 비례해 재생한다.
+    assert "max(0, tick) * slotTicks" in app
     print("test_cyrano ok")
     return 0
 
