@@ -45,11 +45,14 @@ jobs:
           curl -fsSL -o xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
           echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip" | shasum -a 256 -c -
           unzip -q xcodegen.zip
-          sudo cp xcodegen/bin/xcodegen /usr/local/bin/xcodegen
-          xcodegen --version
+          # 바이너리만 /usr/local/bin으로 복사하면 share 아래 SettingPresets를
+          # 찾지 못해 PRODUCT_NAME 없는 프로젝트가 생성되고
+          # "Multiple commands produce '.app'"로 빌드가 실패한다(#189).
+          # 풀린 자리에서 그대로 실행해야 프리셋을 찾는다.
+          ./xcodegen/bin/xcodegen --version
 
       - name: Xcode 프로젝트 생성
-        run: xcodegen generate
+        run: ./xcodegen/bin/xcodegen generate
 
       - name: 서명 없이 빌드
         run: |

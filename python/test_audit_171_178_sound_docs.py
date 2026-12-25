@@ -82,6 +82,11 @@ def main():
     assert "test_audit_171_178_sound_docs.py" in wf
     assert "permissions:" in wf and "contents: read" in wf
     assert "shasum -a 256 -c" in wf
+    # #189: 바이너리만 복사하면 SettingPresets를 못 찾아 PRODUCT_NAME이
+    # 비어 ".app" 중복 출력으로 실패한다. 풀린 자리에서 실행해야 한다.
+    assert "./xcodegen/bin/xcodegen generate" in wf
+    assert "cp xcodegen/bin/xcodegen /usr/local/bin" not in wf
+    assert "PRODUCT_NAME: FourLeaf" in read("project.yml")
     assert re.search(r"85a9fc41[0-9a-f]{56}", wf)
     uses = re.findall(r"uses:\s*(\S+)", wf)
     assert uses and all(
