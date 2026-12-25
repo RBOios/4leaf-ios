@@ -231,6 +231,17 @@ def test_audit_171_178_app() -> None:
     assert "from: engineBeforeSnapshot" in src
     assert 'lastCameraTurnKey = ""' in src
 
+    # 2026-12-26 전투 오른쪽 주사위 자리표시 유지:
+    # 왼쪽 공개 이벤트의 빈 secondaryRolls(오른쪽 눈 숨김)를
+    # 주사위 0개로 읽어 오른쪽 칸을 지우면 안 된다.
+    play = _section(src, "private func playBattleDice(",
+                    "private func battleAttributeBonus(")
+    assert "defensePlaceholderCount" in play
+    assert "battle.defenseDice.count" in play
+    assert "estimatedBattleDiceCount(battle, side: 1)" in play
+    assert play.index("if battle.defenseDice.isEmpty") < \
+        play.index("battle.glowSide = nil")
+
     # 괄호 균형(문자열 안 괄호는 양쪽 파일 공통 오차 허용)
     assert src.count("{") == src.count("}")
     assert src.count("(") == src.count(")")
