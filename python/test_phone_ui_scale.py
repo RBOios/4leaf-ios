@@ -43,10 +43,10 @@ def test_phone_ui_scale() -> None:
     assert "max(players.count, 1)" in src
     assert "let avatarScale = min(" in src
     assert "(height - 13 * phoneUIScale) / 92" in src
-    # 아바타 박스 배경은 카드 높이만큼만 깔아 아래 빈
-    # 보라색 공간이 길게 남지 않는다
-    assert "let panelHeight = cardHeight * CGFloat(players.count)" in src
-    assert "height: panelHeight" in src
+    # 아바타 기둥 배경은 박스 아래 빈 공간까지 하단
+    # 패널에 이어지게 보드 높이 전체에 깐다
+    assert "let panelHeight" not in src
+    assert src.count("height: boardHeight") >= 2
     # 하단 패널 이음새에는 단색 채움 덮개를 넣지
     # 않는다. 원본 모서리가 검게 보이는 그대로 둔다.
     # seamFill은 양옆 아바타 기둥 뒤 배경 한 곳만 남는다.

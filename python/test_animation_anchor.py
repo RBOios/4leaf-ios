@@ -144,14 +144,14 @@ def facing(dx, dy):
 def test_facing():
     # 옆으로 이동하면 옆을 보고 걷는다. 1 옆 왼쪽,
     # 3 옆 오른쪽 거울상. 곧장 위/아래만 뒤/앞이다.
-    assert facing(108, 48) == 3     # 아래-오른쪽: 옆 오른쪽
-    assert facing(-108, 48) == 1    # 아래-왼쪽: 옆 왼쪽
-    assert facing(108, -48) == 3    # 위-오른쪽: 옆 오른쪽
-    assert facing(-108, -48) == 1   # 위-왼쪽: 옆 왼쪽
+    assert facing(108, 36) == 3     # 아래-오른쪽: 옆 오른쪽
+    assert facing(-108, 36) == 1    # 아래-왼쪽: 옆 왼쪽
+    assert facing(108, -36) == 3    # 위-오른쪽: 옆 오른쪽
+    assert facing(-108, -36) == 1   # 위-왼쪽: 옆 왼쪽
     assert facing(216, 0) == 3      # 오른쪽: 옆 거울상
     assert facing(-216, 0) == 1     # 왼쪽: 옆
-    assert facing(0, 96) == 2       # 아래: 앞
-    assert facing(0, -96) == 0      # 위: 뒤
+    assert facing(0, 72) == 2       # 아래: 앞
+    assert facing(0, -72) == 0      # 위: 뒤
 
 
 def test_dice_obs_original():
