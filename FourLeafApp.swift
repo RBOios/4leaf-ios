@@ -14010,6 +14010,13 @@ struct AbilityView: View {
         min(maxWarpForward, backwardAvailable)
     }
 
+    // Stepper 범위. 줄 맨 앞의 ...는 뒤 공백이 없으면
+    // 전위 연산자로 읽혀 파싱이 깨지므로(빌드 #194)
+    // 한 줄 식으로 따로 둔다.
+    private var warpStepRange: ClosedRange<Int> {
+        (maxWarpBackward > 0 ? -maxWarpBackward : 1)...max(1, maxWarpForward)
+    }
+
     // 표시 칸수와 실제 이동 칸수를 같게 한다.
     private var effectiveWarpSteps: Int {
         if warpSteps < 0 {
@@ -14055,9 +14062,7 @@ struct AbilityView: View {
                                                 ? -1 : 1)
                                             : value
                                     }),
-                                in: (maxWarpBackward > 0
-                                    ? -maxWarpBackward : 1)
-                                    ...maxWarpForward)
+                                in: warpStepRange)
                         if maxWarpBackward <= 0 {
                             Text("후방으로 갈 수 있는 칸이 없어 전방만 골라줘")
                                 .font(.caption)
