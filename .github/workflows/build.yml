@@ -4,6 +4,9 @@ on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: build-ios-${{ github.ref }}
   cancel-in-progress: true
@@ -14,14 +17,35 @@ jobs:
     runs-on: macos-26-intel
     steps:
       - name: 저장소 체크아웃
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # dice.pak이 없는 CI에서는 pak·추출본이 필요한 테스트를 빼고
+      # 소스 마커·합성 기반 테스트만 돌린다(173회차).
+      - name: 파이썬 테스트 (pak 불필요분)
+        run: |
+          for t in \
+            python/test_audit_65_75.py \
+            python/test_audit_76_82.py \
+            python/test_audit_171_178_engine.py \
+            python/test_audit_171_178_app.py \
+            python/test_audit_134_145_engine.py \
+            python/test_audit_171_178_sound_docs.py \
+            python/test_background.py \
+            python/test_join.py \
+            python/test_map_grid.py \
+            python/test_phone_ui_scale.py \
+            python/test_tile2x.py \
+            python/test_ui2x.py; do
+            echo "== $t"
+            python3 "$t"
+          done
 
       - name: XcodeGen 설치
         run: |
-          curl -fsSL -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
-          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen
-          cd /tmp/xcodegen/xcodegen 2>/dev/null || cd /tmp/xcodegen
-          if [ -f install.sh ]; then sudo ./install.sh; else sudo cp -R bin share /usr/local/; fi
+          curl -fsSL -o xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip" | shasum -a 256 -c -
+          unzip -q xcodegen.zip
+          sudo cp xcodegen/bin/xcodegen /usr/local/bin/xcodegen
           xcodegen --version
 
       - name: Xcode 프로젝트 생성
@@ -42,9 +66,17 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             build 2>&1 | tee build.log
 
+      - name: 로컬 네트워크 선언 확인
+        run: |
+          APP=$(find build -name 'FourLeaf.app' -type d | head -1)
+          /usr/libexec/PlistBuddy -c 'Print :NSBonjourServices' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :NSLocalNetworkUsageDescription' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :NSBonjourServices' "$APP/Info.plist" | grep -q '_fourleaf-room._tcp'
+          /usr/libexec/PlistBuddy -c 'Print :NSBonjourServices' "$APP/Info.plist" | grep -q '_fourleaf-room._udp'
+
       - name: 빌드 로그 업로드
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: build-log
           path: build.log
@@ -61,7 +93,7 @@ jobs:
           ls -lh FourLeaf-unsigned.ipa
 
       - name: IPA 업로드
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: FourLeaf-unsigned-ipa
           path: FourLeaf-unsigned.ipa
