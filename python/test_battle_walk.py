@@ -4,7 +4,7 @@
 FourLeafApp.swift의 표시 규칙을 수치 모델로 미러링한다:
 - 이어진 말판 이동은 불투명도 1로 연속 걷고, 끊긴
   구간(중심 거리 150px 초과: 방향값 12 진입 139개와
-  동서 216px 구간 411개)에서는 출발 중심에서
+  동서 208px 구간 411개)에서는 출발 중심에서
   몸만 돌리고 제자리 발 동작으로 사라져 다음 말판
   중심에 나타난다. 끝자락까지 이동하지 않는다. 이어진 말판(96/약
   114px)은 연속 걷기다.
@@ -144,11 +144,11 @@ def test_facing():
     assert facings == [0, 4, 3, 2, 5, 1], facings
     assert facing_from_node_direction(12) is None
     assert facing_from_node_direction(13) is None
-    # 한 칸 이동 화면 벡터 ((x-y)*108, (x+y)*36) 여덟 가지가
+    # 한 칸 이동 화면 벡터 ((x-y)*104, (x+y)*48) 여덟 가지가
     # 정면 하나로 몰리지 않는다. 예전 임계값의 회귀 방지다.
     deltas = [(1, 0), (0, 1), (-1, 0), (0, -1),
               (1, 1), (1, -1), (-1, 1), (-1, -1)]
-    got = [facing_from_vector((x - y) * 108, (x + y) * 36)
+    got = [facing_from_vector((x - y) * 104, (x + y) * 48)
            for x, y in deltas]
     assert got == [3, 1, 1, 3, 2, 3, 1, 0], got
 
@@ -1380,7 +1380,7 @@ def test_gap_fade_coalesces_dummy_connector():
     # 걸어 들어가 사라져야 하는데 합치면 분기 발판에서
     # 안 가고 사라진다(2026-12-24 맵 193 워프 게이트
     # 분기 (1,0) -> 구체 더미 (2,0) 실기기 영상·로그).
-    # 진입(전진)/퇴장(후퇴) 구간은 동서 216px여도
+    # 진입(전진)/퇴장(후퇴) 구간은 동서 208px여도
     # 끊긴 구간이 아니라 걷기다.
     assert "!hasTeleportSphere(middleNode)" in merge
     assert "objectID == 1162" in app
@@ -1394,37 +1394,37 @@ def test_gap_fade_coalesces_dummy_connector():
     # 합쳐진 구간은 도착 방향값 12(전진)/출발 방향값
     # 12(후퇴)로 페이드 구간이 된다. 방향값만으로는
     # 부족하다. 격자 델타 (1,-1)/(-1,1) 동서 이동은
-    # 방향값 2/5이지만 중심 거리 216px라 타일 윗면
-    # 사이에 72px 빈틈이 있다. 맵 197 시작 칸(0,1)
+    # 방향값 2/5이지만 중심 거리 208px라 타일
+    # 사이에 63px 빈틈이 있다. 맵 197 시작 칸(0,1)
     # -> 상자 칸(1,0)과 더미 칸(2,1) -> 더미 칸(3,0)
     # 이 그 구간이라 실기기 영상에서 빈 땅을 걸었다.
     # 이어진 말판 최대 중심 거리 약 114px와 끊긴
-    # 구간 최소 180px 사이인 150px를 기준으로 삼는다.
+    # 구간 최소 약 178px 사이인 150px를 기준으로 삼는다.
     assert "let disconnectedStep = stepDistance > 150" in app
     assert "isGap = !sphereEntry" in app
     assert "|| directionValue(to) == 12" in app
     assert "|| directionValue(from) == 12" in app
     assert "farStep" not in app
-    # 중심 거리 계산 미러: 인접 72/114px는 연속 걷기,
-    # 동서 216px와 방향값 12 최소 180px는 페이드다.
+    # 중심 거리 계산 미러: 인접 96/114px는 연속 걷기,
+    # 동서 208px와 방향값 12 최소 약 178px는 페이드다.
     def center(x, y):
-        return ((x - y) * 108, (x + y) * 36)
+        return ((x - y) * 104, (x + y) * 48)
     def dist(a, b):
         ax, ay = center(*a)
         bx, by = center(*b)
         return ((bx - ax) ** 2 + (by - ay) ** 2) ** 0.5
-    assert dist((0, 1), (1, 0)) == 216
-    assert dist((2, 1), (3, 0)) == 216
-    assert dist((1, 0), (2, 1)) == 72
+    assert dist((0, 1), (1, 0)) == 208
+    assert dist((2, 1), (3, 0)) == 208
+    assert dist((1, 0), (2, 1)) == 96
     assert 113 < dist((0, 0), (1, 0)) < 115
-    assert dist((0, 0), (1, 0)) <= 150 < 180
-    # 동쪽 216px: 출발 중심에서 옆으로만 돌리고
+    assert dist((0, 0), (1, 0)) <= 150 < 178
+    # 동쪽 208px: 출발 중심에서 옆으로만 돌리고
     # 제자리 걸음으로 사라진다(카메라 고정). 동쪽
     # 끝자락으로 이동하지 않고, 보이지 않을 때만
     # 카메라가 팬해 다음 중심에서 나타난다.
-    assert move_state(0.15, dx=216)[0] == 0.0
-    assert move_state(0.29, dx=216)[0] == 0.0
-    assert move_state(0.5, dx=216) == (1.0, 0)
+    assert move_state(0.15, dx=208)[0] == 0.0
+    assert move_state(0.29, dx=208)[0] == 0.0
+    assert move_state(0.5, dx=208) == (1.0, 0)
     assert camera_progress(0.15) == 0
     assert camera_progress(0.30) == 0
     assert camera_progress(0.70) == 1

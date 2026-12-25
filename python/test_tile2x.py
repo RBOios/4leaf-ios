@@ -38,13 +38,17 @@ def test_tile2x() -> None:
     # 하지 않는다.
     assert "item.frame.decodedPixelScale < 2" in src
     assert "needsRuntimeUpscale" in src
-    # 타일 맞물림 간격: 윗면 높이 72의 1/2인 세로
-    # 36이어야 이웃 타일과 붙는다. 실루엣 높이의
-    # 1/2인 48이면 틈이 벌어져 떠 보인다.
-    assert "CGPoint(x: CGFloat(x - y) * 108, y: CGFloat(x + y) * 36)" in src
-    assert "CGFloat(x + y) * 48" not in src
-    assert "depth) * 36" in src
-    assert "let b = p.y / 36" in src
+    # 타일 맞물림 간격: 원본 TIS 실루엣 꼭짓점
+    # (40,0)-(104,0)-(144,48)-(104,96)-(40,96)-
+    # (0,48)이라 대각 이웃과 빗변을 공유하는 중심
+    # 간격은 (104,48), 위/아래 이웃은 (0,96)이다.
+    # (108,36)이면 빗변이 어긋나 겹쳐 보인다.
+    assert "CGPoint(x: CGFloat(x - y) * 104, y: CGFloat(x + y) * 48)" in src
+    assert "CGFloat(x - y) * 108" not in src
+    assert "CGFloat(x + y) * 36" not in src
+    assert "depth) * 48" in src
+    assert "let a = p.x / 104" in src
+    assert "let b = p.y / 48" in src
     # 타일 경계 선 방지 겹침.
     assert "rect.insetBy(dx: -0.5, dy: -0.5)" in src
     assert "item.isTile && upscale2xEnabled" in src
