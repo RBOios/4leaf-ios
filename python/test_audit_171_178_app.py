@@ -193,6 +193,10 @@ def test_audit_171_178_app() -> None:
                     "private func comboDialog")
     assert "member.name" in info
     assert "체스맨정보 " in info
+    # 빌드 #195: player/unit은 ZStack 밖 라벨에서도 쓰므로 앞에 둔다
+    assert info.index("let player") < info.index("ZStack(alignment")
+    assert "let infoLabel" in info
+    assert ".accessibilityLabel(infoLabel)" in info
 
     # 177-19 사람별 아바타 기본값 분리
     assert "defaultAvatarIndex(for:" in party
