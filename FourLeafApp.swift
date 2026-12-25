@@ -7014,10 +7014,14 @@ struct BoardView: View {
 
 
     // 원작 보드 화면처럼 홀수 플레이어는 왼쪽, 짝수는 오른쪽에
-    // 세운다. 열 폭 96, 카드 높이는 아바타 틀 92 + 이름 바
-    // 13 = 105에 배율을 곱한 값으로 딱 맞춘다. 박스
-    // 아래 빈 공간은 기둥 배경으로 하단 패널까지
-    // 채운다(2026-12-25 사용자 캡처).
+    // 세운다. 열 폭 96, 카드 높이는 아바타 몸에 맞춘 틀
+    // 78 + 이름 바 13 = 91에 배율을 곱한 값으로 딱 맞춘다.
+    // 원본 치비 머리(OBS 1187)는 14종 모두 높이 70이고
+    // 앵커 Y가 -33~-39라, 틀 92면 몸 아래 빈 공간이
+    // 크게 남는다(2026-12-25 사용자 캡처). 틀 78이면
+    // 앵커가 가장 위인 얼굴도 윗변이 잘리지 않고 이름
+    // 바가 몸 바로 아래에 붙는다. 박스 아래 빈 공간은
+    // 기둥 배경으로 하단 패널까지 채운다.
     @ViewBuilder
     private func playerSidePanel(_ engine: GameEngine,
                                  side: Int,
@@ -7025,13 +7029,13 @@ struct BoardView: View {
         let players = engine.players.filter { $0.id % 2 == side }
         // 스마트폰은 하단 패널이 커져 보드 높이가
         // 줄었다. 카드 높이를 무조건 boardHeight/4로
-        // 나누면 아바타 틀(92*phoneUIScale)이 카드보다
+        // 나누면 아바타 틀(78*phoneUIScale)이 카드보다
         // 커져 얼굴 아래가 이름 바에 가려진다
         // (2026-12-24 실기기 사진). 인원이 적으면
         // 아바타+이름 바 높이만큼 주고, 많으면 보드
         // 높이를 인원수로 나눈다.
         let cardHeight = min(
-            105 * phoneUIScale,
+            91 * phoneUIScale,
             boardHeight / CGFloat(max(players.count, 1)))
         // 원본 avatarBack.bmp(96x96)는 파란 그라데이션
         // 기둥 텍스처다. 아바타 박스 아래 빈 공간도
@@ -7106,12 +7110,13 @@ struct BoardView: View {
         // 얼굴이 이름 바에 가려지지 않게 한다.
         let avatarScale = min(
             phoneUIScale,
-            max(0.5, (height - 13 * phoneUIScale) / 92))
+            max(0.5, (height - 13 * phoneUIScale) / 78))
         ZStack(alignment: .topLeading) {
-            // 원본 아바타 틀(avatar.spr 프레임 31, 92x92).
+            // 원본 아바타 틀(avatar.spr 프레임 31, 92x92
+            // 테두리)을 몸 높이에 맞춰 92x78로 줄인다.
             DiceResourceImage(entry: "IMG/avatar.spr", frame: 31)
                 .frame(width: 92 * avatarScale,
-                       height: 92 * avatarScale)
+                       height: 78 * avatarScale)
                 .offset(
                     x: (96 * phoneUIScale
                         - 92 * avatarScale) / 2, y: 0)
@@ -7148,23 +7153,23 @@ struct BoardView: View {
                         .resizable()
                         .interpolation(.none)
                         .scaledToFit()
-                        .frame(width: 75, height: 80)
+                        .frame(width: 75, height: 70)
                 } else if let portrait = store.chessmanPortrait(player.leader) {
                     Image(uiImage: portrait)
                         .resizable()
                         .interpolation(
                             portrait.scale > 1 ? .high : .none)
                         .scaledToFit()
-                        .frame(width: 75, height: 80)
+                        .frame(width: 75, height: 70)
                 } else if let frame = store.chessmanFrame(player.leader) {
                     Image(uiImage: frame.image)
                         .resizable()
                         .interpolation(.none)
                         .scaledToFit()
-                        .frame(width: 75, height: 80)
+                        .frame(width: 75, height: 70)
                 } else {
                     Rectangle().fill(DiceTheme.panel)
-                        .frame(width: 75, height: 80)
+                        .frame(width: 75, height: 70)
                 }
             }
             // 원본 치비 아바타(OBS 1187 14종)는 전부
@@ -7178,7 +7183,7 @@ struct BoardView: View {
                              * avatarScale,
                          y: avatarScale)
             .frame(width: 96 * phoneUIScale,
-                   height: 92 * avatarScale,
+                   height: 78 * avatarScale,
                    alignment: .center)
             // 1P~8P 배지와 CL 배지는 원본 크기 그대로다.
             VStack(alignment: .leading, spacing: 0) {
@@ -7257,8 +7262,8 @@ struct BoardView: View {
             .offset(x: 4 * phoneUIScale,
                     y: height - 13 * phoneUIScale)
         }
-        // ZStack 자체 높이는 아바타 틀 92라, 카드 높이
-        // 104.5 틀에 가운데 정렬하면 전체가 6.25 아래로
+        // ZStack 자체 높이는 아바타 틀 78이라, 카드
+        // 높이 틀에 가운데 정렬하면 전체가 아래로
         // 밀려 이름 바 아랫부분이 잘린다(2026-12-21
         // 실기기 사진). 위쪽에 붙여 이름 바가 카드
         // 맨 아래에 온전히 들어가게 한다.
