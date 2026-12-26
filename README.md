@@ -28,7 +28,7 @@
 - `dice_parse.py`, `sprite_decode.py` — 데이터·스프라이트 해석
 - `add_*2x.py`(`--out`으로 입력 pak 보존 가능),
   `add_nayatrei.py`, `add_veramod_awakened.py`,
-  `add_nayatrei.py`, `add_saladin3.py`,
+  `add_saladin3.py`,
   `add_cyrano.py` — 자원 추가
 - `add_bgm04.py` — 끊김 손본 전투곡 04.mp3 수정본 교체
   (크기·MD5 정체성 검증)
