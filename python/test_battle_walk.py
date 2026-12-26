@@ -1101,6 +1101,29 @@ def test_stage_fits_device_resolution_and_keeper_image():
     assert ".frame(width: 608)" in topbar
     assert ".padding(.leading, 110)" not in topbar
     assert ".padding(.trailing, 100)" not in topbar
+    # EXIT 한 번으로 나가기(2026-12-26 실기기 로그: 보드
+    # 진입·이탈은 한 번씩인데 한 번 눌러 안 나갔다).
+    # 원본 menu.bmp EXIT 글자는 x554~577, y7~21로 작아
+    # 터치 영역을 오른쪽·세로로 넓히고, 상단 바 바깥
+    # clipped로 그 영역을 자르지 않는다. 나가기는
+    # dismiss()에만 맡기지 않고 부모 내비게이션 상태를
+    # 직접 비우며, 탭과 실행을 로그에 남긴다.
+    assert ".hitArea(width: 64, height: 60," in topbar
+    assert "hitOffsetX: 5" in topbar
+    assert ".frame(width: stageWidth, height: stageTopBarHeight)\n" \
+        "        .clipped()" not in topbar
+    assert '"EXIT 탭: 맵 id=' in topbar
+    assert "exitBoard()" in topbar
+    assert "private func exitBoard()" in app
+    assert '"EXIT 나가기 실행: 맵 id=' in app
+    assert "selectedMap = nil" in app
+    assert "resumeSlot = nil" in app
+    assert "onExit: { navigateToGame = false }" in multi
+    # EXIT 중심 565 + offset 5, 폭 64면 왼쪽 끝 538로
+    # 기존 버튼 왼쪽 끝과 같아 BGM 버튼과 겹치지 않고
+    # 오른쪽 끝 602는 menu.bmp 608 안에 있다.
+    assert 565 + 5 - 64 // 2 == 538
+    assert 565 + 5 + 64 // 2 == 602
 
 
 def test_diagnostic_log_file():

@@ -5283,7 +5283,16 @@ struct ContentView: View {
                    let snapshot = SaveStore.load(slot: slot).snapshot,
                    let info = store.maps.first(
                        where: { $0.id == snapshot.mapID }) {
-                    BoardView(info: info, resumeSlot: slot)
+                    // EXIT는 dismiss()에만 맡기지 않고
+                    // 부모 내비게이션 상태를 직접 비운다.
+                    // isPresented 목적지가 둘이라 dismiss
+                    // 한 번으로 안 나가는 경우가 있었다
+                    // (2026-12-26 실기기 로그).
+                    BoardView(info: info, resumeSlot: slot,
+                              onExit: {
+                        resumeSlot = nil
+                        selectedMap = nil
+                    })
                 }
             }
             // 맵 격자 칸은 NavigationLink가 아니라
@@ -5298,7 +5307,10 @@ struct ContentView: View {
                     get: { selectedMap != nil },
                     set: { if !$0 { selectedMap = nil } })) {
                 if let info = selectedMap {
-                    BoardView(info: info)
+                    BoardView(info: info, onExit: {
+                        selectedMap = nil
+                        resumeSlot = nil
+                    })
                 }
             }
             .overlay {
@@ -5763,13 +5775,31 @@ struct BoardView: View {
     // 방 대전이면 세션과 시작 설정이 들어온다. 오프라인이면 nil이다.
     @ObservedObject var room: RoomSession
     var roomSetup: RoomGameSetup? = nil
+    // EXIT로 나갈 때 부모 내비게이션 상태를 직접 비우는
+    // 콜백. 없으면 dismiss()로 나간다.
+    var onExit: (() -> Void)? = nil
 
     init(info: MapInfo, resumeSlot: Int? = nil,
-         room: RoomSession? = nil, roomSetup: RoomGameSetup? = nil) {
+         room: RoomSession? = nil, roomSetup: RoomGameSetup? = nil,
+         onExit: (() -> Void)? = nil) {
         self.info = info
         self.resumeSlot = resumeSlot
         self.roomSetup = roomSetup
+        self.onExit = onExit
         _room = ObservedObject(wrappedValue: room ?? .inert)
+    }
+
+    // EXIT 한 번으로 확실히 나간다. 부모 상태가 있으면
+    // 그걸 비워 pop하고, 없으면 dismiss()를 쓴다.
+    private func exitBoard() {
+        GameLogStore.record(
+            "EXIT 나가기 실행: 맵 id=\(info.id) "
+                + "모드=\(isRoomGame ? "방 대전" : "오프라인")")
+        if let onExit {
+            onExit()
+        } else {
+            dismiss()
+        }
     }
 
     // 이 기기가 지금 조작하는 플레이어. 방에서는 호스트 0 /
@@ -6148,7 +6178,7 @@ struct BoardView: View {
             "방 대전을 나갈까? 재입장 정보가 지워져.",
             isPresented: $showingExitConfirm) {
             Button("나가기", role: .destructive) {
-                dismiss()
+                exitBoard()
             }
             Button("취소", role: .cancel) {}
         }
@@ -6332,10 +6362,13 @@ struct BoardView: View {
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(.white)
                 Button {
+                    GameLogStore.record(
+                        "EXIT 탭: 맵 id=\(info.id) "
+                            + "모드=\(isRoomGame ? "방 대전" : "오프라인")")
                     if isRoomGame {
                         showingExitConfirm = true
                     } else {
-                        dismiss()
+                        exitBoard()
                     }
                 } label: {
                     ZStack {
@@ -6353,8 +6386,14 @@ struct BoardView: View {
                         }
                     }
                     .frame(width: 54, height: 24)
-                    .hitArea(width: 54, height: 44,
-                             layoutWidth: 54, layoutHeight: 24)
+                    // 원본 menu.bmp EXIT 글자는 x554~577,
+                    // y7~21로 작고 상단 바가 얇아(아이폰
+                    // 가로 약 25pt) 한 번 눌러도 빗나가기
+                    // 쉽다. 왼쪽 BGM 버튼과는 겹치지 않게
+                    // 오른쪽으로만 넓히고 세로도 키운다.
+                    .hitArea(width: 64, height: 60,
+                             layoutWidth: 54, layoutHeight: 24,
+                             hitOffsetX: 5)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("나가기")
@@ -6372,7 +6411,9 @@ struct BoardView: View {
             .scaleEffect(phoneUIScale)
         }
         .frame(width: stageWidth, height: stageTopBarHeight)
-        .clipped()
+        // 바깥 clipped를 걸면 EXIT처럼 바 높이보다 큰
+        // 터치 영역이 바 경계에서 잘린다. 그림들은 각자
+        // 프레임 안에서 잘라 그리므로 바깥 클립은 뺀다.
     }
 
     // 보드 영역: 캔버스 + 전체 보기 + (가로) 사이드 패널/손패/ROLL

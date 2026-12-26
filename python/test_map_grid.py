@@ -28,7 +28,8 @@ def test_map_grid() -> None:
     # 분류 필터와 선택 동작 유지
     assert 'Picker("분류", selection: $mapCategory)' in src
     assert "private var visibleMaps: [MapInfo]" in src
-    assert "BoardView(info: info)" in src
+    # EXIT는 부모 상태를 직접 비우는 onExit로 나간다.
+    assert "BoardView(info: info, onExit: {" in src
     # 칸 왼쪽 위 작은 분류 표기
     assert "private func mapGridCell(info: MapInfo)" in src
     assert '["초급", "중급", "고급"]' in src
