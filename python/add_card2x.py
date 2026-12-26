@@ -19,6 +19,7 @@ from pack_dice import (assert_2x_matches_original,
                        split_force_flag,  # noqa: E402
                        check_zip_limits, pack, prune_prefix,
                        read_4lpk, read_zip_entry,
+                       normalize_png_bytes,
                        replacement_summary, validate_png)
 from sprite_decode import decode_frame, parse_sprites  # noqa: E402
 
@@ -139,7 +140,10 @@ def main():
             assert_2x_matches_original(
                 data, original_image,
                 f"CRD2X/{card_id}_frame{frame}.png")
-            items[f"CRD2X/{card_id}_frame{frame}.png"] = data
+            # 무손실 정규화(187-11·14): optimize 재인코딩과
+            # sRGB 등 보조 청크 제거.
+            items[f"CRD2X/{card_id}_frame{frame}.png"] = \
+                normalize_png_bytes(data)
             added += 1
     assert seen == expected, (
         f"누락 {sorted(expected - seen)} "

@@ -108,7 +108,10 @@ def main():
         "불운이면 최대 눈이 절반이다(80회차)",
         "팀플레이에서는 팀원 선두도 우리 선두다(80회차)",
         "직접 착지와 같은 손패 기준",
-        "case .clover:\n                                score += active.nextRollBias > 0",
+        # 클로버 착지는 주사위 수·면수·아마게돈을 반영하는
+        # biasTilePenalty 공용 함수로 계산한다.
+        "case .clover:\n                                score += Self.biasTilePenalty(",
+        "unit: active, clover: true,",
         "손패·게이지·편향 상태를\n                                // 반영한다(80회차)")
 
     # 81회차: 신발 아마게돈 반감, 합류 재굴림, 약한 상대 방향,

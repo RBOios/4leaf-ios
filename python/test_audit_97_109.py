@@ -15,7 +15,8 @@ HERE = Path(__file__).resolve().parent
 
 
 def read_engine():
-    for path in (HERE / "GameEngine.swift",
+    for path in (HERE.parent / "GameEngine.swift",
+                 HERE / "GameEngine.swift",
                  HERE.parents[1] / "repo" / "GameEngine.swift"):
         if path.exists():
             return path.read_text(encoding="utf-8")
@@ -44,7 +45,15 @@ def main():
             if (round_no, item) == (101, 8):
                 has("123회차 8번")
                 continue
+            # 97-5·98-2는 마커 주석 없이 구현돼 아래
+            # 패턴으로 확인한다(179-14).
+            if (round_no, item) in ((97, 5), (98, 2)):
+                continue
             has(f"{round_no}회차 {item}번")
+    has("rerollExpectedGain")  # 97-5 재굴림 기대값(178-7 표)
+    # 98-2 아마게돈 선두 도착 턴 감옥 지연 이중 계산:
+    # 도착 턴 환산 코드가 있다.
+    has("아마게돈까지 반영한 도착 턴으로 환산한다")
 
     # 행동 모델: 재굴림 기대값은 주사위 수 비례다(97-5).
     def reroll_expected(dice):
@@ -52,7 +61,7 @@ def main():
 
     assert reroll_expected(2) == 1.5
     assert reroll_expected(4) == 3.0
-    has("Double(dice) * 0.75")
+    has("rerollExpectedGain(dice: Int)")
     lacks("+ 1.5")
 
     # 행동 모델: Raider 도주량 편향 기대값(109-2).

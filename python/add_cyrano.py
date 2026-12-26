@@ -94,7 +94,8 @@ from add_veramod_awakened import (assert_frame_pixels_equal,
 from pack_dice import (assert_out_path_available,
                        assert_preview_path_available,  # noqa: E402
                        check_zip_limits, is_same_file,
-                       pack, read_4lpk, read_zip_entry)
+                       pack, read_4lpk, read_zip_entry,
+                       validate_required_items)
 from sprite_decode import decode_frame, parse_animations, parse_sprites  # noqa: E402
 
 try:
@@ -738,6 +739,9 @@ def main():
     items[f"CardData/chm_{CHAR_ID}.gif"] = portrait
     items[f"CHM2X/chm_{CHAR_ID}.png"] = portrait2x
     items = dict(sorted(items.items()))
+    # 무효 입력 pak을 성공으로 출력하지 않는다(179-15).
+    # 시라노 항목을 넣은 뒤라 커스텀 필수 집합도 본다.
+    validate_required_items(items)
     total = pack(items, Path(args.out))
     assert read_4lpk(Path(args.out)) == items
     if args.preview:

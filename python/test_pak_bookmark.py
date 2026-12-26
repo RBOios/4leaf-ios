@@ -29,10 +29,21 @@ def test_pak_bookmark() -> None:
         "private nonisolated static func validateEntryContent(")[0]
     assert "startAccessingSecurityScopedResource()" in load_archive
     assert "url.bookmarkData(" in load_archive
-    assert "return (archive, maps, bookmark)" in load_archive
-    # 검증 통과한 파일은 앱 안에 복사해 둔다
+    assert "return (archive, maps, bookmark, stagedCopyURL)" \
+        in load_archive
+    # 검증 통과한 파일은 임시 복사본에 쓰고, 세대 검사를
+    # 통과한 적용 단계에서만 앱 안 복사본으로 바꾼다.
+    # 오래된 불러오기가 복사본을 덮으면 안 된다
+    # (182회차 9번).
     assert "cachedPakURL()" in load_archive
-    assert "data.write(to: cached, options: .atomic)" in load_archive
+    assert "data.write(to: staged, options: .atomic)" \
+        in load_archive
+    assert "data.write(to: cached, options: .atomic)" \
+        not in load_archive
+    assert "replaceItemAt(cached," in src
+    assert "withItemAt: staged" in src
+    assert src.index("guard generation == self.loadGeneration") \
+        < src.index("replaceItemAt(cached,")
     # 접근 중에 만든 북마크를 저장한다
     assert "bookmark: loaded.bookmark" in src
     assert "forKey: bookmarkKey" in src

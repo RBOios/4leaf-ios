@@ -25,6 +25,7 @@ from pack_dice import (assert_2x_matches_original,
                        split_force_flag,  # noqa: E402
                        check_zip_limits, pack, prune_prefix,
                        read_4lpk, read_zip_entry,
+                       normalize_png_bytes,
                        replacement_summary, validate_png)
 from sprite_decode import decode_frame, parse_sprites  # noqa: E402
 
@@ -131,6 +132,9 @@ def main():
             assert_2x_matches_original(
                 data, original, f"TIS2X/{number}.png")
             data = apply_original_alpha_mask(data, original)
+            # 투명 RGB 잔류 제거·무손실 재압축(187-13,
+            # 188-14).
+            data = normalize_png_bytes(data)
             validate_png(
                 data, (original.width * 2,
                        original.height * 2))

@@ -101,9 +101,13 @@ def test_audit_171_178_app() -> None:
     assert "rankedPlayers" in result
     assert "teamWinners" in result
     assert '"완주 \\(engine.turn)턴"' in result
-    assert '"미완주"' in result
-    assert 'accessibilityLabel("GP 기록 없음")' in result
-    assert "WIN RATE 기록 없음" in result
+    # 미완주자는 순위 대신 목표까지 거리를 적고 거리순으로
+    # 정렬한다(179회차 22번).
+    assert '"미완주 · 목표 \\(engine.bestGoalDistance(player: player.id)' in result
+    assert "lhsDistance < rhsDistance" in result
+    # GP/WIN RATE 라벨은 행 이름까지 붙인다(187회차 22번).
+    assert 'accessibilityLabel("\\(player.displayName) GP 기록 없음")' in result
+    assert '"\\(player.displayName) WIN RATE 기록 없음"' in result
 
     # 174-16 파티 선택 MAP 행에 실제 맵 이름
     assert "mapName: info.name" in src
@@ -140,7 +144,11 @@ def test_audit_171_178_app() -> None:
     # 175-16~19 검색 안내·정렬 방향·어빌리티 검색·초과 경고
     assert "검색 결과가 없어" in party
     assert "sortReversed" in party
-    assert "list.reverse()" in party
+    # 역순은 배열을 뒤집지 않고 반대 비교로 다시 정렬해
+    # 동률 순서를 유지한다(186회차 21번).
+    assert "list.reverse()" not in party
+    assert "역순이어도 동률 순서는 유지한다" in party
+    assert "list.sort { $0.summonPoint < $1.summonPoint }" in party
     assert "정렬 방향 전환" in party
     assert "abilityNames[chessman.abilityID]" in party
     assert "이름·어빌리티 검색" in party
@@ -186,7 +194,7 @@ def test_audit_171_178_app() -> None:
     cell = _section(src, "private func mapGridCell",
                     "private func saveRow")
     assert "Text(description)" in cell
-    assert ".frame(height: 88)" in cell
+    assert ".frame(height: 104)" in cell
 
     # 177-18 체스맨정보 행 이름
     info = _section(src, "private func chessmanInfoPanel",

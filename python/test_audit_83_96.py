@@ -13,7 +13,8 @@ HERE = Path(__file__).resolve().parent
 
 
 def read_engine():
-    for path in (HERE / "GameEngine.swift",
+    for path in (HERE.parent / "GameEngine.swift",
+                 HERE / "GameEngine.swift",
                  HERE.parents[1] / "repo" / "GameEngine.swift"):
         if path.exists():
             return path.read_text(encoding="utf-8")
@@ -80,7 +81,7 @@ def main():
         "도주량에 아마게돈 반감·디스크",
         "최소 이동 칸수보다 가까운 일반 상대는",
         "실제 합류와 같은 mergeEffects로",
-        "상황 조건 없는 무장형은 근처에",
+        "조우 조건 없는 무장형은 근처 상대가",
         "상대 골 임박",
         "실제 경로·속도",
         "engine.totalActionCount >= engine.actionLog.count")
@@ -178,7 +179,7 @@ def main():
     # 96회차
     has("상대 Keeper 오라 강제 전투는",
         "머무름 판정은 실제 말 선택 점수처럼",
-        "선두는 거리 최소가 아니라 도착 턴",
+        "아마게돈까지 반영한 도착 턴으로 환산한다",
         "연속 위험은 최대값 하나가 아니라",
         "재굴림은 참가 본인만이다(85·87·96회차)",
         "속성 다양성은 역할 위치와 맞을 때만",

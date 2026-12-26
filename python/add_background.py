@@ -11,8 +11,11 @@
 - 어두운 동굴 JPEG -> BG/cave.jpg
 
 가로 1920을 넘는 배경은 비율을 유지해 가로 1920으로
-줄여 JPEG 품질 88로 다시 저장한다. 그 이하(어두운
-동굴 1600x1792)는 원본 바이트 그대로 넣는다.
+줄여 JPEG 품질 88로 다시 저장한다. 그 이하라도
+1MB를 넘는 과대 인코딩(어두운 동굴 1600x1792
+2,050,434바이트)은 같은 치수 품질 88로 다시 저장해
+약 1.31MB를 줄인다(186-10). 나머지는 원본 바이트
+그대로 넣는다.
 앱은 설정의 맵 배경 선택(자동/원본 마을/마을/청록
 숲/보라 절벽/얼음 동굴/어두운 동굴)에 따라 깔고,
 자동은 분류·맵 ID별로 번갈아 배정한다. 원본 마을은
@@ -29,6 +32,7 @@ from pack_dice import (BG_BACKDROPS,
                        split_force_flag,  # noqa: E402
                        assert_2x_matches_original, pack,
                        prune_prefix, read_4lpk,
+                       normalize_png_bytes,
                        replacement_summary, validate_png,
                        validate_resource_content)
 
@@ -77,19 +81,27 @@ def assert_background_input_names(inputs):
 
 
 def _backdrop_bytes(data: bytes) -> bytes:
-    """가로 1920 초과 배경만 비율 유지해 줄인다."""
+    """가로 1920 초과는 줄이고, 과대 인코딩은 다시 쓴다.
+
+    186-10: 동굴 배경만 1600x1792에 2,050,434바이트로
+    다른 배경의 3.6~7.1배였다. 1MB 초과 JPEG는 같은
+    치수 품질 88로 재인코딩하되, 결과가 더 크면 원본을
+    유지한다.
+    """
     from PIL import Image
     with Image.open(io.BytesIO(data)) as opened:
         assert opened.format == "JPEG", opened.format
-        if opened.width <= MAX_BACKDROP_WIDTH:
+        if opened.width <= MAX_BACKDROP_WIDTH \
+                and len(data) <= 1_000_000:
             return data
-        height = round(
-            opened.height * MAX_BACKDROP_WIDTH / opened.width)
+        width = min(opened.width, MAX_BACKDROP_WIDTH)
+        height = round(opened.height * width / opened.width)
         resized = opened.convert("RGB").resize(
-            (MAX_BACKDROP_WIDTH, height), Image.LANCZOS)
+            (width, height), Image.LANCZOS)
         buffer = io.BytesIO()
         resized.save(buffer, format="JPEG", quality=88)
-        return buffer.getvalue()
+        encoded = buffer.getvalue()
+        return encoded if len(encoded) < len(data) else data
 
 
 def main():
@@ -135,11 +147,16 @@ def main():
             opened.convert("RGBA").save(buffer, format="PNG")
             data = buffer.getvalue()
     validate_png(data, (original.width * 2,
-                        original.height * 2))
+                        original.height * 2),
+                 allow_opaque=True)
     # 내용 대조. 다른 그림을 맞바꿔 넣으면 걸린다.
     assert_2x_matches_original(
         data, original, "BG/bgtile2x.png")
-    items["BG/bgtile2x.png"] = data
+    # 불투명 타일은 RGB·optimize로 정규화한다
+    # (187-12의 PNG 유지안). JPEG 전환은 항목명과
+    # 앱 경로가 함께 바뀌어야 해 여기서 하지 않는다.
+    items["BG/bgtile2x.png"] = normalize_png_bytes(
+        data, opaque_to_rgb=True)
 
     # 새 배경 JPEG 5장은 가로 1920으로 줄여 넣고
     # pack 검증(구조·치수)으로 확인한다.

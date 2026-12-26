@@ -23,6 +23,7 @@ from pack_dice import (assert_2x_matches_original,
                        split_force_flag,  # noqa: E402
                        check_zip_limits, pack, prune_prefix,
                        read_4lpk, read_zip_entry,
+                       normalize_png_bytes,
                        replacement_summary, validate_gif,
                        validate_png)
 
@@ -57,7 +58,12 @@ def custom_keep_entries(items):
     for custom in (510, 512):
         entry = f"CHM2X/chm_{custom}.png"
         if entry in items:
-            validate_png(items[entry], (112, 138))
+            gif_entry = f"CardData/chm_{custom}.gif"
+            assert gif_entry in items, \
+                f"커스텀 초상 원본 누락: {gif_entry} " \
+                f"({entry}만 있음, 182-12)"
+            validate_png(items[entry], (112, 138),
+                         allow_opaque=True)
             from PIL import Image
             import io as _io
             assert_2x_matches_original(
@@ -122,7 +128,8 @@ def main():
             # pak의 엉뚱한 치수를 기대값으로 삼지 않는다
             # (74회차).
             assert (gw, gh) == (56, 69), (number, gw, gh)
-            validate_png(data, (gw * 2, gh * 2))
+            validate_png(data, (gw * 2, gh * 2),
+                         allow_opaque=True)
             from PIL import Image
             import io as _io
             assert_2x_matches_original(
@@ -130,7 +137,10 @@ def main():
                 Image.open(_io.BytesIO(gif)).convert("RGBA"),
                 f"CHM2X/chm_{number}.png")
             seen.add(number)
-            items[f"CHM2X/chm_{number}.png"] = data
+            # 불투명 초상은 RGB로, sRGB 청크는 떼어
+            # 정규화한다(187-14, 188-9).
+            items[f"CHM2X/chm_{number}.png"] = \
+                normalize_png_bytes(data, opaque_to_rgb=True)
             added += 1
     assert added == 99 and seen == EXPECTED, (added, seen)
     # 접두사 잔류 항목을 지우고 보고한다(72회차).

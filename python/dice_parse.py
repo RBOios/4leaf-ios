@@ -386,7 +386,7 @@ def parse_chr(data: bytes):
         "stats": list(struct.unpack_from("<12H", data, 448)),
     }
     # 수치·이름 범위를 본다(84회차). 원본 CHR 119개와
-    # 커스텀 507·509·510 전수 분포이며 Swift parseChessman과
+    # 커스텀 507·509·510·512 전수 분포이며 Swift parseChessman과
     # 같은 기준이다. stat0/1/11은 전부 0, stat5 0~5,
     # stat10 0~2, 플래그[0] 분류 0~4, 나머지는 성공 눈
     # 마스크 0/1이다.
@@ -412,14 +412,14 @@ def parse_chr(data: bytes):
 
 
 def parse_abl(data: bytes):
-    """336바이트(원본 20개)/344바이트(원본 14개+커스텀 2개). char[64] 작성자@0, 날짜@64, 버전@128,
+    """336바이트(원본 20개)/344바이트(원본 14개+커스텀 3개). char[64] 작성자@0, 날짜@64, 버전@128,
     u32 게이지 최대치@252, u32 ID@256(파일명 번호와 일치),
     char[64] 이름@260, u16 지속@324, u16 트리거@326,
     u16 효과 타입@330, u32 보정량@332(Dice.dll 로더 확정).
     원본에 없는 크기는 거부한다(66·73·75회차)."""
     assert len(data) in (336, 344), len(data)
     # 수치 범위를 본다(82회차). 원본 34개 gauge_cap
-    # 30~123·id 19~58, 커스텀 900/901(gauge 74/50)까지
+    # 30~123·id 19~58, 커스텀 900/901/902(gauge 74/50/50)까지
     # 허용하고 전부 0·999999·빈 이름은 거부한다.
     gauge_cap = struct.unpack_from("<I", data, 252)[0]
     abl_id = struct.unpack_from("<I", data, 256)[0]
@@ -429,7 +429,7 @@ def parse_abl(data: bytes):
     assert correction <= 10000, correction
     _validate_display_name(cstr(data[260:324]), "ABL")
     # 버전@128: 336형은 1.0, 344형은 빈 문자열이
-    # 현재 36개 전수다(138회차 11번).
+    # 현재 37개 전수다(138회차 11번, 183-12 정정).
     abl_version = cstr(data[128:192])
     assert abl_version == ("1.0" if len(data) == 336 else ""), \
         abl_version
@@ -439,10 +439,10 @@ def parse_abl(data: bytes):
     assert duration <= 20000 and trigger <= 1000 \
         and effect_type <= 20000, (duration, trigger, effect_type)
     # @328 미확인 필드는 원본 34개에서 0(29개)/2(5개)뿐이다
-    # (95회차). 커스텀 900·901도 0이다.
+    # (95회차). 커스텀 900·901·902도 0이다.
     assert struct.unpack_from("<H", data, 328)[0] in (0, 2), \
         struct.unpack_from("<H", data, 328)[0]
-    # 344바이트형 마지막 8바이트는 현재 16개 전부
+    # 344바이트형 마지막 8바이트는 현재 17개 전부
     # 64 00 00 00 00 00 00 00(u32 100, u32 0)이다
     # (124회차). 읽지 않고 통과시키지 않는다.
     if len(data) == 344:
@@ -535,12 +535,24 @@ VERIFY_REQUIRED_FILES = (
 
 
 def verify_dice_folder(dice):
-    """Dice 폴더 핵심 자원이 전부 있고 읽히는지 본다."""
+    """Dice 폴더 핵심 자원이 전부 있고 읽히는지 본다.
+
+    존재만 보지 않고 Dice.ini·dice_banner.ini·G3P1.crd·
+    MapList.d1과 BGM MP3 내용까지 검증한다(180-15).
+    쓰레기 바이트로 바꾼 설정·곡을 정상으로 보고하지
+    않는다.
+    """
     dice = Path(dice)
     assert dice.is_dir(), f"Dice 폴더 없음: {dice}"
     for name in VERIFY_REQUIRED_FILES:
         assert (dice / name).is_file(), \
             f"핵심 자원 누락: {name}"
+    sys.path.insert(0, str(Path(__file__).parent))
+    from pack_dice import validate_mp3, validate_resource_content
+    for name in ("Dice.ini", "dice_banner.ini", "G3P1.crd"):
+        validate_resource_content(name, (dice / name).read_bytes())
+    assert parse_maplist((dice / "MapList.d1").read_bytes()), \
+        "MapList.d1 맵 없음"
     total = 0
     for name in VERIFY_REQUIRED_PAKS:
         pak = dice / name
@@ -549,9 +561,15 @@ def verify_dice_folder(dice):
         assert entries, f"핵심 PAK 빈 항목: {name}"
         total += len(entries)
     for track in range(7):
-        assert (dice / "MIDI" / f"{track:02d}.mp3").is_file() \
-            or (dice / "MIDI" / f"{track:02d}.mid").is_file(), \
-            f"BGM 누락: MIDI/{track:02d}"
+        mp3 = dice / "MIDI" / f"{track:02d}.mp3"
+        mid = dice / "MIDI" / f"{track:02d}.mid"
+        if mp3.is_file():
+            validate_mp3(mp3.read_bytes(), f"MIDI/{track:02d}.mp3")
+        elif mid.is_file():
+            assert mid.read_bytes()[:4] == b"MThd", \
+                f"BGM MIDI 헤더 오류: MIDI/{track:02d}.mid"
+        else:
+            raise AssertionError(f"BGM 누락: MIDI/{track:02d}")
     return total
 
 
