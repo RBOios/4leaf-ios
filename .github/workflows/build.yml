@@ -50,7 +50,10 @@ jobs:
             python/test_pak_bookmark.py \
             python/test_room_multiplayer.py \
             python/test_audit_179_188_resources.py \
-            python/test_audit_179_188_engine.py; do
+            python/test_audit_179_188_engine.py \
+            python/test_audit_189_200_resources.py \
+            python/test_audit_189_200_app.py \
+            python/test_audit_189_200_engine.py; do
             echo "== $t"
             python3 "$t"
           done
