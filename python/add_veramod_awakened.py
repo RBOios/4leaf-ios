@@ -657,7 +657,8 @@ def encode_frame(image, palette_index):
                        runs[0][0]) + bytes(body)
 
 
-def encode_obs(frames, slot_steps, slots=SLOTS):
+def encode_obs(frames, slot_steps, slots=SLOTS,
+               effect_last_slots=()):
     # 빈 프레임·빈 슬롯·음수 길이는 파서가 거부하거나
     # 애니메이션이 사라지는 OBS를 만들므로 먼저 막는다
     # (76회차).
@@ -764,8 +765,14 @@ def encode_obs(frames, slot_steps, slots=SLOTS):
                             9, 9, 9, 9))
         # 원본 OBS 레코드는 시작 틱 순이다(79회차).
         # stable sort라 같은 틱의 프레임/효과/소리 순서는
-        # 만든 순서대로 유지된다.
-        records.sort(key=lambda record: record[0])
+        # 만든 순서대로 유지된다. effect_last_slots는
+        # 현재 pak에 이펙트가 맨 뒤로 붙은 슬롯의
+        # 재현용이다(197-11 나야트레이 슬롯 14).
+        if slot in effect_last_slots:
+            records.sort(key=lambda record: (
+                record[2] == 2, record[0]))
+        else:
+            records.sort(key=lambda record: record[0])
         out += struct.pack("<iI", total, len(records))
         for record in records:
             out += struct.pack("<9h", *record)

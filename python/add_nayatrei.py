@@ -211,7 +211,11 @@ def build_obs(source_frames):
         # 빈 슬롯은 원본 규격대로 총 틱 -1로 적는다.
         slots.append((None, None, tick if steps else -1,
                       None, effects, sounds))
-    obs, color_count = encode_obs(frames, slot_steps, slots)
+    # 현재 pak OBS/509는 슬롯 14 이펙트 레코드가
+    # 맨 뒤에 있다. 재현 지문이 같도록 그 순서를
+    # 고정한다(197-11).
+    obs, color_count = encode_obs(
+        frames, slot_steps, slots, effect_last_slots={14})
 
     # 변환본을 다시 읽어 슬롯·타이밍·픽셀·앵커를 확인한다.
     sprites, _ = parse_sprites(obs)
@@ -489,7 +493,12 @@ def main():
     obs_path = Path(args.obs) if args.obs else find_custom_file(
         "../ios-port/custom/nayatrei/1277.obs",
         "games/4leaf/ios-port/custom/nayatrei/1277.obs")
+    # 얼굴도 커스텀 보관 폴더를 먼저 찾는다(189-11).
+    # 보관 사본이 생기면 미디어 라이브러리 정리와
+    # 무관하게 재현된다.
     face_path = Path(args.face) if args.face else find_custom_file(
+        "../ios-port/custom/nayatrei/face.png",
+        "games/4leaf/ios-port/custom/nayatrei/face.png",
         "user/media_library/image/image-dfe48b53.png")
     # 출력(out·preview)이 입력 원본(obs·얼굴·pak)을
     # 덮지 않게 검사하고, pak까지 읽어 전부 만든 뒤에야

@@ -354,7 +354,26 @@ REQUIRED_PRESERVED = (
     entry for custom in (507, 509, 510, 512)
     for entry in (f"CHR/{custom:04d}.chr",
                   f"CardData/chm_{custom}.gif",
-                  f"CHM2X/chm_{custom}.png"))
+                  f"CHM2X/chm_{custom}.png")) + (
+    # 189~200회차: 보존 폴더 통째 삭제·Setup 비고정
+    # 삭제가 통과하던 묶음(192-15, 194-14, 198-13~15).
+    "Dialog/CButton1.gif", "Dialog/CButton2.gif",
+    "Dialog/CDeco.gif", "Dialog/CEdit.gif",
+    "Dialog/CSBar.gif",
+    "Map/mapback.gif", "Map/mapbutton.gif",
+    "Map/maplist.gif",
+    "Region/1234.gif", "Region/Combo.gif",
+    "Region/character.gif", "Region/regionback.gif",
+    "D1Region/D1RegionBack.gif",
+    "D1Region/D1RegionBtn.gif",
+    "Room/attribute1.gif", "Room/roomback.gif",
+    "Room/roombutton.gif",
+    "Setup/Btn.gif", "Setup/Btn2.gif",
+    "Setup/Dialog1.gif", "Setup/Dialog2.gif",
+    "Setup/ScrollBar.GIF",
+    "MainFrame/wallpaper.gif", "MainFrame/Pannel.gif",
+    "MainFrame/Title.gif",
+)
 # 맞바꿔도 형식 검사를 통과하던 고정·커스텀 항목의
 # 정체성(크기, CRC32). 원본 항목은 extracted 원본과
 # 바이트 동일함을, 커스텀 항목은 현재 pak 실측을
@@ -392,6 +411,109 @@ REQUIRED_IDENTITIES = {
     "OBS/507.obs": (570647, 0xDD1944D0),
     "OBS/512.obs": (93565, 0x705BD314),
     "IMG/winDoa.spr": (42572, 0xD92BD3D8),
+    # 189~200회차 맞바꾸기 쌍(현재 pak 실측).
+    # AVA2X·CHM2X는 PNG 정규화 재생성(195-13,
+    # 197-14) 때 바이트가 바뀌므로 그때 이 표도
+    # 함께 갱신한다.
+    "CHR/0040.chr": (472, 0xA8B47EC1),
+    "CHR/0042.chr": (472, 0x25FCB636),
+    "MIDI/00.mp3": (1274733, 0xE132DE69),
+    "MIDI/01.mp3": (715629, 0xF27FCFF4),
+    "MIDI/02.mp3": (1256493, 0x0A6DD035),
+    "MIDI/03.mp3": (1524141, 0x0E287B0B),
+    "MIDI/04.mp3": (1883368, 0x1AB0A8C1),
+    "MIDI/05.mp3": (483117, 0xF7AEE6C7),
+    "MIDI/06.mp3": (820461, 0xBC9D7DA1),
+    "CardData/chm_3.gif": (5214, 0xC2C406CF),
+    "CardData/chm_4.gif": (5282, 0x74CEDCD5),
+    "CHM2X/chm_3.png": (35857, 0xB62DEF04),
+    "CHM2X/chm_4.png": (33179, 0xADAF6BE3),
+    "Gif/D1Lobby.gif": (80540, 0x591F4D22),
+    "Gif/D1WaitRoom.gif": (79697, 0xE23982E9),
+    "Room/roomback.gif": (88041, 0x36FA14C6),
+    "Region/regionback.gif": (114044, 0xB512975F),
+    "SND/2124.snd": (45116, 0x40AACF33),
+    "SND/2125.snd": (60094, 0xA4D750BE),
+    "SND/0001.snd": (126994, 0xAD9BBEBC),
+    "SND/2126.snd": (102222, 0xA6B92884),
+    "SND/3000.snd": (6486, 0xE7A768A5),
+    "SND/2171.snd": (7626, 0xF81EEF0D),
+    "Registry/SAva00.gif": (3672, 0xDAB4CF9B),
+    "Registry/SAva01.gif": (3220, 0xC5FD9C36),
+    "Registry/SAva80.gif": (2561, 0x8666026D),
+    "Registry/SAva81.gif": (3043, 0xAABC4E0B),
+    "Registry/SAva06.gif": (2851, 0x20529158),
+    "Registry/SAva83.gif": (2851, 0x0A0BEF87),
+    "Gif/D1AttackBtn.gif": (1350, 0xEABE2C95),
+    "Gif/D1DefendBtn.gif": (1374, 0x8949817C),
+    "Gif/D1CreateBtn.gif": (34625, 0x1FD96AD4),
+    "Gif/D1JoinBtn.gif": (31158, 0xEE394EA3),
+    "Gif/D1OkBtn.gif": (2682, 0xDACEA730),
+    "Gif/D1CancelBtn.gif": (2503, 0x0A454A2B),
+    "Gif/D1PublicBtn.gif": (1786, 0x99871B27),
+    "Gif/D1PrivateBtn.gif": (2254, 0xFF85F486),
+    "Gif/D1MoveBtn.gif": (1310, 0xFE228647),
+    "Gif/D1SummonBtn.gif": (1679, 0x8B412B24),
+    "Gif/D1AttrBtn.gif": (1427, 0xFDA64492),
+    "Gif/D1IntBtn.gif": (1322, 0x9B86CD1B),
+    "Gif/D1NameBtn.gif": (1696, 0xA2445929),
+    "Gif/btnOwner.gif": (1204, 0x74ACC81C),
+    "Gif/btnReady.gif": (1045, 0x6F1BDE9F),
+    "Setup/Dialog1.gif": (2570, 0x905E2F49),
+    "Setup/Dialog2.gif": (1292, 0x69E1E294),
+    "IMG/menu.bmp": (19320, 0x7ABD1497),
+    "IMG/topbar.bmp": (26614, 0xD89A937D),
+    "UI2X/menu.png": (48250, 0xA153EE3A),
+    "UI2X/topbar.png": (28965, 0x5E949BAE),
+    "MainFrame/wallpaper.gif": (9087, 0xE71248F8),
+    "MainFrame/Pannel.gif": (4277, 0x7E4F1A1B),
+    "OBS/1025.obs": (99596, 0x881F10D7),
+    "OBS/1026.obs": (83424, 0x287F4E95),
+    "DMP/0187.dmp": (12964, 0x77964425),
+    "DMP/0187.dmo": (452, 0x6E60C33D),
+    "DMP/0187.mve": (3492, 0x4E5A42AA),
+    "DMP/0193.dmp": (13220, 0xE7C3CF9B),
+    "DMP/0193.dmo": (980, 0x0AAED58E),
+    "DMP/0193.mve": (4628, 0x8BF2DA1E),
+    "CRD/0008.crd": (12056, 0x719EC359),
+    "CRD/0009.crd": (12050, 0xD895BA08),
+    "CRD2X/0008_frame0.png": (53740, 0xCD0092BF),
+    "CRD2X/0008_frame1.png": (28782, 0x7EF8920D),
+    "CRD2X/0009_frame0.png": (45824, 0x3E4AFFD8),
+    "CRD2X/0009_frame1.png": (26424, 0x769BC53F),
+    "IMG/avatarBack.bmp": (10294, 0xF1797009),
+    "IMG/chatwnd.bmp": (63094, 0x708C31CB),
+    "UI2X/avatarBack.png": (2786, 0x7AC1A2FE),
+    "UI2X/chatwnd.png": (51757, 0xB5B01474),
+    "IMG/abilityBar.bmp": (6968, 0x605A6C58),
+    "IMG/columnTop.bmp": (7222, 0x574F7EDE),
+    "UI2X/abilityBar.png": (38751, 0xB533ABC1),
+    "UI2X/columnTop.png": (26927, 0xEF6301F6),
+    "IMG/minimap.bmp": (27222, 0x436C5512),
+    "IMG/selector.bmp": (35126, 0x28212CAB),
+    "UI2X/minimap.png": (46996, 0xEDAD1A48),
+    "UI2X/selector.png": (51977, 0x89516CCF),
+    "SND2/2175.snd": (28000, 0xA9F42FD1),
+    "SND2/2176.snd": (14758, 0x325A3A9A),
+    "AVA2X/07.png": (27299, 0xC4796951),
+    "AVA2X/10.png": (32761, 0x54AD479F),
+    "CardData/chm_509.gif": (4667, 0x65F1375B),
+    "CardData/chm_510.gif": (5020, 0x511AA08C),
+    "CHM2X/chm_509.png": (33603, 0x9D42481A),
+    "CHM2X/chm_510.png": (32925, 0x49DBB201),
+    "Dialog/CButton1.gif": (6393, 0x217B1DFE),
+    "Dialog/CButton2.gif": (1036, 0x7E248F49),
+    "Map/mapback.gif": (132239, 0x98EA8C44),
+    "Map/maplist.gif": (2208, 0xB9C1D3BC),
+    "D1Region/D1RegionBack.gif": (48175, 0x90C60911),
+    "D1Region/D1RegionBtn.gif": (66051, 0x68B28E61),
+    "Region/Combo.gif": (1701, 0xFDCA70DA),
+    "Region/1234.gif": (5096, 0x7D48657C),
+    "Room/roombutton.gif": (39591, 0x68E8E339),
+    "Map/mapbutton.gif": (73706, 0xE4B09D55),
+    "IMG/eventmsgbox.bmp": (13766, 0x1F0BAA79),
+    "IMG/groupButton.bmp": (7350, 0x6DA13447),
+    "BNR/4001.bnr": (5441, 0x64741020),
 }
 # 커스텀 CHR·ABL은 크기·CRC 대신 의미 필드로 고정한다
 # (184-10, 185-10). ABL 내부 ID와 파일명 대조는
@@ -452,6 +574,15 @@ def validate_required_items(items):
         assert (f"MIDI/{track:02d}.mp3" in items
                 or f"MIDI/{track:02d}.mid" in items), \
             f"필수 BGM 누락: MIDI/{track:02d}"
+    # 트림 지점보다 짧은 BGM은 반복 예약이 조용히
+    # 사라진다(197-12). MP3 프레임 길이 합으로 본다.
+    for track, trim in ((2, 156.95), (6, 65.83)):
+        mp3 = items.get(f"MIDI/{track:02d}.mp3")
+        if mp3 is not None:
+            duration = mp3_duration(mp3, f"MIDI/{track:02d}.mp3")
+            assert duration > trim, \
+                f"MIDI/{track:02d}.mp3 길이 {duration:.2f}초" \
+                f" <= 트림 {trim}초"
     from dice_parse import (parse_abl, parse_chr, parse_crd,
                             parse_dmo, parse_dmp, parse_maplist,
                             parse_mve, parse_tis,
@@ -539,6 +670,14 @@ def validate_required_items(items):
         for i in range(card_count)]
     assert len(set(card_files)) == len(card_files), \
         f"CardList 중복 항목: {card_files}"
+    # 카드 풀은 원본 21종 고정이다(200-9). 미출시
+    # 오딘 0032로 바꾸면 앱 효과 스위치에 없는
+    # 카드가 들어간다.
+    assert card_files == [
+        f"{card_id:04d}.crd" for card_id in (
+            8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
+            26, 28, 29, 30, 31, 33, 34, 35, 38, 39,
+            40)], f"CardList 카드 풀 불일치: {card_files}"
     effect_ids = []
     crd_names = []
     for name, data in items.items():
@@ -707,8 +846,14 @@ def _validate_2x_dimensions(items):
             crd = items.get(f"CRD/{card_id}.crd")
             assert crd is not None and frame in ("0", "1"), \
                 f"{name}: 원본 카드 누락"
-            sprites, _ = parse_sprites(crd)
-            original = sprites[0].frames[int(frame)]
+            try:
+                sprites, _ = parse_sprites(crd)
+                original = sprites[0].frames[int(frame)]
+            except (ValueError, IndexError,
+                    struct.error) as exc:
+                raise AssertionError(
+                    f"{name}: CRD 스프라이트 파싱 실패"
+                    f" {exc}") from exc
             expected[name] = (original.width * 2,
                               original.height * 2)
         elif name.startswith("AVA2X/") \
@@ -760,6 +905,12 @@ UI2X_ORIGINALS = {
     "UI2X/Panel.png": "Gif/Panel.bmp",
     "UI2X/selector.png": "IMG/selector.bmp",
     "UI2X/topbar.png": "IMG/topbar.bmp",
+    # 실사용인데 2배본이 없던 3종(199-9). 입력 PNG가
+    # 들어오면 같은 치수 검증을 받는다. 현재 pak에는
+    # 아직 없어 pak 재생성·앱 대응표가 필요하다.
+    "UI2X/dialog.png": "IMG/dialog.bmp",
+    "UI2X/okcancelbut.png": "IMG/okcancelbut.bmp",
+    "UI2X/stats.png": "IMG/stats.bmp",
     # 맵 바닥 배경 2배본도 같은 치수 검증을 쓴다.
     "BG/bgtile2x.png": "IMG/bgtile.bmp",
 }
@@ -1219,7 +1370,8 @@ def pack(items, out: Path):
 
 
 # PNG 보조 청크 하나의 상한(89회차). 현재 215장 최대
-# 청크는 IDAT 38,608바이트다.
+# 청크는 BG/bgtile2x.png IDAT 65,536바이트다
+# (197-10 정정).
 MAX_PNG_ANCILLARY_BYTES = 1_000_000
 
 
@@ -2387,6 +2539,7 @@ def _validate_id3v2(data, name):
                 and pos + ext_size <= body_end, \
                 f"MP3 ID3 확장 헤더: {name}"
             pos += ext_size
+    tsse = None
     # 프레임 영역 파싱. 0 패딩은 끝까지 허용한다.
     while pos < body_end:
         if not any(data[pos:body_end]):
@@ -2429,6 +2582,17 @@ def _validate_id3v2(data, name):
             header_size = 10
         assert pos + header_size + frame_size <= body_end, \
             f"MP3 ID3 프레임 잘림 {frame_id!r}: {name}"
+        if frame_id == b"TSSE":
+            body = data[pos + header_size:
+                        pos + header_size + frame_size]
+            # 인코딩 바이트 3(UTF-8) + 문자열(199-15).
+            assert body[:1] == b"\x03", \
+                f"MP3 TSSE 인코딩: {name}"
+            try:
+                tsse = body[1:].rstrip(b"\0").decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise AssertionError(
+                    f"MP3 TSSE UTF-8 오류: {name}") from exc
         pos += header_size + frame_size
     assert pos == body_end, name
     if version == 4 and flags & 0x10:
@@ -2437,8 +2601,8 @@ def _validate_id3v2(data, name):
         assert len(footer) == 10 and footer[:3] == b"3DI" \
             and footer[3:] == data[3:10], \
             f"MP3 ID3 푸터 오류: {name}"
-        return body_end + 10
-    return body_end
+        return body_end + 10, tsse
+    return body_end, tsse
 
 
 def _validate_ape_tag(data, start, end, name):
@@ -2533,8 +2697,20 @@ def validate_mp3(data: bytes, name: str):
     비트레이트 변경(VBR)은 허용한다.
     """
     pos = 0
+    tsse = None
     if data[:3] == b"ID3":
-        pos = _validate_id3v2(data, name)
+        pos, tsse = _validate_id3v2(data, name)
+    # BGM 7곡 인코더 표기 고정(199-15). 04번 수정본만
+    # Lavf63.16.100이고 나머지는 Lavf62.12.102다.
+    if name.startswith("MIDI/") and name.endswith(".mp3"):
+        # 04번은 원본 추출본 Lavf62.12.102와 수정본
+        # Lavf63.16.100 둘 다 알려진 표기다.
+        allowed_tsse = (
+            {"Lavf62.12.102", "Lavf63.16.100"}
+            if name == "MIDI/04.mp3"
+            else {"Lavf62.12.102"})
+        assert tsse in allowed_tsse, \
+            f"MP3 TSSE 불일치 {tsse!r}: {name}"
     end = len(data)
     # APEv2·ID3v1 확장 태그를 건너뛴다(122회차). 태그가
     # 겹쳐 붙을 수 있어 반복해서 벗긴다.
@@ -2562,6 +2738,7 @@ def validate_mp3(data: bytes, name: str):
             continue
         break
     frames = 0
+    duration = 0.0
     stream_params = None
     frame_start = pos
     while pos < end:
@@ -2613,9 +2790,19 @@ def validate_mp3(data: bytes, name: str):
             f"MP3 프레임 잘림 @{pos}: {name}"
         if frames == 0:
             frame_start = pos
+        samples = (384 if layer == 1 else
+                   576 if layer == 3 and version != "1"
+                   else 1152)
+        duration += samples / rate
         pos += frame_size
         frames += 1
     assert frames > 0 and pos == end, name
+    return duration
+
+
+def mp3_duration(data: bytes, name: str) -> float:
+    """MP3 검증과 함께 프레임 길이 합(초)을 돌려준다."""
+    return validate_mp3(data, name)
 
 
 def validate_snd_wav(data: bytes, name: str):
@@ -3321,7 +3508,9 @@ def _validate_ini(name, data):
             for field in fields[3:5] + fields[7:9]:
                 assert _re.fullmatch(r"[0-9]+", field), \
                     f"{name}: {key} 좌표 {field!r}"
-            assert fields[5], f"{name}: {key} 글꼴 없음"
+            # 원본 글꼴은 돋움체 고정이다(200-14).
+            assert fields[5] == "돋움체", \
+                f"{name}: {key} 글꼴 {fields[5]!r}"
 
 
 def validate_resource_content(name, data):
@@ -3381,6 +3570,10 @@ def validate_resource_content(name, data):
             assert data[:6] in (b"GIF87a", b"GIF89a"), name
             assert gif_frames(data)[0] == (95, 10), name
             validate_gif(data)
+            # 유일한 애니메이션 GIF의 루프 32,000회
+            # (199-13). NETSCAPE2.0 확장 바이트 고정.
+            assert b"NETSCAPE2.0\x03\x01\x00\x7d\x00" \
+                in data, f"{name}: 루프 횟수 불일치"
         elif lower in ("bnr/6001.bnr", "bnr/6002.bnr",
                        "bnr/6003.bnr"):
             assert _validate_jpeg(data, name) == (800, 600), name
@@ -3484,6 +3677,12 @@ def validate_resource_content(name, data):
                 parse_abl(data)
             elif lower.endswith(".crd"):
                 parse_crd(data)
+                # 스프라이트 본문까지 파싱한다(193-15).
+                # 헤더만 멀쩡하고 본문이 0으로 채워진
+                # 카드를 통과시키지 않는다.
+                sprites, _tail = parse_sprites(data)
+                assert sprites and sprites[0].frames, \
+                    "CRD 스프라이트 없음"
             elif lower.endswith(".tis"):
                 parse_tis(data)
             elif lower.endswith(".dmp"):
@@ -3494,6 +3693,11 @@ def validate_resource_content(name, data):
                 parse_mve(data)
         except AssertionError as exc:
             raise AssertionError(f"{name}: {exc}") from exc
+        except (ValueError, IndexError, struct.error) as exc:
+            # 파서 내부 오류도 트레이스백이 아니라
+            # 항목명 붙은 거부로 돌린다(193-15).
+            raise AssertionError(
+                f"{name}: 자원 파싱 실패 {exc}") from exc
 
 
 def read_4lpk(path: Path):

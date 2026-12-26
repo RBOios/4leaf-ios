@@ -81,8 +81,11 @@ def parse_maplist(data: bytes):
         seen_ids.add(map_id)
         assert category in (0, 1, 2), f"맵 분류 {category}"
         name = cstr(rec[8:24])
-        description = [cstr(rec[24 + j * 256:24 + (j + 1) * 256])
-                       for j in range(4)]
+        # 후행 공백·탭은 표시 설명에 합쳐지지 않게
+        # 벗긴다(199-10). "...\t"도 "..."가 된다.
+        description = [
+            cstr(rec[24 + j * 256:24 + (j + 1) * 256])
+            .strip() for j in range(4)]
         assert name, f"빈 맵 이름 ID {map_id}"
         assert name not in seen_names, f"중복 맵 이름 {name}"
         seen_names.add(name)
