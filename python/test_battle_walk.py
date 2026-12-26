@@ -337,6 +337,7 @@ def test_avatars_distinct():
 def test_attack_sound_entries_exist():
     here = os.path.dirname(os.path.abspath(__file__))
     candidates = [os.path.join(here, "SoundManager.swift"),
+                  os.path.join(here, "..", "SoundManager.swift"),
                   os.path.join(here, "..", "..", "repo",
                                "SoundManager.swift")]
     swift_path = next((c for c in candidates if os.path.exists(c)),
@@ -416,6 +417,7 @@ def test_battle_opens_after_arrival():
 def test_battle_gate_in_swift_source():
     here = os.path.dirname(os.path.abspath(__file__))
     candidates = [os.path.join(here, "FourLeafApp.swift"),
+                  os.path.join(here, "..", "FourLeafApp.swift"),
                   os.path.join(here, "..", "..", "repo",
                                "FourLeafApp.swift")]
     swift_path = next((c for c in candidates
@@ -449,6 +451,7 @@ def test_battle_facing():
     assert battle_flip(1) is False  # 오른쪽: 원본 그대로 왼쪽
     here = os.path.dirname(os.path.abspath(__file__))
     candidates = [os.path.join(here, "FourLeafApp.swift"),
+                  os.path.join(here, "..", "FourLeafApp.swift"),
                   os.path.join(here, "..", "..", "repo",
                                "FourLeafApp.swift")]
     swift_path = next((c for c in candidates
@@ -655,6 +658,7 @@ def test_battle_facing():
 def _swift_source(name):
     here = os.path.dirname(os.path.abspath(__file__))
     for cand in [os.path.join(here, name),
+                 os.path.join(here, "..", name),
                  os.path.join(here, "..", "..", "repo", name)]:
         if os.path.exists(cand):
             return open(cand, encoding="utf-8").read()

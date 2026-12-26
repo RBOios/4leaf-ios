@@ -23,7 +23,8 @@ CHR 512/OBS 512/ABL 902, 소드·이동 네모 주사위 2개·
 4장(각 6틱, 슬롯 1, 거울상) 반복이어야 하고,
 상태이상 옆/앞(슬롯 10/11)과 선행(슬롯 13)도
 같은 자세를 써야 한다. 뒤 대기(슬롯 0)는 전용
-반복이 없어 084 한 장이다.
+반복이 없어 084 한 장이다. dice.pak이 없는
+CI에서는 건너뛴다(로컬에서는 전부 본다).
 """
 import hashlib
 import io
@@ -36,17 +37,19 @@ sys.path.insert(0, str(HERE))
 from pack_dice import read_4lpk  # noqa: E402
 from sprite_decode import parse_animations, parse_sprites  # noqa: E402
 
-from PIL import Image  # noqa: E402
-
 
 def main():
     pak_candidates = [
+        HERE.parent / "dice.pak",
         HERE.parents[1] / "dice.pak",
         Path.home() / "workspace/games/4leaf/dice.pak",
     ]
     pak_path = next((c for c in pak_candidates if c.exists()),
                     None)
-    assert pak_path is not None, pak_candidates
+    if pak_path is None:
+        print("dice.pak 없음: 시라노 검사 건너뜀")
+        return 0
+    from PIL import Image
     items = read_4lpk(pak_path)
     assert len(items) == 1090, len(items)
     digest = hashlib.md5(pak_path.read_bytes()).hexdigest()

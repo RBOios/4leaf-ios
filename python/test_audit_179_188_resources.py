@@ -147,50 +147,56 @@ def test_synthetic():
 
     # PNG 정규화: 투명 RGB 잔류 제거, sRGB 제거,
     # 불투명은 RGB로(187-11·13·14, 188-9·14).
-    from PIL import Image
-    image = Image.new("RGBA", (8, 8), (200, 30, 30, 255))
-    image.putpixel((0, 0), (3, 0, 0, 0))
-    buffer = io.BytesIO()
-    image.save(buffer, format="PNG")
-    normalized = normalize_png_bytes(buffer.getvalue())
-    with Image.open(io.BytesIO(normalized)) as opened:
-        assert opened.convert("RGBA").getpixel((0, 0)) == \
-            (0, 0, 0, 0)
-    assert b"sRGB" not in normalized
-    opaque = Image.new("RGBA", (16, 16), (10, 120, 200, 255))
-    buffer = io.BytesIO()
-    opaque.save(buffer, format="PNG")
-    rgb = normalize_png_bytes(
-        buffer.getvalue(), opaque_to_rgb=True)
-    with Image.open(io.BytesIO(rgb)) as opened:
-        assert opened.mode == "RGB"
-    assert validate_png(rgb, (16, 16), allow_opaque=True) \
-        == (16, 16)
-    expect_error(lambda: validate_png(rgb), "알파 요구 유지")
+    try:
+        from PIL import Image
+    except ImportError:
+        Image = None
+        print("PIL 없음: 이미지 합성 검사 건너뜀")
+    if Image is not None:
+        image = Image.new("RGBA", (8, 8), (200, 30, 30, 255))
+        image.putpixel((0, 0), (3, 0, 0, 0))
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG")
+        normalized = normalize_png_bytes(buffer.getvalue())
+        with Image.open(io.BytesIO(normalized)) as opened:
+            assert opened.convert("RGBA").getpixel((0, 0)) == \
+                (0, 0, 0, 0)
+        assert b"sRGB" not in normalized
+        opaque = Image.new("RGBA", (16, 16), (10, 120, 200, 255))
+        buffer = io.BytesIO()
+        opaque.save(buffer, format="PNG")
+        rgb = normalize_png_bytes(
+            buffer.getvalue(), opaque_to_rgb=True)
+        with Image.open(io.BytesIO(rgb)) as opened:
+            assert opened.mode == "RGB"
+        assert validate_png(rgb, (16, 16), allow_opaque=True) \
+            == (16, 16)
+        expect_error(lambda: validate_png(rgb), "알파 요구 유지")
 
-    # 182-12 커스텀 초상 보존 KeyError 진단.
-    from add_portrait2x import custom_keep_entries
-    expect_error(
-        lambda: custom_keep_entries(
-            {"CHM2X/chm_510.png": rgb}),
-        "182-12 CardData GIF 누락 진단")
+        # 182-12 커스텀 초상 보존 KeyError 진단.
+        from add_portrait2x import custom_keep_entries
+        expect_error(
+            lambda: custom_keep_entries(
+                {"CHM2X/chm_510.png": rgb}),
+            "182-12 CardData GIF 누락 진단")
 
-    # 186-10 과대 JPEG 재인코딩, 작은 JPEG는 그대로.
-    from add_background import _backdrop_bytes
-    noise = Image.effect_noise((800, 900), 80).convert("RGB")
-    buffer = io.BytesIO()
-    noise.save(buffer, format="JPEG", quality=98)
-    big = buffer.getvalue()
-    if len(big) > 1_000_000:
-        encoded = _backdrop_bytes(big)
-        assert len(encoded) < len(big)
-        with Image.open(io.BytesIO(encoded)) as opened:
-            assert opened.size == (800, 900)
-    small_buffer = io.BytesIO()
-    Image.new("RGB", (64, 64), (1, 2, 3)).save(
-        small_buffer, format="JPEG", quality=88)
-    small = small_buffer.getvalue()
-    assert _backdrop_bytes(small) == small
+        # 186-10 과대 JPEG 재인코딩, 작은 JPEG는 그대로.
+        from add_background import _backdrop_bytes
+        noise = Image.effect_noise((800, 900), 80).convert("RGB")
+        buffer = io.BytesIO()
+        noise.save(buffer, format="JPEG", quality=98)
+        big = buffer.getvalue()
+        if len(big) > 1_000_000:
+            encoded = _backdrop_bytes(big)
+            assert len(encoded) < len(big)
+            with Image.open(io.BytesIO(encoded)) as opened:
+                assert opened.size == (800, 900)
+        small_buffer = io.BytesIO()
+        Image.new("RGB", (64, 64), (1, 2, 3)).save(
+            small_buffer, format="JPEG", quality=88)
+        small = small_buffer.getvalue()
+        assert _backdrop_bytes(small) == small
+
 
     # 180-15 verify가 쓰레기 설정을 거부한다.
     from dice_parse import verify_dice_folder

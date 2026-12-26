@@ -14,11 +14,12 @@ ROOT = Path(__file__).resolve().parent
 
 
 def read(name):
-    # repo/와 ios-port/tools/ 양쪽 배치에서 찾는다.
-    path = ROOT / name
-    if not path.exists():
-        path = ROOT.parents[1] / "repo" / name
-    return path.read_text(encoding="utf-8")
+    # CI 체크아웃 루트, repo/, ios-port/tools/ 배치에서 찾는다.
+    for path in (ROOT.parent / name, ROOT / name,
+                 ROOT.parents[1] / "repo" / name):
+        if path.exists():
+            return path.read_text(encoding="utf-8")
+    raise FileNotFoundError(name)
 
 
 def test_project_config():

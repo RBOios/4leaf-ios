@@ -394,6 +394,7 @@ def test_dice_drop_bounce():
 def test_swift_source():
     here = os.path.dirname(os.path.abspath(__file__))
     candidates = [os.path.join(here, "FourLeafApp.swift"),
+                  os.path.join(here, "..", "FourLeafApp.swift"),
                   os.path.join(here, "..", "..", "repo",
                                "FourLeafApp.swift")]
     swift_path = next((c for c in candidates
@@ -627,7 +628,9 @@ def test_placed_monster_victory_stops_movement():
         1, 4, movement_start=True) == 4
     # Swift 본체도 owner로 가르지 않는다.
     here = Path(__file__).parent
-    engine_path = here / "GameEngine.swift"
+    engine_path = here.parent / "GameEngine.swift"
+    if not engine_path.exists():
+        engine_path = here / "GameEngine.swift"
     if not engine_path.exists():
         engine_path = here.parents[1] / "repo/GameEngine.swift"
     engine = engine_path.read_text(encoding="utf-8")
@@ -679,7 +682,9 @@ def test_opponent_passing_vs_landing():
     assert not opponent_battle(remaining=3, warp=True, peace=True)
     # Swift 본체도 워프 타일 예외를 가진다.
     here = Path(__file__).parent
-    engine_path = here / "GameEngine.swift"
+    engine_path = here.parent / "GameEngine.swift"
+    if not engine_path.exists():
+        engine_path = here / "GameEngine.swift"
     if not engine_path.exists():
         engine_path = here.parents[1] / "repo/GameEngine.swift"
     engine = engine_path.read_text(encoding="utf-8")
@@ -743,10 +748,14 @@ def test_battle_entry_sound_once():
     trailing cue로 같은 소리가 0.05초 뒤 겹쳐 펑 소리가
     커진다(2026-12-21 실기기 영상 20~21초).
     """
-    engine = (Path(__file__).parent / "GameEngine.swift").read_text(
-        encoding="utf-8") if (Path(__file__).parent / "GameEngine.swift").exists() else (
-        Path(__file__).parents[2] / "repo/GameEngine.swift").read_text(
-            encoding="utf-8")
+    _here = Path(__file__).parent
+    _engine_path = next(
+        (c for c in (_here.parent / "GameEngine.swift",
+                     _here / "GameEngine.swift",
+                     _here.parents[1] / "repo/GameEngine.swift")
+         if c.exists()), None)
+    assert _engine_path is not None
+    engine = _engine_path.read_text(encoding="utf-8")
     assert 'log("싸움 타일에서 강제 전투")' in engine
     assert "싸움 타일 강제 전투는 비둘기/Peace를 무시한다" in engine
     assert "아레나 강제 전투도 피한다" not in engine
@@ -764,7 +773,9 @@ def test_panel_hides_dice_results():
     카드 획득 장수 같은 다른 숫자는 그대로 둔다.
     """
     here = Path(__file__).parent
-    app_path = here / "FourLeafApp.swift"
+    app_path = here.parent / "FourLeafApp.swift"
+    if not app_path.exists():
+        app_path = here / "FourLeafApp.swift"
     if not app_path.exists():
         app_path = here.parents[1] / "repo/FourLeafApp.swift"
     app = app_path.read_text(encoding="utf-8")
