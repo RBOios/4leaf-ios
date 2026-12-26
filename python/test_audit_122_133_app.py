@@ -35,7 +35,7 @@ SOUND_MARKERS = [
     "126회차 15번", "126회차 16번", "127회차 9번",
     "127회차 15번", "128회차 12번", "128회차 13번",
     "129회차 15번", "129회차 16번", "130회차 11번",
-    "130회차 12번", "130회차 16번", "131회차 15번",
+    "130회차 12번", "130회차 16번",
     "131회차 16번", "132회차 13번", "132회차 14번",
     "132회차 16번", "133회차 14번",
 ]
@@ -62,6 +62,9 @@ def main():
     for marker in SOUND_MARKERS:
         assert marker in sound, f"SoundManager 누락: {marker}"
 
+    # 131회차 15번(드럼 decay 프레임마다 재계산)은
+    # 주석 마커가 사라져 심볼로 확인한다(189-10).
+    assert "let decay = kitDecay" in sound
     # 핵심 심볼·호출부 정적 확인.
     for marker in [
         "validateEntryContent", "directionMatches",
@@ -77,7 +80,7 @@ def main():
         "pendingSysEx", "polyResetOrders",
         "totalControlPoints", "noteFramesTotal",
         "hasReverb", "pendingBGMEntry = entry",
-        "ds64DataSize", "drumDecay", "drumPhaserBuffer",
+        "ds64DataSize", "kitDecay", "drumPhaserBuffer",
     ]:
         assert marker in sound, f"사운드 심볼 누락: {marker}"
     # 옛 하드코딩·무조건 지문 거부가 남지 않았다.

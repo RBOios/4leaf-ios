@@ -249,6 +249,16 @@ def load_frames(zip_path):
     with zipfile.ZipFile(zip_path) as archive:
         check_zip_limits(archive)
         for info in archive.infolist():
+            # 보관 zip의 폴더 항목(공격 모션/)은 건너뛴다
+            # (194-12).
+            if info.is_dir():
+                continue
+            # 보관 zip의 보조 스크립트·미리보기 GIF도
+            # 프레임 입력이 아니다(194-12).
+            if Path(info.filename).name.endswith(".py") \
+                    or Path(info.filename).name in (
+                        "cyrano_even.gif", "cyrano_300.gif"):
+                continue
             name = Path(info.filename).name
             if name.endswith(".png") and name[:-4].isdigit():
                 frame_id = int(name[:-4])

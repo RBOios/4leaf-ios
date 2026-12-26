@@ -4122,6 +4122,8 @@ struct AttributeIconImage: View {
     // 폴백 원본 그림에 기존 2배 업스케일링 보정을
     // 적용할지. 체스맨 선택 목록만 켜져 있었다.
     var fallbackUpscale2x: Bool = false
+    // 와이드 표에서 행과 함께 키운다(193회차 18번).
+    var scale: CGFloat = 1
     var body: some View {
         Group {
             if let f = store.attributeIconFrame(row: row) {
@@ -4139,7 +4141,7 @@ struct AttributeIconImage: View {
                     upscale2x: fallbackUpscale2x)
             }
         }
-        .frame(width: 20, height: 22)
+        .frame(width: 20 * scale, height: 22 * scale)
     }
 }
 
@@ -7586,6 +7588,7 @@ struct BoardView: View {
                     .foregroundStyle(.white)
                     .shadow(color: .black, radius: 1)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.5)
                     .frame(width: 84 * phoneUIScale,
                            alignment: .leading)
                     .padding(.leading, 4 * phoneUIScale)
@@ -14736,7 +14739,8 @@ struct RoomTopBar: View {
                     Text("OUT")
                         .font(.system(size: 12, weight: .heavy))
                         .foregroundStyle(.yellow)
-                        .frame(width: 56, height: min(36, height - 8))
+                        .frame(width: 64, height: min(40, height - 4))
+                        .contentShape(Rectangle().inset(by: -6))
                         .background(.black.opacity(0.65),
                                     in: RoundedRectangle(
                                         cornerRadius: 4))
@@ -14855,14 +14859,33 @@ struct ChessmanTableRow: View {
                     // 없앴다. 선택 표시는 행 분홍 테두리로 한다.
                     Text(leader ? "★ \(chessman.name)" : chessman.name)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.72)
                 }
                 .padding(.leading, 8)
             }
             cell(width: layout.columnWidths[1]) { Text("\(chessman.summonPoint)") }
             cell(width: layout.columnWidths[2]) {
-                Text(abilityName).lineLimit(1)
+                // 성공 눈과 게이지 최대치를 함께 보여준다
+                // (200회차 17·18번).
+                VStack(spacing: 0) {
+                    Text(abilityName).lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    Text(abilityDetailText)
+                        .font(.system(
+                            size: 9 * layout.rowHeight / 25,
+                            weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
             }
-            cell(width: layout.columnWidths[3]) { Text("\(chessman.moveDice)") }
+            cell(width: layout.columnWidths[3]) {
+                // 삼각(4면체)/네모(6면체)를 구분한다
+                // (200회차 16번).
+                Text("\(chessman.moveDice)\(chessman.moveDiceSides == 6 ? "□" : "△")")
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
             cell(width: layout.columnWidths[4]) { Text("\(chessman.attackDice)") }
             cell(width: layout.columnWidths[5]) { Text("\(chessman.defenseDice)") }
             cell(width: layout.columnWidths[6]) { Text("\(chessman.intellect)") }
@@ -14870,16 +14893,32 @@ struct ChessmanTableRow: View {
                 // 마지막 열은 원본 속성 아이콘이다.
                 AttributeIconImage(
                     row: chessman.attribute.rawValue,
-                    fallbackUpscale2x: true)
+                    fallbackUpscale2x: true,
+                    scale: layout.rowHeight / 25)
             }
         }
         .font(.system(size: layout.fontSize, weight: .semibold))
         .foregroundStyle(.white)
         .frame(width: layout.tableWidth, height: layout.rowHeight)
         .opacity(dimmed ? 0.75 : 1)
+        // 바깥쪽 밝은 테두리로 대비를 높인다(193회차 22번).
+        .overlay(RoundedRectangle(cornerRadius: 5)
+            .stroke(selected
+                    ? Color(red: 1, green: 0.62, blue: 0.85)
+                    : Color.clear,
+                    lineWidth: 3.5))
         .overlay(RoundedRectangle(cornerRadius: 5)
             .stroke(selected ? DiceTheme.pink : Color.clear,
                     lineWidth: 2))
+    }
+
+    private var abilityDetailText: String {
+        let mask = (chessman.successMask ?? 0) & 0x3F
+        let eyes = (1...6).filter { mask & (1 << ($0 - 1)) != 0 }
+        let eyeText = eyes.isEmpty
+            ? "-" : eyes.map(String.init).joined(separator: "·")
+        let cap = chessman.ability?.gaugeCap ?? 50
+        return "눈 \(eyeText) · 게이지 \(cap)"
     }
 
     private var attributeIcon: String {
@@ -14912,44 +14951,91 @@ struct ChessmanTableRow: View {
 
 struct ChessmanTableHeader: View {
     var layout: ChessmanTableLayout = ChessmanTableLayout()
+    // 파티 선택에서만 열 제목을 눌러 정렬한다(189회차 22번).
+    var activeSort: PartySelectionView.SortOrder? = nil
+    var sortDescending: Bool = true
+    var onSort: ((PartySelectionView.SortOrder) -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 2) {
             header("이름", width: layout.columnWidths[0],
-                   alignment: .leading)
-            header("소환", width: layout.columnWidths[1])
-            header("어빌리티", width: layout.columnWidths[2])
-            headerIcon("figure.walk", label: "이동", width: layout.columnWidths[3])
-            headerIcon("sword", label: "공격", width: layout.columnWidths[4])
-            headerIcon("shield", label: "방어", width: layout.columnWidths[5])
+                   alignment: .leading, sort: .name)
+            header("소환", width: layout.columnWidths[1],
+                   sort: .summonPoint)
+            header("어빌리티", width: layout.columnWidths[2],
+                   sort: .ability)
+            headerIcon("figure.walk", label: "이동",
+                       width: layout.columnWidths[3], sort: .move)
+            headerIcon("sword", label: "공격",
+                       width: layout.columnWidths[4], sort: .attack)
+            headerIcon("shield", label: "방어",
+                       width: layout.columnWidths[5], sort: .defense)
             headerIcon("brain.head.profile", label: "지력",
-                       width: layout.columnWidths[6])
-            header("속성", width: layout.columnWidths[7])
+                       width: layout.columnWidths[6],
+                       sort: .intellect)
+            header("속성", width: layout.columnWidths[7],
+                   sort: .attribute)
         }
         .frame(width: layout.tableWidth,
                height: layout.headerHeight)
     }
 
+    @ViewBuilder
     private func header(_ text: String, width: CGFloat,
-                        alignment: Alignment = .center) -> some View {
-        Text(text)
+                        alignment: Alignment = .center,
+                        sort: PartySelectionView.SortOrder)
+        -> some View {
+        // 이름 머리는 초상이 아닌 이름 글자 위에 맞춘다
+        // (196회차 22번).
+        let leading: CGFloat = alignment == .leading
+            ? 8 + 24 * layout.rowHeight / 25 : 0
+        let label = Text(text)
             .font(.system(size: 12 * layout.rowHeight / 25,
                           weight: .bold))
-            .foregroundStyle(DiceTheme.accent)
-            .frame(width: alignment == .leading
-                   ? width - 8 : width,
+            .foregroundStyle(activeSort == sort
+                ? Color(red: 1, green: 0.62, blue: 0.85)
+                : DiceTheme.accent)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .frame(width: width - leading, height: layout.headerHeight,
                    alignment: alignment)
-            .padding(.leading, alignment == .leading ? 8 : 0)
+            .padding(.leading, leading)
+            .contentShape(Rectangle())
+        if let onSort {
+            Button { onSort(sort) } label: { label }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(text) 기준 정렬")
+                .accessibilityValue(activeSort == sort
+                    ? (sortDescending ? "정렬 중, 내림차순"
+                       : "정렬 중, 오름차순") : "")
+        } else {
+            label
+        }
     }
 
+    @ViewBuilder
     private func headerIcon(_ icon: String, label: String,
-                            width: CGFloat) -> some View {
-        Image(systemName: icon)
-            .accessibilityLabel(label)
+                            width: CGFloat,
+                            sort: PartySelectionView.SortOrder)
+        -> some View {
+        let image = Image(systemName: icon)
             .font(.system(size: 12 * layout.rowHeight / 25,
                           weight: .bold))
-            .foregroundStyle(.white.opacity(0.85))
-            .frame(width: width)
+            .foregroundStyle(activeSort == sort
+                ? Color(red: 1, green: 0.62, blue: 0.85)
+                : .white.opacity(0.85))
+            .frame(width: width, height: layout.headerHeight)
+            .contentShape(Rectangle())
+        if let onSort {
+            Button { onSort(sort) } label: { image }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(label) 기준 정렬")
+                .accessibilityValue(activeSort == sort
+                    ? (sortDescending ? "정렬 중, 내림차순"
+                       : "정렬 중, 오름차순") : "")
+        } else {
+            image.accessibilityLabel(label)
+        }
     }
 }
 
@@ -14981,6 +15067,8 @@ struct SelectedPartyRows: View {
                         .buttonStyle(.plain)
                         .disabled(onLeader == nil)
                         .opacity(onLeader == nil ? 0.45 : 1)
+                        .accessibilityLabel(
+                            "\(chessman.name)\(index == 0 ? ", 리더" : "")\(index == roster.count - 1 ? ", 어빌리티 타일 판정자" : ""), 눌러서 리더로 지정")
                         Button {
                             onRemove?(chessman)
                         } label: {
@@ -14990,6 +15078,10 @@ struct SelectedPartyRows: View {
                                 .foregroundStyle(.white)
                                 .frame(width: 24,
                                        height: layout.rowHeight)
+                                // 터치 영역만 넓힌다
+                                // (198회차 17번).
+                                .contentShape(
+                                    Rectangle().inset(by: -4))
                                 .background(RoundedRectangle(
                                     cornerRadius: 5)
                                     .fill(DiceTheme.panelDark
@@ -14998,6 +15090,8 @@ struct SelectedPartyRows: View {
                         .buttonStyle(.plain)
                         .disabled(onRemove == nil)
                         .opacity(onRemove == nil ? 0.35 : 1)
+                        .accessibilityLabel(
+                            "\(chessman.name) 파티에서 빼기")
                     }
                 } else {
                     HStack(spacing: 2) {
@@ -15056,6 +15150,15 @@ struct PartySelectionView: View {
     // OUT 취소 시 되돌릴 아바타 스냅샷(180회차 19번).
     @State private var avatarSnapshot: (Int, [Int], String)?
     @State private var partyStarted = false
+    // 고를 수 있는 체스맨만 보기(199회차 19번),
+    // 못 고르는 이유(191회차 17번), 인원 자동 조정 안내
+    // (190회차 20번), OUT 확인(199회차 21번),
+    // 검색 키보드 닫기(199회차 18번).
+    @State private var onlySelectable = false
+    @State private var pickBlockReason = ""
+    @State private var roomInfoNotice = ""
+    @State private var showingExitConfirm = false
+    @FocusState private var searchFocused: Bool
     // 화면 비율에 따라 넓어지는 설계 폭(800 이상).
     @State private var stageWidthValue: CGFloat =
         StageMetrics.designWidth
@@ -15102,9 +15205,25 @@ struct PartySelectionView: View {
         _slot = State(initialValue: min(SaveStore.slotCount,
                                         max(1, initialSlot)))
         _selected = State(initialValue: initialRoster)
-        let savedAvatars = (UserDefaults.standard.string(
+        let rawAvatars = (UserDefaults.standard.string(
             forKey: "humanAvatarIndices") ?? "")
             .split(separator: ",").compactMap { Int($0) }
+        // 범위 밖·중복 저장값을 검증해 빈 번호로 바꾼다
+        // (189회차 17번).
+        let avatarCount = max(1, ArchiveStore.avatarEntries.count)
+        var usedAvatars = Set<Int>()
+        var savedAvatars: [Int] = []
+        for raw in rawAvatars.prefix(8) {
+            var value = raw
+            if !(0..<avatarCount).contains(value)
+                || usedAvatars.contains(value) {
+                value = (0..<avatarCount).first {
+                    !usedAvatars.contains($0)
+                } ?? 0
+            }
+            usedAvatars.insert(value)
+            savedAvatars.append(value)
+        }
         _humanAvatars = State(initialValue: savedAvatars)
     }
 
@@ -15131,16 +15250,34 @@ struct PartySelectionView: View {
         return defaultAvatarIndex(for: selectingHuman)
     }
 
-    private var avatarsUsedByOthers: Set<Int> {
-        var used = Set<Int>()
+    // 뒷사람 기본 아바타까지 예약해 앞사람이 가져가지
+    // 못하게 한다(199회차 20번).
+    private var avatarOwners: [Int: Int] {
+        var owners: [Int: Int] = [:]
+        let count = max(1, ArchiveStore.avatarEntries.count)
         for human in 0..<humanCount where human != selectingHuman {
             if humanAvatars.indices.contains(human) {
-                used.insert(humanAvatars[human])
-            } else if human < selectingHuman {
-                used.insert(defaultAvatarIndex(for: human))
+                owners[humanAvatars[human]] = human
+            } else {
+                var candidate = (avatarIndex + human) % count
+                var guardCount = 0
+                while (owners[candidate] != nil
+                       || candidate == currentAvatarIndex
+                       || humanAvatars.contains(candidate)),
+                      guardCount < count {
+                    candidate = (candidate + 1) % count
+                    guardCount += 1
+                }
+                if owners[candidate] == nil {
+                    owners[candidate] = human
+                }
             }
         }
-        return used
+        return owners
+    }
+
+    private var avatarsUsedByOthers: Set<Int> {
+        Set(avatarOwners.keys)
     }
 
     private func setCurrentAvatar(_ index: Int) {
@@ -15194,14 +15331,26 @@ struct PartySelectionView: View {
             let abilityNames = store.abilityNames()
             // 이름·초성만이 아니라 어빌리티 이름으로도
             // 찾는다(175회차 18번).
+            // 내부 공백·혼합 초성·속성명도 받는다
+            // (189회차 18번).
+            let compactQuery = query.filter { !$0.isWhitespace }
             list = list.filter { chessman in
-                chessman.name.lowercased().contains(query)
-                    || Self.initials(of: chessman.name)
-                        .contains(trimmedSearch)
-                    || (abilityNames[chessman.abilityID] ?? "")
-                        .lowercased().contains(query)
-                    || (chessman.ability?.displayName ?? "")
-                        .lowercased().contains(query)
+                Self.matchesSearch(name: chessman.name,
+                                   query: compactQuery)
+                    || Self.compact(
+                        abilityNames[chessman.abilityID] ?? "")
+                        .contains(compactQuery)
+                    || Self.compact(
+                        chessman.ability?.displayName ?? "")
+                        .contains(compactQuery)
+                    || Self.attributeSearchNames(
+                        chessman.attribute)
+                        .contains { $0.contains(compactQuery) }
+            }
+        }
+        if onlySelectable {
+            list = list.filter {
+                selected.contains($0) || canAdd($0)
             }
         }
         switch sort {
@@ -15287,12 +15436,14 @@ struct PartySelectionView: View {
                         : "컴퓨터 대전"),
                     height: ChessmanTableLayout
                         .forStageWidth(stageWidth).isWide ? 40 : 50) {
-                    if !partyStarted, let avatarSnapshot {
-                        avatarIndex = avatarSnapshot.0
-                        humanAvatars = avatarSnapshot.1
-                        humanAvatarIndicesRaw = avatarSnapshot.2
+                    // 고르던 파티가 있으면 확인한다
+                    // (199회차 21번).
+                    if !selected.isEmpty || !humanRosters.isEmpty
+                        || !draftRosters.isEmpty {
+                        showingExitConfirm = true
+                    } else {
+                        exitPartySelection()
                     }
-                    dismiss()
                 }
                 HStack(alignment: .top, spacing: 10) {
                     VStack(spacing: 8) {
@@ -15332,6 +15483,30 @@ struct PartySelectionView: View {
                                   humanAvatarIndicesRaw)
             }
         }
+        .confirmationDialog(
+            "고르던 파티가 사라져. 나갈까?",
+            isPresented: $showingExitConfirm,
+            titleVisibility: .visible) {
+            Button("나가기", role: .destructive) {
+                exitPartySelection()
+            }
+            Button("계속 고르기", role: .cancel) {}
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("키보드 닫기") { searchFocused = false }
+            }
+        }
+    }
+
+    private func exitPartySelection() {
+        if !partyStarted, let avatarSnapshot {
+            avatarIndex = avatarSnapshot.0
+            humanAvatars = avatarSnapshot.1
+            humanAvatarIndicesRaw = avatarSnapshot.2
+        }
+        dismiss()
     }
 
     private var playerPanel: some View {
@@ -15340,7 +15515,7 @@ struct PartySelectionView: View {
                 HStack(spacing: 4) {
                     Text("ID").frame(width: 132, alignment: .leading)
                     Text("소환").frame(width: 58)
-                    Text("팀").frame(width: 104)
+                    Text("팀").frame(width: 104, alignment: .leading)
                     Spacer()
                 }
                 .padding(.horizontal, 6)
@@ -15379,13 +15554,15 @@ struct PartySelectionView: View {
                     .lineLimit(1)
             }
             .frame(width: 132, alignment: .leading)
-            Text(active && slot == selectingHuman
-                 ? "\(totalPoint)"
-                 : (slot < humanRosters.count
-                    ? "\(PartyRules.totalSummonPoint(humanRosters[slot]))"
-                    : (draftRosters[slot].map {
-                        "\(PartyRules.totalSummonPoint($0))"
-                    } ?? "-")))
+            Text(!active
+                 ? ""
+                 : (slot == selectingHuman
+                    ? "\(totalPoint)"
+                    : (slot < humanRosters.count
+                       ? "\(PartyRules.totalSummonPoint(humanRosters[slot]))"
+                       : (draftRosters[slot].map {
+                           "\(PartyRules.totalSummonPoint($0))"
+                       } ?? "-"))))
                 .frame(width: 58)
             HStack {
                 Text(active ? "나홀로" : "")
@@ -15403,6 +15580,37 @@ struct PartySelectionView: View {
                   ? DiceTheme.pink.opacity(0.55)
                   : DiceTheme.panelDark
                       .opacity(active ? 0.78 : 0.45)))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(active
+            ? "\(slot < humanCount ? "플레이어 \(slot + 1)" : "컴퓨터 \(slot - humanCount + 1)")\(slot == selectingHuman ? ", 지금 파티 고르는 중" : "")"
+            : "빈 슬롯 \(slot + 1)")
+        .accessibilityAddTraits(
+            slot == selectingHuman && active ? .isSelected : [])
+    }
+
+    private var roomInfoStatusIsWarning: Bool {
+        !roomInfoNotice.isEmpty || selectingHuman > 0
+            || slotSummary.snapshot != nil
+            || slotSummary.errorMessage != nil
+    }
+
+    private var roomInfoStatusText: String {
+        let occupied = slotSummary.snapshot.map {
+            "슬롯 \(slot) 사용 중 · \($0.mapName) \($0.engine.turn)턴 · 시작하면 덮어써"
+        }
+        if !roomInfoNotice.isEmpty {
+            return roomInfoNotice
+                + (occupied == nil ? "" : " · 슬롯 \(slot) 덮어씀")
+        }
+        if selectingHuman > 0 {
+            return "인원·사람·제한·슬롯 \(slot) 고정 — 이전 사람에서 바꿔줘"
+                + (occupied == nil ? "" : " · 덮어씀")
+        }
+        if let occupied { return occupied }
+        if slotSummary.errorMessage != nil {
+            return "슬롯 \(slot) 저장 파일을 읽을 수 없어"
+        }
+        return "슬롯 \(slot) 비어 있음"
     }
 
     private var roomInfoPanel: some View {
@@ -15426,6 +15634,8 @@ struct PartySelectionView: View {
                             .onChange(of: playerCount) { count in
                                 if humanCount > count {
                                     humanCount = count
+                                    roomInfoNotice =
+                                        "사람 수도 \(count)명으로 줄였어"
                                 }
                             }
                     }
@@ -15441,6 +15651,8 @@ struct PartySelectionView: View {
                             .onChange(of: humanCount) { count in
                                 if playerCount < count {
                                     playerCount = count
+                                    roomInfoNotice =
+                                        "전체 인원도 \(count)명으로 늘렸어"
                                 }
                                 if playerCount < 2 {
                                     playerCount = 2
@@ -15479,40 +15691,40 @@ struct PartySelectionView: View {
                                 }
                             }
                             .pickerStyle(.segmented)
-                            .frame(width: 104)
+                            .frame(width: 88)
                             .controlSize(.mini)
+                            .disabled(selectingHuman > 0)
+                            .onChange(of: slot) { _ in
+                                roomInfoNotice = ""
+                            }
                         }
                     }
                 }
                 if !roomMode {
-                    // 저장 슬롯 점유 상태를 보여줘 기존
-                    // 이어하기를 모르고 덮지 않게 한다
-                    // (176회차 21번).
-                    if let snapshot = slotSummary.snapshot {
-                        Text("슬롯 \(slot) 사용 중 · \(snapshot.mapName) \(snapshot.engine.turn)턴 · 시작하면 덮어써")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.orange)
-                            .lineLimit(2)
-                            .minimumScaleFactor(0.8)
-                            .fixedSize(horizontal: false,
-                                       vertical: true)
-                    } else if slotSummary.errorMessage != nil {
-                        Text("슬롯 \(slot) 저장 파일을 읽을 수 없어")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.orange)
-                            .lineLimit(1)
-                    } else {
-                        Text("슬롯 \(slot) 비어 있음")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
+                    // 슬롯 점유·고정 안내·자동 조정 안내를
+                    // 한 줄로 보여준다(176회차 21번,
+                    // 189회차 21번, 190회차 20번,
+                    // 194회차 21번, 198회차 19번).
+                    // 대비가 낮은 주황·secondary를 밝게
+                    // 바꾼다(191회차 18번, 192회차 17번).
+                    Text(roomInfoStatusText)
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(roomInfoStatusIsWarning
+                            ? Color(red: 1, green: 0.72, blue: 0.35)
+                            : .white.opacity(0.88))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.68)
+                        .frame(height: 14, alignment: .leading)
                 }
                 HStack(spacing: 8) {
                     Spacer()
                     Button("다시만들기") {
+                        // 검색어는 남기고 파티와 정렬만
+                        // 되돌린다(189회차 20번, 198회차 18번).
                         selected = []
-                        searchText = ""
+                        sort = .summonPoint
+                        sortReversed = false
+                        pickBlockReason = ""
                     }
                     .font(.system(size: 16, weight: .heavy))
                     .foregroundStyle(DiceTheme.accent)
@@ -15566,22 +15778,52 @@ struct PartySelectionView: View {
         // 간격·사용량 행을 줄인 몫으로 충당한다.
         let layout = ChessmanTableLayout.forStageWidth(stageWidth)
         return RoomPanel(title: "CHESSMAN INFO") {
-            VStack(alignment: .leading, spacing: 2) {
-                ChessmanTableHeader(layout: layout.listLayout)
+            // 간격·사용량 행을 줄여 패널 여유를 만든다
+            // (197회차 18번).
+            VStack(alignment: .leading, spacing: 1) {
+                ChessmanTableHeader(
+                    layout: layout.listLayout,
+                    activeSort: sort,
+                    sortDescending: sortIsDescending,
+                    onSort: { newSort in
+                        // 같은 열은 방향 전환, 다른 열은
+                        // 기본 방향으로 시작한다
+                        // (189회차 22번, 194회차 17번).
+                        if sort == newSort {
+                            sortReversed.toggle()
+                        } else {
+                            sort = newSort
+                            sortReversed = false
+                        }
+                    })
+                ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 2) {
+                        Color.clear.frame(height: 1)
+                            .id("chessmanListTop")
                         if visibleChessmen.isEmpty {
-                            Text(searchText.isEmpty
-                                 ? "고를 수 있는 체스맨이 없어"
-                                 : "검색 결과가 없어. 이름·초성·어빌리티 이름을 확인해줘")
+                            Text(onlySelectable
+                                 ? "지금 고를 수 있는 체스맨이 없어"
+                                 : (searchText.isEmpty
+                                    ? "고를 수 있는 체스맨이 없어"
+                                    : "검색 결과가 없어. 이름·초성·어빌리티·속성 이름을 확인해줘"))
                                 .font(.system(size: 13, weight: .bold))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.white.opacity(0.88))
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 24)
                         }
                         ForEach(visibleChessmen) { chessman in
                             Button {
-                                toggle(chessman)
+                                // 못 고르는 행도 눌러 이유를
+                                // 본다(191회차 17번).
+                                if selected.contains(chessman)
+                                    || canAdd(chessman) {
+                                    pickBlockReason = ""
+                                    toggle(chessman)
+                                } else {
+                                    pickBlockReason =
+                                        pickBlockText(chessman)
+                                }
                             } label: {
                                 ChessmanTableRow(
                                     chessman: chessman,
@@ -15593,33 +15835,93 @@ struct PartySelectionView: View {
                                     layout: layout.listLayout)
                             }
                             .buttonStyle(.plain)
-                            .disabled(
-                                !selected.contains(chessman)
-                                    && !canAdd(chessman))
+                            .accessibilityHint(
+                                selected.contains(chessman)
+                                    ? "눌러서 파티에서 빼기"
+                                    : (canAdd(chessman)
+                                       ? "눌러서 파티에 넣기"
+                                       : pickBlockText(chessman)))
                         }
                     }
                 }
+                .scrollDismissesKeyboard(.interactively)
                 .frame(height: layout.isWide ? 190 : 187)
+                // 검색·정렬이 바뀌면 맨 위로 돌아간다
+                // (189회차 19번).
+                .onChange(of: searchText) { _ in
+                    proxy.scrollTo("chessmanListTop",
+                                   anchor: .top)
+                }
+                .onChange(of: sort) { _ in
+                    proxy.scrollTo("chessmanListTop",
+                                   anchor: .top)
+                }
+                .onChange(of: sortReversed) { _ in
+                    proxy.scrollTo("chessmanListTop",
+                                   anchor: .top)
+                }
+                .onChange(of: onlySelectable) { _ in
+                    proxy.scrollTo("chessmanListTop",
+                                   anchor: .top)
+                }
+                }
                 HStack(spacing: 10) {
+                    // 분홍·빨강 대비를 높인다(192회차 16번).
                     Text("사용량")
                         .font(.system(size: 16, weight: .heavy))
-                        .foregroundStyle(DiceTheme.pink)
+                        .foregroundStyle(
+                            Color(red: 1, green: 0.62, blue: 0.85))
                     Text("\(totalPoint)/\(effectiveBudget)")
                         .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(
                             totalPoint > effectiveBudget
-                                ? Color.red : Color.white)
+                                ? Color(red: 1, green: 0.65,
+                                        blue: 0.65)
+                                : Color.white)
                         .frame(width: 110, height: 24)
                         .background(RoundedRectangle(cornerRadius: 8)
                             .fill(DiceTheme.panelDark.opacity(0.9)))
                     if totalPoint > effectiveBudget {
                         Text("소환 제한 초과 · \(totalPoint - effectiveBudget) 줄여줘")
                             .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(.red)
+                            .foregroundStyle(
+                                Color(red: 1, green: 0.65,
+                                      blue: 0.65))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    } else if !pickBlockReason.isEmpty {
+                        Text(pickBlockReason)
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(
+                                Color(red: 1, green: 0.72,
+                                      blue: 0.35))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                     }
-                    Spacer()
+                    Spacer(minLength: 0)
+                    // 고를 수 있는 체스맨만 보기
+                    // (199회차 19번).
+                    Button {
+                        onlySelectable.toggle()
+                    } label: {
+                        Text("가능만")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(onlySelectable
+                                ? .black : .white)
+                            .frame(width: 56, height: 24)
+                            .background(RoundedRectangle(
+                                cornerRadius: 8)
+                                .fill(onlySelectable
+                                    ? DiceTheme.accent
+                                    : DiceTheme.panelDark
+                                        .opacity(0.9)))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("고를 수 있는 체스맨만 보기")
+                    .accessibilityAddTraits(
+                        onlySelectable ? .isSelected : [])
                 }
-                .frame(height: 28)
+                .frame(height: 26)
                 SelectedPartyRows(
                     roster: selected,
                     onRemove: { toggle($0) },
@@ -15634,19 +15936,32 @@ struct PartySelectionView: View {
             Spacer()
             if selectingHuman > 0 {
                 // 앞사람 파티로 돌아가 고칠 수 있다(41회차).
+                // 검색어·정렬은 유지한다(195회차 17번).
                 Button("이전 사람") {
-                    // 현재 사람이 고르던 파티를 보관한다.
                     draftRosters[selectingHuman] = selected
+                    setCurrentAvatar(currentAvatarIndex)
                     selectingHuman -= 1
                     selected = humanRosters.removeLast()
-                    searchText = ""
-                    sort = .summonPoint
-                    sortReversed = false
+                    pickBlockReason = ""
+                    roomInfoNotice = ""
                 }
                 .font(.system(size: 20, weight: .heavy))
                 .foregroundStyle(DiceTheme.accent)
+                .frame(height: 40)
+                .padding(.horizontal, 10)
+                .contentShape(Rectangle().inset(by: -6))
                 .buttonStyle(.plain)
             }
+            // START가 막힌 이유를 적는다(190회차 21번).
+            Text(isValid ? ""
+                 : (selected.isEmpty
+                    ? "체스맨을 골라줘"
+                    : "소환 제한 초과"))
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(
+                    Color(red: 1, green: 0.72, blue: 0.35))
+                .lineLimit(1)
+                .frame(width: 130, alignment: .trailing)
             Button {
                 guard isValid else { return }
                 if selectingHuman + 1 < humanCount {
@@ -15654,11 +15969,13 @@ struct PartySelectionView: View {
                     // 플레이어끼리는 같은 체스맨을 중복
                     // 선택할 수 있다.
                     humanRosters.append(selected)
+                    // 아바타를 확정해 뒷사람 기본값이
+                    // 밀리지 않게 한다(199회차 20번).
+                    setCurrentAvatar(currentAvatarIndex)
                     selectingHuman += 1
                     selected = draftRosters[selectingHuman] ?? []
-                    searchText = ""
-                    sort = .summonPoint
-                    sortReversed = false
+                    pickBlockReason = ""
+                    roomInfoNotice = ""
                 } else {
                     // 전원 파티가 현재 예산을 만족할 때만
                     // 시작하고 화면을 닫는다(41회차).
@@ -15722,17 +16039,18 @@ struct PartySelectionView: View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(selected.isEmpty
-                     ? "플레이어 \(selectingHuman + 1) 체스맨을 골라줘. 첫 번째가 리더야."
-                     : "플레이어 \(selectingHuman + 1) 선택 \(selected.count)/\(PartyRules.maxRoster)명 · \(selected.map(\.name).joined(separator: ", "))")
+                     ? "플레이어 \(selectingHuman + 1) 체스맨을 골라줘. 첫 번째가 리더, 마지막이 어빌리티 타일 판정자야. 목록 행은 넣기·빼기, 선택 행은 리더 지정이야."
+                     : "플레이어 \(selectingHuman + 1) 선택 \(selected.count)/\(PartyRules.maxRoster)명 · 리더 \(selected.first?.name ?? "") · 판정자 \(selected.last?.name ?? "") · \(selected.map(\.name).joined(separator: ", "))")
                     .font(.system(size: 14))
                     .foregroundStyle(.black)
                     .lineLimit(2)
-                    .minimumScaleFactor(0.85)
+                    .minimumScaleFactor(0.75)
                 if !selected.isEmpty {
                     // 고른 체스맨 초상(CHM2X 2x 우선)을
                     // 원본 비율로 보여준다(47회차).
                     HStack(spacing: 6) {
-                        ForEach(selected) { chessman in
+                        ForEach(Array(selected.enumerated()),
+                                id: \.element.id) { index, chessman in
                             Group {
                                 if let portrait = store
                                     .chessmanPortrait(chessman) {
@@ -15748,43 +16066,99 @@ struct PartySelectionView: View {
                             }
                             .frame(width: 22, height: 26)
                             .clipped()
+                            .overlay(alignment: .topLeading) {
+                                if index == 0 {
+                                    Text("★")
+                                        .font(.system(size: 10,
+                                                      weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .shadow(color: .black,
+                                                radius: 1)
+                                }
+                            }
+                            .overlay(alignment: .bottomTrailing) {
+                                if index == selected.count - 1 {
+                                    Text("판정")
+                                        .font(.system(size: 7,
+                                                      weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 2)
+                                        .background(
+                                            DiceTheme.pink,
+                                            in: RoundedRectangle(
+                                                cornerRadius: 2))
+                                }
+                            }
+                            .accessibilityLabel(
+                                "\(chessman.name)\(index == 0 ? ", 리더" : "")\(index == selected.count - 1 ? ", 어빌리티 타일 판정자" : "")")
                         }
                         Spacer(minLength: 0)
                     }
                     .frame(height: 26)
                 }
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     TextField("이름·어빌리티 검색",
                               text: $searchText)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 14))
-                    if !searchText.isEmpty {
-                        Button {
-                            searchText = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .frame(width: 28, height: 28)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("검색어 지우기")
+                        .foregroundStyle(.black)
+                        .autocorrectionDisabled(true)
+                        .textInputAutocapitalization(.never)
+                        .focused($searchFocused)
+                        .submitLabel(.search)
+                    // 결과 개수를 보여준다(192회차 20번).
+                    Text("\(visibleChessmen.count)명")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.black)
+                        .frame(width: 40)
+                    // 지우기 자리를 항상 비워 폭이 튀지
+                    // 않게 한다(194회차 16번). 아이콘은
+                    // 흰 박스 위에서 보이게 어둡게 한다
+                    // (193회차 19번).
+                    Button {
+                        searchText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(
+                                Color(white: 0.35))
+                            .frame(width: 36, height: 36)
+                            .contentShape(
+                                Rectangle().inset(by: -4))
                     }
+                    .buttonStyle(.plain)
+                    .opacity(searchText.isEmpty ? 0 : 1)
+                    .disabled(searchText.isEmpty)
+                    .accessibilityLabel("검색어 지우기")
+                    .accessibilityHidden(searchText.isEmpty)
+                    // 정렬 라벨을 보이게 한다(199회차 22번).
+                    Text("정렬")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.black)
                     Picker("정렬", selection: $sort) {
                         ForEach(SortOrder.allCases, id: \.self) {
                             Text($0.rawValue).tag($0)
                         }
                     }
                     .pickerStyle(.menu)
-                    .frame(width: 104)
+                    .frame(width: 88)
                     .controlSize(.small)
+                    .foregroundStyle(.black)
+                    .tint(.black)
+                    .onChange(of: sort) { _ in
+                        // 기준을 바꾸면 기본 방향으로
+                        // 되돌린다(194회차 17번).
+                        sortReversed = false
+                    }
                     Button {
                         sortReversed.toggle()
                     } label: {
                         Image(systemName: sortIsDescending
                               ? "arrow.down" : "arrow.up")
                             .font(.system(size: 12, weight: .bold))
-                            .frame(width: 28, height: 28)
-                            .contentShape(Rectangle())
+                            .foregroundStyle(.black)
+                            .frame(width: 36, height: 36)
+                            .contentShape(
+                                Rectangle().inset(by: -4))
                     }
                     .buttonStyle(.bordered)
                     .accessibilityLabel("정렬 방향 전환")
@@ -15801,23 +16175,22 @@ struct PartySelectionView: View {
             .overlay(RoundedRectangle(cornerRadius: 6)
                 .stroke(DiceTheme.panelLight, lineWidth: 1.5))
             VStack(alignment: .leading, spacing: 4) {
-                Text(humanCount > 1
+                Text((humanCount > 1
                      ? "플레이어 \(selectingHuman + 1) 아바타"
                      : "내 아바타")
+                     + " · \(ArchiveStore.avatarEntries.count)종 중 \(currentAvatarIndex + 1)번")
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(.black)
                 ScrollViewReader { proxy in
-                ScrollView(.horizontal, showsIndicators: false) {
+                ScrollView(.horizontal, showsIndicators: true) {
                     HStack(spacing: 6) {
                         ForEach(
                             Array(ArchiveStore.avatarEntries.indices),
                             id: \.self) { index in
                             Button {
+                                // 눌러도 목록을 움직이지 않는다
+                                // (198회차 20번).
                                 setCurrentAvatar(index)
-                                withAnimation {
-                                    proxy.scrollTo(index,
-                                                   anchor: .center)
-                                }
                             } label: {
                                 Group {
                                     if let avatar = store.avatarImage(
@@ -15834,7 +16207,9 @@ struct PartySelectionView: View {
                                             .fill(DiceTheme.panel)
                                     }
                                 }
-                                .frame(width: 44, height: 54)
+                                .frame(width: 50, height: 58)
+                                .contentShape(
+                                    Rectangle().inset(by: -3))
                                 .clipped()
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 4)
@@ -15851,9 +16226,10 @@ struct PartySelectionView: View {
                             .opacity(avatarsUsedByOthers.contains(index)
                                      ? 0.35 : 1)
                             .disabled(avatarsUsedByOthers.contains(index))
-                            .accessibilityLabel(avatarsUsedByOthers.contains(index)
-                                ? "아바타 \(index + 1), 다른 사람이 선택함"
-                                : "아바타 \(index + 1)")
+                            .accessibilityLabel(
+                                avatarOwners[index].map {
+                                    "아바타 \(index + 1), \(ArchiveStore.avatarEntries.count)종 중 \(index + 1)번째, 플레이어 \($0 + 1)이 선택함"
+                                } ?? "아바타 \(index + 1), \(ArchiveStore.avatarEntries.count)종 중 \(index + 1)번째\(currentAvatarIndex == index ? ", 현재 선택" : "")")
                             .accessibilityAddTraits(
                                 currentAvatarIndex == index
                                     ? .isSelected : [])
@@ -15886,6 +16262,56 @@ struct PartySelectionView: View {
         .frame(width: stageWidth, height: 100)
     }
 
+    private static func compact(_ text: String) -> String {
+        text.lowercased().filter { !$0.isWhitespace }
+    }
+
+    private static func attributeSearchNames(
+        _ attribute: ChessmanAttribute) -> [String] {
+        switch attribute {
+        case .sword: return ["검", "sword", "소드"]
+        case .wand: return ["완드", "wand", "지팡이"]
+        case .cup: return ["컵", "cup"]
+        case .disk: return ["디스크", "disk", "원반"]
+        case .none: return ["없음", "none"]
+        }
+    }
+
+    // 완성 글자와 초성이 섞인 검색어를 이름 부분 문자열과
+    // 글자 단위로 대조한다(189회차 18번).
+    private static func matchesSearch(name: String,
+                                      query: String) -> Bool {
+        let nameChars = Array(compact(name))
+        let queryChars = Array(query)
+        guard !queryChars.isEmpty else { return true }
+        guard queryChars.count <= nameChars.count else {
+            return false
+        }
+        let choseong: Set<Character> = [
+            "ㄱ", "ㄲ", "ㄴ", "ㄷ", "ㄸ", "ㄹ", "ㅁ", "ㅂ",
+            "ㅃ", "ㅅ", "ㅆ", "ㅇ", "ㅈ", "ㅉ", "ㅊ", "ㅋ",
+            "ㅌ", "ㅍ", "ㅎ"]
+        for start in 0...(nameChars.count - queryChars.count) {
+            var matched = true
+            for offset in queryChars.indices {
+                let queryChar = queryChars[offset]
+                let nameChar = nameChars[start + offset]
+                if choseong.contains(queryChar) {
+                    if initials(of: String(nameChar))
+                        != String(queryChar) {
+                        matched = false
+                        break
+                    }
+                } else if queryChar != nameChar {
+                    matched = false
+                    break
+                }
+            }
+            if matched { return true }
+        }
+        return false
+    }
+
     private static func initials(of name: String) -> String {
         let table: [Character] = [
             "ㄱ", "ㄲ", "ㄴ", "ㄷ", "ㄸ", "ㄹ", "ㅁ", "ㅂ",
@@ -15902,6 +16328,13 @@ struct PartySelectionView: View {
             }
         }
         return result
+    }
+
+    private func pickBlockText(_ chessman: Chessman) -> String {
+        if selected.count >= PartyRules.maxRoster {
+            return "\(chessman.name)은 못 골라 — 파티 \(PartyRules.maxRoster)명이 가득해"
+        }
+        return "\(chessman.name)은 못 골라 — 남은 소환 \(effectiveBudget - totalPoint), 필요 \(chessman.summonPoint)"
     }
 
     private func canAdd(_ chessman: Chessman) -> Bool {

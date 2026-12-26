@@ -44,8 +44,7 @@ def main():
     # 발키리 만충 가치, 합류 즉시 전투 기대값, 손패 카탈로그 대조,
     # 종료 칸 주차 거부(이미 충족 항목 유지).
     has("!destructUnit\n                                                .hasPeace",
-        "foePeaceRemaining <= 1",
-        "foePeaceRemaining <= 2",
+        "peaceRemaining > 1",
         "canReachCell(\n                                                    from: foe.position,",
         "valkyrieBenefits(",
         "func sideExpectation(owner: Int, unit: UnitState,",
@@ -152,7 +151,7 @@ def main():
         "effect.magnitude == 0\n                            || effect.sourceMemberID",
         "조우 건너뛰기 키는 무효화 직후 같은 칸·같은",
         "$0.ability == .teleport",
-        "let bothFixedLong: Bool =")
+        "재굴림은 양쪽 고정이 지속 내내 유지될")
 
     # 후속 처리 새 필드와 구버전 디코딩 기본값.
     has("case retreat(player: Int, remainingSteps: Int,\n                     voluntary: Bool)",

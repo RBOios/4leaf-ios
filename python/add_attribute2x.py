@@ -25,6 +25,7 @@ from pack_dice import (assert_2x_matches_original,
                        split_force_flag,  # noqa: E402
                        check_zip_limits, pack, prune_prefix,
                        read_4lpk, read_zip_entry,
+                       normalize_png_bytes,
                        replacement_summary, validate_gif,
                        validate_png)
 from sprite_decode import decode_frame, parse_sprites  # noqa: E402
@@ -157,7 +158,9 @@ def main():
                 data, original_image,
                 entry_format.format(frame))
             seen[index].add(frame)
-            items[entry_format.format(frame)] = data
+            # 다른 2배 도구와 같은 PNG 정규화(197-14).
+            items[entry_format.format(frame)] = \
+                normalize_png_bytes(data)
             added += 1
     expected_seen = [pattern[2] for pattern in PATTERNS]
     assert added == 14 and seen == expected_seen, (added, seen)

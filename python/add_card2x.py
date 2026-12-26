@@ -116,8 +116,12 @@ def main():
                     or Path(name).name.startswith("._"):
                 continue
             card_id, frame = parse_card2x_name(name)
-            assert card_id in EXPECTED_CARD_IDS \
-                and card_id != "0032", \
+            # 보관 zip에 든 미출시 오딘 0032는 넣지
+            # 않고 건너뛴다(194-13). 잔류 2배본은
+            # 아래 prune이 지운다.
+            if card_id == "0032":
+                continue
+            assert card_id in EXPECTED_CARD_IDS, \
                 f"카드풀 밖 ID: {name}"
             assert (card_id, frame) not in seen, (
                 f"중복 항목: {name}")

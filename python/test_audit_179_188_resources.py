@@ -62,13 +62,14 @@ def test_source_and_docs():
     assert "원본 SND 92개 파형" in sound
     assert "전 SND 92개" not in sound
     # 186-9 전투곡 게인, 186-14 02 끝 무음, 187-10 00 페이드
-    assert '"MIDI/04.mid" ? 1.46' in sound
-    assert '"MIDI/02.mid": 155.887' in sound
+    # 189-12·196-9로 게인 곡선·트림이 바뀌었다.
+    assert "ratio * 1.314" in sound
+    assert '"MIDI/02.mid": 156.95' in sound
     assert "scheduleBGMFadeOut" in sound
     assert "setVolume(0, fadeDuration: 0.8)" in sound
     # 187-9 카드, 188-13 칼 효과음 게인
-    assert '"SND/3001.snd" ? 3.0' in sound
-    assert '"SND/313.snd"' in sound and "2.0 : 1.0" in sound
+    assert '"3001.snd": 3.0' in sound
+    assert '"313.snd": 2.0' in sound
     assert "static func amplified" in sound
     # 188-15 메뉴곡 03 제외 보드 배정
     assert '"MIDI/05.mid", "MIDI/00.mid"]' in sound

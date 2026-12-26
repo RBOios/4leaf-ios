@@ -39,6 +39,16 @@ UI2X_MAP = {
     "selector": ("IMG/selector.bmp",
                  "UI2X/selector.png"),
     "topbar": ("IMG/topbar.bmp", "UI2X/topbar.png"),
+    # 실사용인데 2배본이 없던 3종(199-9). 입력이
+    # 오면 넣고, 없어도 기존 9장 재현은 된다.
+    "dialog": ("IMG/dialog.bmp", "UI2X/dialog.png"),
+    "okcancelbut": ("IMG/okcancelbut.bmp",
+                    "UI2X/okcancelbut.png"),
+    "stats": ("IMG/stats.bmp", "UI2X/stats.png"),
+}
+REQUIRED_UI2X = {
+    "abilityBar", "avatarBack", "chatwnd", "columnTop",
+    "menu", "minimap", "Panel", "selector", "topbar",
 }
 
 
@@ -119,10 +129,13 @@ def main():
             assert_2x_matches_original(
                 data, original, entry)
             items[entry] = data
-    assert seen == set(UI2X_MAP), seen
-    removed = prune_prefix(
-        items, "UI2X/",
-        {entry for _orig, entry in UI2X_MAP.values()})
+    assert REQUIRED_UI2X <= seen <= set(UI2X_MAP), seen
+    # 입력에 없던 선택 3종은 기존 항목을 지우지
+    # 않는다(199-9).
+    keep = {UI2X_MAP[key][1] for key in seen}
+    keep |= {entry for entry in items
+             if entry.startswith("UI2X/")}
+    removed = prune_prefix(items, "UI2X/", keep)
     if removed:
         print(f"잔류 {len(removed)}개 제거: {removed}")
     items = dict(sorted(items.items()))

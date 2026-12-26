@@ -41,8 +41,23 @@ final class SoundManager: NSObject, ObservableObject {
             let clean = Self.sanitizedVolume(musicVolume)
             if clean != musicVolume { musicVolume = clean }
             UserDefaults.standard.set(clean, forKey: "musicVolume")
-            bgmPlayer?.volume = Self.bgmVolume(
-                musicVolume, entry: playingBGMEntry)
+            // 페이드 중 슬라이더 조작이 페이드를 덮지
+            // 않게 한다(194-10). 페이드아웃(목표 0)은
+            // 그대로 두고, 페이드인은 새 목표로 잇는다.
+            if let endsAt = bgmFadeEndsAt, endsAt > Date(),
+               let player = bgmPlayer {
+                if let target = bgmFadeTarget, target > 0 {
+                    let newTarget = Self.bgmVolume(
+                        musicVolume, entry: playingBGMEntry)
+                    bgmFadeTarget = newTarget
+                    player.setVolume(
+                        newTarget,
+                        fadeDuration: endsAt.timeIntervalSinceNow)
+                }
+            } else {
+                bgmPlayer?.volume = Self.bgmVolume(
+                    musicVolume, entry: playingBGMEntry)
+            }
         }
     }
     @Published var soundVolume: Double {
@@ -73,8 +88,18 @@ final class SoundManager: NSObject, ObservableObject {
     private static func bgmVolume(
         _ value: Double, entry: String?
     ) -> Float {
-        let gain: Float = entry == "MIDI/04.mid" ? 1.46 : 1
-        return min(1, bgmVolume(value) * gain)
+        guard entry == "MIDI/04.mid" else {
+            return bgmVolume(value)
+        }
+        // 전투곡 게인 1.46배를 그대로 곱하면 볼륨
+        // 8~10이 전부 1.0으로 포화된다(189-12).
+        // 기본값 5에서 0.657(기존과 동일)을 유지하고
+        // 10에서 1.0에 닿는 꺾은선으로 단계마다
+        // 음량이 달라지게 한다.
+        let ratio = sanitizedVolume(value) / 10
+        return Float(ratio <= 0.5
+            ? ratio * 1.314
+            : 0.657 + (ratio - 0.5) * 0.686)
     }
 
     private static func effectScale(_ value: Double) -> Float {
@@ -129,6 +154,9 @@ final class SoundManager: NSObject, ObservableObject {
     private var bgmResumeEntry: String?
     private var bgmResumePosition: TimeInterval = 0
     private var bgmLoopTask: Task<Void, Never>?
+    private var bgmFadeTask: Task<Void, Never>?
+    private var bgmFadeTarget: Float?
+    private var bgmFadeEndsAt: Date?
     private var bgmRenderTask: Task<Void, Never>?
     // 캐시된 BGM 중 MP3 렌더링본인 항목. 전투곡 반복 시작점은
     // 04번 MP3 기준이라 MIDI 신스 폴백에는 적용하지 않는다.
@@ -327,18 +355,40 @@ final class SoundManager: NSObject, ObservableObject {
             return nil
         }
         // 유독 작은 고정·커스텀 효과음 게인(187-9,
-        // 188-13). 카드 3001은 mean -34.4dB라 3배
-        // (+9.5dB, 피크 -18.9->-9.4dB), 살라딘2(C) 칼
-        // 313·314는 RMS -25.69dBFS라 2배(+6dB)로 다른
-        // 커스텀 효과음(-19.68~-17.83dBFS)에 맞춘다.
+        // 188-13, 190-12, 191-14, 197-9, 198-9·10).
+        // 카드 3001은 mean -34.4dB라 3배, 살라딘2(C)
+        // 칼 313·314는 2배, 분기 2171(mean -26.8dB)은
+        // 1.8배, 타일 0059(mean -23.2dB)는 1.6배,
+        // 공격 2185(RMS -29.93dBFS)는 2.5배, 2197은
+        // 1.5배, 이펙트 첫 소리 2182는 1.4배로 맞춘다.
         // 플레이어 볼륨 상한 1로는 못 올리는 몫이라
         // PCM 샘플 자체를 키운다(클램프 포함).
-        let gain: Float = entry == "SND/3001.snd" ? 3.0
-            : (entry == "SND/313.snd"
-               || entry == "SND/314.snd") ? 2.0 : 1.0
-        let wav = gain == 1
+        let gains: [String: Float] = [
+            "3001.snd": 3.0, "313.snd": 2.0,
+            "314.snd": 2.0, "2171.snd": 1.8,
+            "0059.snd": 1.6, "2185.snd": 2.5,
+            "2197.snd": 1.5, "2182.snd": 1.4,
+        ]
+        let base = entry.split(separator: "/").last
+            .map(String.init) ?? entry
+        let gain = gains[base] ?? 1.0
+        var wav = gain == 1
             ? converted
             : WavConverter.amplified(converted, gain: gain)
+        // 머리·꼬리 무음 트림(197-15, 199-11,
+        // 200-13). 칼 넣기 314는 뽑기보다 36ms 늦게,
+        // 마장기 2163은 31.7ms 늦게 들리고 GOAL
+        // 2157은 꼬리 무음 352ms가 길다.
+        let trims: [String: (head: Double, tail: Double)] = [
+            "314.snd": (0.036, 0),
+            "2163.snd": (0.032, 0),
+            "2157.snd": (0, 0.352),
+        ]
+        if let trim = trims[base] {
+            wav = WavConverter.trimmedSilence(
+                wav, headSeconds: trim.head,
+                tailSeconds: trim.tail)
+        }
         // 32MB 넘는 단일 효과음도 캐시해 재생마다
         // 재해제하지 않는다(130회차 11번).
         if wav.count <= 64 * 1024 * 1024 {
@@ -446,7 +496,12 @@ final class SoundManager: NSObject, ObservableObject {
             // (81회차).
             if let entry = Self.effectEntry(for: cue),
                let duration = effectDuration(entry) {
-                delay += min(0.5, max(0.12, duration))
+                // 긴 효과음 뒤 간격을 0.5초로 자르면
+                // 다음 소리와 크게 겹친다(195-15).
+                // 길이의 60%를 최대 1.5초까지 둔다.
+                delay += max(
+                    min(0.5, max(0.12, duration)),
+                    min(1.5, duration * 0.6))
             }
         }
     }
@@ -489,7 +544,10 @@ final class SoundManager: NSObject, ObservableObject {
 
     private static func effectVolume(for cue: SoundCue) -> Float {
         switch cue {
-        case .blessing, .goal, .ability, .lose: return 0.55
+        case .blessing, .goal: return 0.55
+        // 어빌리티·패배는 축복보다 3.5dB 작아
+        // 0.55에서 0.82로 올린다(192-14).
+        case .ability, .lose: return 0.82
         case .battle, .join, .warp: return 0.8
         case .dice: return 1.0
         default: return 0.9
@@ -688,6 +746,10 @@ final class SoundManager: NSObject, ObservableObject {
             // 급격히 반복돼(187-10) 끝 페이드아웃 뒤
             // 처음부터 페이드인으로 잇는다.
             "MIDI/00.mid": 0,
+            // 01·05도 끝 페이드아웃 뒤 처음부터
+            // 페이드인으로 잇는다(193-14, 194-15).
+            "MIDI/01.mid": 0,
+            "MIDI/05.mid": 0,
         ]
         let newLoopStart: TimeInterval?
         if bgmMP3Entries.contains(entry),
@@ -736,15 +798,17 @@ final class SoundManager: NSObject, ObservableObject {
     }
 
     // 끝 무음 구간 앞에서 처음으로 되돌려 반복한다.
-    // 패배곡 06은 65.83초부터 끝까지 무음이고, 보드곡
-    // 02는 155.887~155.997초가 무음이라 매 루프
-    // 0.109초 간격이 생긴다(186-14).
+    // 패배곡 06은 65.83초부터 끝까지 무음이다. 보드곡
+    // 02는 156.0초에 마지막 타격이 다시 나와
+    // 156.9초까지 감쇠하므로, 옛 트림 155.887초가
+    // 그 타격을 잘라내던 것을 156.95초로 늦춘다
+    // (186-14, 196-9).
     private func scheduleBGMLoopTrim(
         player: AVAudioPlayer, entry: String
     ) {
         let trimPoints: [String: TimeInterval] = [
             "MIDI/06.mid": 65.83,
-            "MIDI/02.mid": 155.887,
+            "MIDI/02.mid": 156.95,
         ]
         guard let trim = trimPoints[entry] else { return }
         // 실제로 재생 중일 때만 반복을 예약한다(104회차).
@@ -770,6 +834,13 @@ final class SoundManager: NSObject, ObservableObject {
                 return
             }
             current.currentTime = 0
+            // 패배곡 06은 트림 경계 음량 점프가 커서
+            // 페이드아웃 뒤 페이드인으로 잇는다
+            // (195-12). 02는 마지막 타격 감쇠를
+            // 그대로 둔다.
+            if entry == "MIDI/06.mid" {
+                current.volume = 0
+            }
             // 재시작 실패 시 제한적으로 다시 시도한다
             // (105회차).
             var started = false
@@ -778,27 +849,50 @@ final class SoundManager: NSObject, ObservableObject {
                     && current.play()
             }
             if started {
+                if entry == "MIDI/06.mid" {
+                    let target = Self.bgmVolume(
+                        self.musicVolume, entry: entry)
+                    self.bgmFadeTarget = target
+                    self.bgmFadeEndsAt =
+                        Date().addingTimeInterval(0.8)
+                    current.setVolume(
+                        target, fadeDuration: 0.8)
+                    self.scheduleBGMFadeOut(
+                        player: current, entry: entry)
+                }
                 self.scheduleBGMLoopTrim(
                     player: current, entry: entry)
             }
         }
     }
 
-    // 보드곡 00 끝 페이드아웃 예약(187-10). 마지막
-    // 100ms RMS -14.6dBFS에서 첫 100ms -25.8dBFS로
-    // 떨어지는 절단을 0.8초 페이드로 잇는다. 재시작
-    // 쪽(restartBGMFromLoopStart)이 페이드인한다.
+    // 반복 경계 페이드아웃 예약(187-10, 193-14,
+    // 194-9·15, 195-12, 196-10). 00·01·03·04·05는
+    // 곡 끝, 패배곡 06은 트림 지점 65.83초 앞에서
+    // 0.8초 페이드로 줄이고 재시작 쪽이 페이드인한다.
+    // 02는 마지막 타격 감쇠가 자연스러워 제외한다.
     private func scheduleBGMFadeOut(
         player: AVAudioPlayer, entry: String
     ) {
-        guard entry == "MIDI/00.mid",
-              bgmMP3Entries.contains(entry),
-              player.isPlaying, player.duration > 2
+        let end: TimeInterval
+        switch entry {
+        case "MIDI/00.mid", "MIDI/01.mid", "MIDI/03.mid",
+             "MIDI/04.mid", "MIDI/05.mid":
+            end = player.duration
+        case "MIDI/06.mid":
+            end = 65.83
+        default:
+            return
+        }
+        guard bgmMP3Entries.contains(entry),
+              player.isPlaying, end > 2,
+              player.currentTime < end - 0.4
         else { return }
         let playerID = ObjectIdentifier(player)
-        let fadeStart = player.duration - 0.8
+        let fadeStart = end - 0.8
         let remaining = max(0.1, fadeStart - player.currentTime)
-        bgmLoopTask = Task { [weak self] in
+        bgmFadeTask?.cancel()
+        bgmFadeTask = Task { [weak self] in
             try? await Task.sleep(
                 nanoseconds: UInt64(remaining * 1_000_000_000))
             guard let self, !Task.isCancelled,
@@ -812,6 +906,9 @@ final class SoundManager: NSObject, ObservableObject {
                     player: current, entry: entry)
                 return
             }
+            self.bgmFadeTarget = 0
+            self.bgmFadeEndsAt =
+                Date().addingTimeInterval(0.8)
             current.setVolume(0, fadeDuration: 0.8)
         }
     }
@@ -837,17 +934,22 @@ final class SoundManager: NSObject, ObservableObject {
               let loopStart = bgmLoopStart,
               player.duration > loopStart else { return }
         player.currentTime = loopStart
-        if playingBGMEntry == "MIDI/00.mid" {
+        if let entry = playingBGMEntry,
+           ["MIDI/00.mid", "MIDI/01.mid", "MIDI/03.mid",
+            "MIDI/04.mid", "MIDI/05.mid"].contains(entry) {
             // 끝 페이드아웃으로 0이 된 볼륨을 도입부에
-            // 맞춰 서서히 되돌린다(187-10).
+            // 맞춰 서서히 되돌린다(187-10, 193-14,
+            // 194-9·15, 196-10).
             player.volume = 0
             if player.prepareToPlay(), player.play() {
-                player.setVolume(
-                    Self.bgmVolume(
-                        musicVolume, entry: playingBGMEntry),
-                    fadeDuration: 0.8)
+                let target = Self.bgmVolume(
+                    musicVolume, entry: entry)
+                bgmFadeTarget = target
+                bgmFadeEndsAt =
+                    Date().addingTimeInterval(0.8)
+                player.setVolume(target, fadeDuration: 0.8)
                 scheduleBGMFadeOut(
-                    player: player, entry: "MIDI/00.mid")
+                    player: player, entry: entry)
                 return
             }
         } else if player.prepareToPlay(), player.play() {
@@ -980,6 +1082,10 @@ final class SoundManager: NSObject, ObservableObject {
         bgmRenderTask = nil
         bgmLoopTask?.cancel()
         bgmLoopTask = nil
+        bgmFadeTask?.cancel()
+        bgmFadeTask = nil
+        bgmFadeTarget = nil
+        bgmFadeEndsAt = nil
         if preserveResume, let player = bgmPlayer {
             bgmResumeEntry = playingBGMEntry
             bgmResumePosition = player.currentTime
@@ -1057,6 +1163,80 @@ enum WavConverter {
                     bytes[index + 1] = UInt8(value >> 8)
                     index += 2
                 }
+                return Data(bytes)
+            }
+            pos = body + size + (size & 1)
+        }
+        return wav
+    }
+
+    // PCM16 WAV 머리·꼬리 무음을 잘라낸다(197-15,
+    // 199-11, 200-13). 구조를 못 읽으면 원본 그대로.
+    static func trimmedSilence(
+        _ wav: Data, headSeconds: Double,
+        tailSeconds: Double
+    ) -> Data {
+        var bytes = [UInt8](wav)
+        guard bytes.count >= 44,
+              Array(bytes[0..<4]) == Array("RIFF".utf8),
+              Array(bytes[8..<12]) == Array("WAVE".utf8)
+        else { return wav }
+        func u32(_ offset: Int) -> Int {
+            Int(bytes[offset])
+                | Int(bytes[offset + 1]) << 8
+                | Int(bytes[offset + 2]) << 16
+                | Int(bytes[offset + 3]) << 24
+        }
+        func putU32(_ offset: Int, _ value: Int) {
+            for i in 0..<4 {
+                bytes[offset + i] =
+                    UInt8((value >> (8 * i)) & 0xFF)
+            }
+        }
+        var pos = 12
+        var channels = 0
+        var rate = 0
+        var isPCM16 = false
+        while pos + 8 <= bytes.count {
+            let kind = Array(bytes[pos..<(pos + 4)])
+            let size = u32(pos + 4)
+            let body = pos + 8
+            guard body + size <= bytes.count else {
+                return wav
+            }
+            if kind == Array("fmt ".utf8), size >= 16 {
+                let format = Int(bytes[body])
+                    | Int(bytes[body + 1]) << 8
+                channels = Int(bytes[body + 2])
+                    | Int(bytes[body + 3]) << 8
+                rate = u32(body + 4)
+                let bits = Int(bytes[body + 14])
+                    | Int(bytes[body + 15]) << 8
+                isPCM16 = format == 1 && bits == 16
+            } else if kind == Array("data".utf8) {
+                guard isPCM16, channels > 0, rate > 0
+                else { return wav }
+                let frameBytes = channels * 2
+                let frames = size / frameBytes
+                let head = min(
+                    frames,
+                    Int(headSeconds * Double(rate)))
+                let tail = min(
+                    frames - head,
+                    Int(tailSeconds * Double(rate)))
+                guard head + tail > 0,
+                      frames - head - tail > 0
+                else { return wav }
+                let newSize =
+                    (frames - head - tail) * frameBytes
+                let kept = Array(bytes[
+                    (body + head * frameBytes)
+                        ..< (body + head * frameBytes
+                            + newSize)])
+                bytes.replaceSubrange(
+                    body..<(body + size), with: kept)
+                putU32(pos + 4, newSize)
+                putU32(4, bytes.count - 8)
                 return Data(bytes)
             }
             pos = body + size + (size & 1)
