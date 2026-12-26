@@ -5269,7 +5269,9 @@ struct RoomLobbyView: View {
         .navigationDestination(isPresented: $navigateToGame) {
             if let setup = session.setup,
                let info = store.maps.first(where: { $0.id == setup.mapID }) {
-                BoardView(info: info, room: session, roomSetup: setup)
+                BoardView(info: info, room: session,
+                          roomSetup: setup,
+                          onExit: { navigateToGame = false })
             }
         }
         // 방 대전 파티는 별도 화면을 띄우지 않는다. 원본
