@@ -192,7 +192,11 @@ def test_synthetic():
         "설명", "...", "둘째", "셋째"], maps
 
     # 194-12 시라노 zip 폴더 항목 건너뜀.
-    from add_cyrano import load_frames
+    try:
+        from add_cyrano import load_frames
+    except SystemExit:
+        print("PIL 없음: 시라노 프레임 검사 건너뜀")
+        return
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
         archive.writestr("공격 모션/", "")
