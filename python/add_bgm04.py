@@ -20,14 +20,26 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 from pack_dice import (assert_out_path_available,  # noqa: E402
                        is_same_file, pack, read_4lpk,
-                       validate_mp3)
+                       validate_mp3,
+                       validate_required_items)
 
 ENTRY = "MIDI/04.mp3"
+# 수정본 정체성(179-9). DICE_DATA.md가 정한 현재
+# 전투곡 수정본이며, 원본 04.mp3(627,693바이트)나
+# 다른 곡을 넣으면 거부한다. 수정본을 새로 만들면
+# 이 값과 문서를 함께 갱신해야 한다.
+EXPECTED_SIZE = 1_883_368
+EXPECTED_MD5 = "0036e87ae5f0166aa423f3e497206d4b"
 
 
 def replace_bgm04(items, data):
     """검증한 수정본으로 MIDI/04.mp3를 교체한다."""
     validate_mp3(data, ENTRY)
+    assert len(data) == EXPECTED_SIZE and \
+        hashlib.md5(data).hexdigest() == EXPECTED_MD5, \
+        (f"{ENTRY} 수정본 정체성 불일치: {len(data)}바이트 "
+         f"MD5 {hashlib.md5(data).hexdigest()} "
+         f"(기대 {EXPECTED_SIZE}바이트 {EXPECTED_MD5})")
     assert ENTRY in items, f"{ENTRY} 항목이 pak에 없음"
     before = items[ENTRY]
     items[ENTRY] = data
@@ -55,6 +67,8 @@ def main():
         print(f"{ENTRY}: 이미 같은 수정본이다 "
               f"({len(data)} bytes)")
     items = dict(sorted(items.items()))
+    # 무효 입력 pak을 성공으로 출력하지 않는다(179-15).
+    validate_required_items(items)
     total = pack(items, Path(args.out))
     assert read_4lpk(Path(args.out)) == items
     digest = hashlib.md5(Path(args.out).read_bytes()).hexdigest()

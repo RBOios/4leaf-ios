@@ -184,7 +184,7 @@ def assert_2x_matches_original(png_data, original, label):
 
     original은 PIL RGBA 이미지다. PNG를 원본 크기로 줄여
     알파 마스크 안 RGB 평균 오차와 마스크 면적비를 본다.
-    현재 pak 2배본 172장의 평균 오차는 최대 약 9.5,
+    현재 pak PNG 215장의 평균 오차는 최대 약 9.5,
     같은 치수끼리 내용을 바꾸면 대부분 18을 넘거나
     마스크 면적비가 크게 어긋난다.
     """
@@ -217,6 +217,36 @@ def assert_2x_matches_original(png_data, original, label):
         assert 0.5 <= ratio <= 2.0, \
             f"{label}: 알파 마스크 면적비 {ratio:.2f}"
 
+
+
+def normalize_png_bytes(data, opaque_to_rgb=False):
+    """2배 PNG를 무손실 정규화한다(187-11·13·14, 188-9·14).
+
+    Pillow optimize 재인코딩으로 잉여 바이트를 줄이고,
+    완전 투명 픽셀의 RGB 잔류를 0으로 지우며, sRGB 등
+    보조 청크를 떼어 세트별 렌더링 의도 차이를 없앤다.
+    opaque_to_rgb면 전부 불투명한 이미지를 RGB로 담아
+    알파 채널 비용을 없앤다. 픽셀(투명 RGB 제외)은
+    그대로다.
+    """
+    import io as _io
+    from PIL import Image
+    with Image.open(_io.BytesIO(data)) as opened:
+        assert opened.format == "PNG", opened.format
+        image = opened.convert("RGBA")
+    raw = bytearray(image.tobytes())
+    opaque = True
+    for i in range(0, len(raw), 4):
+        if raw[i + 3] == 0:
+            raw[i] = raw[i + 1] = raw[i + 2] = 0
+        elif raw[i + 3] != 255:
+            opaque = False
+    image = Image.frombytes("RGBA", image.size, bytes(raw))
+    if opaque_to_rgb and opaque:
+        image = image.convert("RGB")
+    buffer = _io.BytesIO()
+    image.save(buffer, format="PNG", optimize=True)
+    return buffer.getvalue()
 
 # 메인 클라이언트 PAK에서 가져오는 UI 자원. Dice 밖 자원이라
 # --client-dir를 줄 때만 들어간다. 없으면 앱이 기존 화면으로 폴백한다.
@@ -292,6 +322,91 @@ REQUIRED_FIXED_SND = tuple(
     f"SND/{n}.snd" for n in (
         "3000", "2171", "1878", "1841", "3001", "0059",
         "0001", "2126", "2124", "2125", "2137"))
+# 179~188회차: 통째로 빠져도 통과하던 보존·커스텀 묶음.
+# BG 배경 6장(179-13), Dice.ini(180-12), 배너 설정과
+# BNR 4개(180-13), Gif 비고정 원본 36장(181-11),
+# 커스텀 초상 gif·2배본 8개(183-11), 커스텀 CHR 4개
+# (184-11)를 현재 pak 필수 집합으로 요구한다.
+REQUIRED_PRESERVED = (
+    "Dice.ini", "dice_banner.ini",
+    "BNR/4001.bnr", "BNR/6001.bnr", "BNR/6002.bnr",
+    "BNR/6003.bnr",
+    "BG/village.jpg", "BG/forest.jpg", "BG/cliff.jpg",
+    "BG/ice.jpg", "BG/cave.jpg", "BG/bgtile2x.png",
+) + tuple(
+    f"Gif/{name}" for name in (
+        "D1AbilityBtn.gif", "D1AttackBtn.gif",
+        "D1AttrBtn.gif", "D1CBack.gif", "D1CFindRoom.gif",
+        "D1CancelBtn.gif", "D1CmbBtn1.gif",
+        "D1CreateBtn.gif", "D1DefendBtn.gif",
+        "D1ExitBtn.gif", "D1GameOption.gif",
+        "D1IntBtn.gif", "D1JoinBtn.gif", "D1Lobby.gif",
+        "D1LobbyBtn.gif", "D1MoveBtn.gif", "D1NameBtn.gif",
+        "D1NormalBtn.gif", "D1OkBtn.gif",
+        "D1PrivateBtn.gif", "D1PublicBtn.gif",
+        "D1RBtn.gif", "D1RadioBtn.gif", "D1Region.gif",
+        "D1RegionSelBtn.gif", "D1ScrollDown.gif",
+        "D1ScrollThumb.gif", "D1ScrollUp.gif",
+        "D1SelectBtn.gif", "D1SummonBtn.gif",
+        "D1TeamBtn.gif", "D1WaitRoom.gif", "D1XBtn.gif",
+        "Panel.bmp", "RoomCBtn.gif", "btnOwner.gif",
+        "btnReady.gif")) + tuple(
+    entry for custom in (507, 509, 510, 512)
+    for entry in (f"CHR/{custom:04d}.chr",
+                  f"CardData/chm_{custom}.gif",
+                  f"CHM2X/chm_{custom}.png"))
+# 맞바꿔도 형식 검사를 통과하던 고정·커스텀 항목의
+# 정체성(크기, CRC32). 원본 항목은 extracted 원본과
+# 바이트 동일함을, 커스텀 항목은 현재 pak 실측을
+# 확인했다(181-9~15, 183-9·10, 184-9·12·13,
+# 185-9·11~15). 내용을 의도적으로 바꾸면 이 표도
+# 함께 갱신해야 한다.
+REQUIRED_IDENTITIES = {
+    "MainFrame/SnapLogo.gif": (4368, 0x7C3F28BB),
+    "MainFrame/Title.gif": (9735, 0xDEDD613B),
+    "Gif/D1BtnReady.gif": (12871, 0x874EF740),
+    "Gif/D1BtnStart.gif": (13122, 0x7388FF14),
+    "IMG/avatar.spr": (19595, 0x33CCF884),
+    "IMG/avatar3.spr": (26566, 0xAD75D6FA),
+    "IMG/title.BMP": (481078, 0xE5B1787B),
+    "IMG/dialog.bmp": (33198, 0x4BB164FB),
+    "IMG/winResult.spr": (12701, 0xEB4CB0B1),
+    "IMG/winBattle.spr": (34695, 0xD2AA1004),
+    "IMG/selector.spr": (49182, 0xCFEF8ED3),
+    "IMG/minipanel.spr": (7208, 0x8531CB96),
+    "Setup/Dialog4.gif": (6013, 0x78DE8629),
+    "Setup/Dialog3.gif": (5804, 0xFFD2980A),
+    "CardData/chm_1.gif": (5166, 0xEE80E59),
+    "CardData/chm_2.gif": (4982, 0x8C139A48),
+    "IMG/eventRoll1.spr": (53447, 0x3D8F29E),
+    "IMG/winAbility.spr": (61487, 0x190D1083),
+    "SND/309.snd": (76804, 0x8A4D29A8),
+    "SND/313.snd": (33296, 0xE0CC3C37),
+    "SND/314.snd": (33296, 0x66F2B5FD),
+    "IMG/menu.spr": (5831, 0xB329602F),
+    "CardData/chm_507.gif": (5268, 0xBA81C8AC),
+    "CardData/chm_512.gif": (5142, 0xCF769E32),
+    "CHM2X/chm_507.png": (34178, 0x9E0DC702),
+    "CHM2X/chm_512.png": (37253, 0x782D4C94),
+    "IMG/winJail.spr": (25172, 0x16A960D0),
+    "OBS/507.obs": (570647, 0xDD1944D0),
+    "OBS/512.obs": (93565, 0x705BD314),
+    "IMG/winDoa.spr": (42572, 0xD92BD3D8),
+}
+# 커스텀 CHR·ABL은 크기·CRC 대신 의미 필드로 고정한다
+# (184-10, 185-10). ABL 내부 ID와 파일명 대조는
+# validate_required_items가 전 ABL에 적용한다.
+CUSTOM_CHR_IDENTITIES = {
+    507: ("베라모드(각성)", "507", 900, 205),
+    509: ("나야트레이", "509", 901, 160),
+    510: ("살라딘2(C)", "510", 30, 205),
+    512: ("시라노", "512", 902, 190),
+}
+CUSTOM_ABL_IDENTITIES = {
+    900: ("Destroy+Block", 74),
+    901: ("재굴림", 50),
+    902: ("상대 주사위-6", 50),
+}
 # OBS 애니메이션 소리 이벤트 중 원본부터 없는 ID
 # (137회차 10번, 현재 pak 전수). 이 밖의 없는 대상은
 # 교체 pak 손상으로 본다.
@@ -324,8 +439,15 @@ def validate_required_items(items):
         assert any(name.startswith(prefix) for name in items), \
             f"필수 자원 누락: {prefix}*"
     for entry in REQUIRED_ENTRIES + REQUIRED_FIXED_UI \
-            + REQUIRED_FIXED_SND:
+            + REQUIRED_FIXED_SND + REQUIRED_PRESERVED:
         assert entry in items, f"필수 자원 누락: {entry}"
+    # 고정·커스텀 항목 정체성(179~188회차 맞바꾸기 건).
+    for entry, (size, crc) in REQUIRED_IDENTITIES.items():
+        data = items.get(entry)
+        assert data is not None, f"필수 자원 누락: {entry}"
+        assert len(data) == size and \
+            binascii.crc32(data) & 0xFFFFFFFF == crc, \
+            f"자원 정체성 불일치(맞바꾸기 의심): {entry}"
     for track in range(7):
         assert (f"MIDI/{track:02d}.mp3" in items
                 or f"MIDI/{track:02d}.mid" in items), \
@@ -442,13 +564,30 @@ def validate_required_items(items):
             chr_ids.append(int(match.group(1)))
     assert len(set(chr_ids)) == len(chr_ids), \
         f"CHR 숫자 ID 중복: {sorted(chr_ids)}"
-    # ABL 이름 중복(141회차 10번).
-    abl_names = [parse_abl(data)["name"]
-                 for name, data in items.items()
-                 if name.startswith("ABL/")
-                 and name.endswith(".abl")]
+    # ABL 이름 중복(141회차 10번)과 내부 ID·파일명
+    # 대조(185-10). 0900/0902 내용을 맞바꾸면 내부
+    # ID가 파일명과 어긋나 여기서 걸린다.
+    abl_names = []
+    for name, data in items.items():
+        if name.startswith("ABL/") and name.endswith(".abl"):
+            abl = parse_abl(data)
+            abl_names.append(abl["name"])
+            stem = name[4:-4]
+            assert stem.isdigit() and int(stem) == abl["id"], \
+                f"{name}: ABL 내부 ID {abl['id']} 불일치"
+            custom = CUSTOM_ABL_IDENTITIES.get(abl["id"])
+            if custom is not None:
+                assert (abl["name"], abl["gauge_cap"]) \
+                    == custom, f"{name}: 커스텀 ABL 정체성 불일치"
     assert len(set(abl_names)) == len(abl_names), \
         f"ABL 이름 중복: {sorted(abl_names)}"
+    # 커스텀 CHR 의미 필드 고정(184-10).
+    for custom_id, expected in CUSTOM_CHR_IDENTITIES.items():
+        chr_info = parse_chr(items[f"CHR/{custom_id:04d}.chr"])
+        actual = (chr_info["name"], chr_info["obs_id"],
+                  chr_info["stats"][4], chr_info["stats"][8])
+        assert actual == expected, \
+            f"CHR/{custom_id:04d}.chr: 커스텀 CHR 정체성 {actual}"
     # 선택 가능 CHR와 DMO 키퍼 CHR의 OBS·어빌리티 참조
     # (132·137회차). 선택 가능 OBS 슬롯은 현재 15/17개다
     # (140회차 13번).
@@ -601,7 +740,10 @@ def _validate_2x_dimensions(items):
             expected[name] = (original.width * 2,
                               original.height * 2)
     for name, size in expected.items():
-        actual = validate_png(items[name])
+        actual = validate_png(
+            items[name],
+            allow_opaque=name.startswith(
+                ("CHM2X/", "UI2X/", "BG/")))
         assert actual == size, \
             f"{name}: 2배 치수 {actual} != 원본 2배 {size}"
 
@@ -1028,7 +1170,9 @@ def pack(items, out: Path):
     for name, data in items.items():
         nb = name.encode()
         index += struct.pack("<H", len(nb)) + nb
-        comp = zlib.compress(data, 6)[2:-4]  # raw deflate
+        # 레벨 9로 약 50KB를 줄인다(188-10). 해제
+        # 결과는 레벨과 무관하게 같다.
+        comp = zlib.compress(data, 9)[2:-4]  # raw deflate
         index += struct.pack("<QQQI", offset, len(comp), len(data),
                              binascii.crc32(data) & 0xFFFFFFFF)
         body += comp
@@ -1074,7 +1218,7 @@ def pack(items, out: Path):
     return offset
 
 
-# PNG 보조 청크 하나의 상한(89회차). 현재 172장 최대
+# PNG 보조 청크 하나의 상한(89회차). 현재 215장 최대
 # 청크는 IDAT 38,608바이트다.
 MAX_PNG_ANCILLARY_BYTES = 1_000_000
 
@@ -1192,7 +1336,8 @@ def _validate_tiff(data, label):
 
 
 def validate_png(data: bytes, expected_size=None,
-                 require_transparent=False):
+                 require_transparent=False,
+                 allow_opaque=False):
     """2x PNG 전수 검증(48회차, 53~96회차 강화).
 
     청크 CRC와 순서, IHDR 치수·컬러타입·비트깊이 조합,
@@ -1681,7 +1826,10 @@ def validate_png(data: bytes, expected_size=None,
     if expected_size is not None:
         assert (width, height) == expected_size, \
             ((width, height), expected_size)
-    assert color_type in (4, 6) or trns is not None, "PNG 알파 없음"
+    # 불투명 초상·UI 2배본(CHM2X·UI2X)은 알파 채널이
+    # 없어도 된다(188-9). 그 밖은 기존대로 알파를 요구한다.
+    assert allow_opaque or color_type in (4, 6) \
+        or trns is not None, "PNG 알파 없음"
     channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[color_type]
     bits_per_pixel = channels * bit_depth
     filter_bpp = max(1, (bits_per_pixel + 7) // 8)
@@ -1791,7 +1939,7 @@ def validate_png(data: bytes, expected_size=None,
                     "PNG 팔레트 인덱스 범위 밖"
                 for index in set(line):
                     alpha = trns[index] \
-                        if index < len(trns) else 255
+                        if trns and index < len(trns) else 255
                     alpha_max = max(alpha_max, alpha)
                     alpha_min = min(alpha_min, alpha)
             else:
@@ -1807,15 +1955,17 @@ def validate_png(data: bytes, expected_size=None,
                         assert index < len(plte) // 3, \
                             "PNG 팔레트 인덱스 범위 밖"
                         alpha = trns[index] \
-                            if index < len(trns) else 255
+                            if trns and index < len(trns) \
+                            else 255
                     elif color_type == 0:
+                        # tRNS 없는 불투명 그레이(188-9).
                         transparent = struct.unpack(
-                            ">H", trns)[0]
+                            ">H", trns)[0] if trns else None
                         alpha = 0 if sample(line, pixel, 0) \
                             == transparent else 255
                     else:
                         transparent = struct.unpack(
-                            ">HHH", trns)
+                            ">HHH", trns) if trns else None
                         alpha = 0 if tuple(
                             sample(line, pixel, c)
                             for c in range(3)) == transparent \
@@ -3154,6 +3304,15 @@ def _validate_ini(name, data):
                 assert _re.fullmatch(
                     r"(?i)bnr/[0-9]+\.bnr", ref), \
                     f"{name}: {key} BNR 참조 {ref!r}"
+            # 본배너는 800x600 JPEG 6001~6003, 겹침은
+            # 95x10 GIF 4001이다. 역할을 맞바꾸면 거부
+            # 한다(179-10).
+            banner_index = int(key[-1])
+            assert fields[1].lower() == \
+                f"bnr/{6001 + banner_index}.bnr", \
+                f"{name}: {key} 본배너 역할 {fields[1]!r}"
+            assert fields[6].lower() == "bnr/4001.bnr", \
+                f"{name}: {key} 겹침 BNR 역할 {fields[6]!r}"
             color = fields[2].split(":")
             assert len(color) == 3 and all(
                 _re.fullmatch(r"[0-9]+", part)
@@ -3168,7 +3327,7 @@ def _validate_ini(name, data):
 def validate_resource_content(name, data):
     """항목 확장자로 내용 형식을 검증한다(93회차).
 
-    현재 pak GIF 182·BMP 17·MP3 7·SND 98·PNG 172장이
+    현재 pak GIF 183·BMP 17·MP3 7·SND 98·PNG 215장이
     전부 통과한다. BNR·INI·G3P1 같은 알려진 항목도
     내용을 본다(125회차). 모르는 확장자는 0바이트만
     거부한다(123회차).
@@ -3191,7 +3350,10 @@ def validate_resource_content(name, data):
         # (130회차).
         require = lower.startswith(
             ("crd2x/", "ava2x/", "attr2x/"))
-        validate_png(data, require_transparent=require)
+        validate_png(
+            data, require_transparent=require,
+            allow_opaque=lower.startswith(
+                ("chm2x/", "ui2x/", "bg/")))
     elif lower.endswith((".jpg", ".jpeg")):
         dimensions = _validate_jpeg(data, name)
         expected = BG_BACKDROPS.get(name)
@@ -3212,8 +3374,17 @@ def validate_resource_content(name, data):
     elif lower.endswith(".snd"):
         validate_snd_wav(data, name)
     elif lower.endswith(".bnr"):
-        # BNR/4001은 GIF, 6001~6003은 JFIF JPEG다.
-        if data[:6] in (b"GIF87a", b"GIF89a"):
+        # BNR/4001은 95x10 GIF, 6001~6003은 800x600
+        # JFIF JPEG다(179-10). 이름과 형식이 어긋난
+        # 맞바꾸기를 거부한다.
+        if lower == "bnr/4001.bnr":
+            assert data[:6] in (b"GIF87a", b"GIF89a"), name
+            assert gif_frames(data)[0] == (95, 10), name
+            validate_gif(data)
+        elif lower in ("bnr/6001.bnr", "bnr/6002.bnr",
+                       "bnr/6003.bnr"):
+            assert _validate_jpeg(data, name) == (800, 600), name
+        elif data[:6] in (b"GIF87a", b"GIF89a"):
             validate_gif(data)
         else:
             _validate_jpeg(data, name)

@@ -138,7 +138,7 @@ def _parse_sprite_at(data, base):
                 or pos + 12 + size > len(data):
             return None
         # 앵커 극단값은 스프라이트를 화면 밖으로 밀어낸다
-        # (124회차). 현재 프레임 8,108개 앵커는
+        # (124회차). 현재 프레임 8,150개 앵커는
         # x -320~152·y -240~168이다.
         if not (-640 <= ax <= 640 and -640 <= ay <= 640):
             return None
@@ -241,7 +241,7 @@ def decode_frame(frame, palette):
 
     구간 헤더 둘째 바이트는 count&3이라 0~3만 허용하고
     (66회차), 선언 구간 수는 실제 구간 수와 같거나 종료
-    구간 포함 +1이어야 하며(69회차, 현재 pak 8,108프레임
+    구간 포함 +1이어야 하며(69회차, 현재 pak 8,150프레임
     전수 분포), 프레임 밖 픽셀은 조용히 버리지 않고
     거부한다(75회차).
     """
@@ -428,7 +428,7 @@ def _parse_animation_table(data, start, sprite_frame_counts):
             if r[2] not in (0, 1, 2, 3, 4, 5, 7, 9) or r[0] < 0:
                 return None
             # 미사용 필드 종류별 고정값(138회차 9번).
-            # 현재 OBS 계열 250개 24,125건 전수다.
+            # 현재 OBS 계열 252개 24,234건 전수다.
             if r[2] in (0, 1, 3, 4, 7) and r[5:] != (9, 9, 9, 9):
                 return None
             if r[2] == 2 and (r[7] != 0 or r[8] != 9):
@@ -450,7 +450,7 @@ def _parse_animation_table(data, start, sprite_frame_counts):
                     and r[4] >= sprite_frame_counts[r[3]]:
                 return None
             # 총 틱 밖에서 시작하는 레코드는 루프에서 영원히
-            # 닿지 않는다(75회차). 현재 pak 2,573슬롯 전수 0건.
+            # 닿지 않는다(75회차). 현재 pak 2,591슬롯 전수 0건.
             if total > 0 and r[0] >= total:
                 return None
             # 프레임 구간이 총 틱을 넘으면 루프 경계에서
@@ -495,7 +495,7 @@ def parse_animations(data):
     sprite_frame_counts = [len(s.frames) for s in sprites]
     # OBS 첫 u32는 빈 블록 포함 스프라이트 수다(90·94회차).
     # 어긋나면 테이블을 찾지 않은 것으로 본다. 현재 pak
-    # OBS 계열 250개가 전부 이 대조를 통과한다.
+    # OBS 계열 252개가 전부 이 대조를 통과한다.
     declared = struct.unpack_from("<I", data, 0)[0] \
         if is_obs and len(data) >= 4 else None
     for blocks in range(9):

@@ -22,7 +22,7 @@ for r in range(122, 134):
         if (r, n) in {(126, 2), (126, 3), (126, 7),
                       (128, 4), (129, 1), (129, 4),
                       (130, 3), (130, 4), (131, 7),
-                      (132, 8)}:
+                      (132, 8), (124, 5)}:
             continue
         MARKERS.append(f"{r}회차 {n}번")
 
@@ -30,11 +30,16 @@ PATTERNS = [
     "attributeChangeValue", "biasTilePenalty",
     "opponentLandingPenalty", "expectedRollPlayer",
     "armageddonShouldUse(\n                                    player: other)",
-    "(1...21).contains(engine.cardPool.count)",
+    "(0...21).contains(engine.cardPool.count)",
     "기준 목록 없으면 owner -1 거부",
     "max(3, (Self.maxCards - handCount) * 2)",
     "skipKey(unitPlayer: other",
     "같은 칸 왕폭탄이면 거절",
+    # 124-5는 마커 주석 없이 encounterLikely 도달
+    # 범위(ownReach)로 구현돼 패턴으로 확인한다
+    # (179-14).
+    "func encounterLikely(unit: Int, distance: Int,",
+    "func ownReach(turn: Int) -> Int",
 ]
 
 

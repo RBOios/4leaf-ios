@@ -21,6 +21,9 @@ jobs:
 
       # dice.pak이 없는 CI에서는 pak·추출본이 필요한 테스트를 빼고
       # 소스 마커·합성 기반 테스트만 돌린다(173회차).
+      # pak 없이 통과하는 테스트는 전부 포함한다
+      # (179-14, 180-9). pak이 필요한 테스트는 항목
+      # 부재 시 건너뛰도록 만든 것만 넣는다.
       - name: 파이썬 테스트 (pak 불필요분)
         run: |
           for t in \
@@ -35,7 +38,19 @@ jobs:
             python/test_map_grid.py \
             python/test_phone_ui_scale.py \
             python/test_tile2x.py \
-            python/test_ui2x.py; do
+            python/test_ui2x.py \
+            python/test_audit_122_133_engine.py \
+            python/test_audit_83_96.py \
+            python/test_audit_97_109.py \
+            python/test_animation_anchor.py \
+            python/test_audit_171_178_resources.py \
+            python/test_battle_walk.py \
+            python/test_cyrano.py \
+            python/test_encounter_fade_dice.py \
+            python/test_pak_bookmark.py \
+            python/test_room_multiplayer.py \
+            python/test_audit_179_188_resources.py \
+            python/test_audit_179_188_engine.py; do
             echo "== $t"
             python3 "$t"
           done

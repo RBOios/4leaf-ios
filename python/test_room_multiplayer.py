@@ -14,11 +14,12 @@ ROOT = Path(__file__).resolve().parent
 
 
 def read(name):
-    # repo/와 ios-port/tools/ 양쪽 배치에서 찾는다.
-    path = ROOT / name
-    if not path.exists():
-        path = ROOT.parents[1] / "repo" / name
-    return path.read_text(encoding="utf-8")
+    # CI 체크아웃 루트, repo/, ios-port/tools/ 배치에서 찾는다.
+    for path in (ROOT.parent / name, ROOT / name,
+                 ROOT.parents[1] / "repo" / name):
+        if path.exists():
+            return path.read_text(encoding="utf-8")
+    raise FileNotFoundError(name)
 
 
 def test_project_config():
@@ -461,11 +462,14 @@ def test_wide_phone_layout_and_start_light():
     # 겹치고, 로비 아래 메뉴(다시만들기)가 가려졌다.
     app = read("FourLeafApp.swift")
     swift = read("Multiplayer.swift")
-    # 태블릿 비율(950 이하)은 기존 크기 그대로, 와이드에서만
-    # 패널 안쪽 폭까지 표를 넓히고 행 높이를 30으로 키운다.
-    assert "guard stageWidth > 950" in app
-    assert "tableWidth: panelWidth - 16 - 26, rowHeight: 30" in app
-    assert app.count("ChessmanTableLayout.forStageWidth(stageWidth)") == 1
+    # 표 폭은 아이패드 mini 폭에서도 패널 안쪽을 채우고
+    # (179회차 18번, 800에서는 기존 421), 행 높이는
+    # 와이드(950 초과)에서만 30으로 키운다.
+    assert "let panelWidth = max(463, stageWidth - 337)" in app
+    assert "tableWidth: max(421, panelWidth - 16 - 26)," in app
+    assert "rowHeight: stageWidth > 950 ? 30 : 25)" in app
+    # 표 레이아웃 1곳 + START 글자 크기 1곳이다.
+    assert app.count("ChessmanTableLayout.forStageWidth(stageWidth)") == 2
     assert swift.count("ChessmanTableLayout.forStageWidth(stageWidth)") == 1
     # 목록 표 길이는 선택 파티 창 전체(표+간격 2+✕ 24)와
     # 같아야 한다(실기기 사진: 목록이 더 짧았다).
@@ -482,10 +486,14 @@ def test_wide_phone_layout_and_start_light():
     for marker in ("? 191 : 181)", "? 221 : 211)",
                    "? 420 : 400)", "? 40 : 50)"):
         assert marker in app, marker
-    # ROOM INFO 겹침: 행 27+간격 2=pitch 29가 컨트롤 고유
-    # 높이(약 29)와 같고, 입력칸은 roundedBorder(약 34)
-    # 대신 흰 바탕을 직접 그려 높이 24로 고정한다.
-    assert ".frame(height: 27)" in app
+    # ROOM INFO 겹침: 로비는 행 27+간격 2=pitch 29가
+    # 컨트롤 고유 높이(약 29)와 같고, 입력칸은
+    # roundedBorder(약 34) 대신 흰 바탕을 직접 그려
+    # 높이 24로 고정한다. 파티 선택은 내용 전체가
+    # 패널 안에 들어가게 행 25+간격 1로 줄였다
+    # (180회차 17번).
+    assert ".frame(height: 25)" in app
+    assert "VStack(alignment: .leading, spacing: 1)" in app
     assert ".frame(height: 27)" in swift
     assert ".textFieldStyle(.plain)" in swift
     assert ".textFieldStyle(.roundedBorder)" not in swift

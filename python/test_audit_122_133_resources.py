@@ -302,7 +302,7 @@ def main():
         (b"cICP", bytes([9, 16, 0, 1])),
         (b"cLLI", struct.pack(">II", 10000000, 4000000))]))
     assert "alpha_slice" in source_text("pack_dice.py")
-    assert "현재 172장" in source_text("pack_dice.py")
+    assert "현재 215장" in source_text("pack_dice.py")
 
     # --- MP3/BMP/GIF/WAV (122-12·13, 125-12, 126-9·13,
     # 128-11·12, 129-10·13, 130-9) ---
@@ -492,9 +492,9 @@ def main():
 
     # --- sprite_decode (123-16, 127-13, 133-12) ---
     sprite_src = source_text("sprite_decode.py")
-    assert "8,108프레임" in sprite_src
-    assert "2,573슬롯" in sprite_src
-    assert "OBS 계열 250개" in sprite_src
+    assert "8,150프레임" in sprite_src
+    assert "2,591슬롯" in sprite_src
+    assert "OBS 계열 252개" in sprite_src
     with tempfile.TemporaryDirectory() as tmp_name:
         single = Path(tmp_name) / "single.png"
         single.write_bytes(b"sentinel")
@@ -689,8 +689,8 @@ def main():
     sprite_doc = doc_text("SPRITE_DATA.md")
     assert "부모 노드 방향" in dice_doc
     assert "미확정 1개" not in dice_doc
-    assert "344바이트가\n  16개" in dice_doc
-    assert "250개(OBS 171" in dice_doc
+    assert "344바이트가\n  17개" in dice_doc
+    assert "252개(OBS 173" in dice_doc
     assert "커스텀 OBS/507" in sprite_doc
     assert "팔레트[@17]" in sprite_doc
     for doc in (dice_doc, sprite_doc):

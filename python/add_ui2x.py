@@ -21,6 +21,7 @@ from pack_dice import (assert_2x_matches_original,
                        split_force_flag,  # noqa: E402
                        check_zip_limits, pack, prune_prefix,
                        read_4lpk, read_zip_entry,
+                       normalize_png_bytes,
                        replacement_summary, validate_png)
 
 # zip 파일명 앞부분 -> (원본 항목, UI2X 항목)
@@ -62,11 +63,9 @@ def load_ui2x_png(data, name):
         assert opened.format == "PNG", \
             f"{name}: PNG 아님 ({opened.format})"
         assert getattr(opened, "n_frames", 1) == 1, name
-        if opened.mode != "RGBA":
-            buffer = io.BytesIO()
-            opened.convert("RGBA").save(buffer, format="PNG")
-            return buffer.getvalue()
-    return data
+    # 불투명 UI는 RGB로 담고 무손실 정규화한다
+    # (188-9·14). Waifu2x RGB 입력도 그대로 통과한다.
+    return normalize_png_bytes(data, opaque_to_rgb=True)
 
 
 def main():

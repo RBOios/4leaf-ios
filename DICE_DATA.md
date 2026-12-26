@@ -268,8 +268,9 @@ CRD 효과 ID·TIS 타일 ID와 SPRITE_DATA.md의 OBS/SPR 구조는
   `collect-client`로 CardData/MainFrame/Setup 수집, 2x 추가 도구
   (`add_*2x.py`, `--out`으로 입력 보존 가능), 커스텀 체스맨 추가
   (`add_veramod_awakened.py`, `add_nayatrei.py`, `add_saladin3.py`,
-  `add_cyrano.py`) 순서로 적용하고, 마지막에 아래 전투곡 04.mp3
-  수정본 교체를 적용한다. 입력 zip·커스텀 원본이 같아야 지문이
+  `add_cyrano.py`) 순서로 적용하고, 마지막에 전용 도구
+  `add_bgm04.py --pak dice.pak --mp3 <수정본> --out dice.pak`로
+  아래 전투곡 04.mp3 수정본 교체를 적용한다(179-11). 입력 zip·커스텀 원본이 같아야 지문이
   재현된다(173·178회차 정정).
 - 전투곡 `MIDI/04.mp3` 수정본(178회차): 원본 추출본은
   627,693바이트이고 약 40.81초 구간에 음이 튀는 끊김이 있다.
@@ -280,8 +281,10 @@ CRD 효과 ID·TIS 타일 ID와 SPRITE_DATA.md의 OBS/SPR 구조는
   `4leaf-battle-04-mid-render.mp3`(04.mid GM 렌더링본)는 미채택이라
   쓰지 않는다. 재포장 때는 collect가 넣은 원본 04.mp3를 이
   수정본으로 교체한 뒤 포장해야 하며, 이 단계를 빼면 끊김 있는
-  원본으로 돌아간다. 전용 도구 스크립트는 없고, 교체 파일 자체가
-  재현 입력이다. 나머지 6곡은 추출본과 바이트 단위로 같다.
+  원본으로 돌아간다. 전용 도구 `add_bgm04.py`가 수정본
+  크기·MD5 정체성과 pak 필수 자원을 검증한 뒤 교체한다
+  (179-9·11·15). 교체 파일 자체가 재현 입력이다.
+  나머지 6곡은 추출본과 바이트 단위로 같다.
 - 앱이 읽지 않는 BNR/Map/Region/D1Region/Dialog/Room 묶음은 원본 보존을
   위해 pak에 남기되, 불러오기 전수 검증에서는 건너뛴다. Room은 필수
   접두사에서도 뺐다.

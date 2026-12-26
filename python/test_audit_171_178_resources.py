@@ -8,7 +8,8 @@ Dice.ini, 비정규 파일명/여분 항목/경로 단계/루트-폴더
 2배 방향), add_* 도구, extract_pak 부분 추출,
 dice_parse --verify, simulate_rules 인자 오류를 합성
 입력으로 확인하고, 현재 dice.pak(1,090항목)이 새
-검증을 통과하는지 본다.
+검증을 통과하는지 본다. dice.pak이 없는 CI에서는
+pak·추출본 의존 검사를 건너뛴다(로컬에서는 전부 본다).
 """
 import binascii
 import hashlib
@@ -38,9 +39,13 @@ def find(*candidates):
 
 
 def pak_path():
-    return find(HERE.parent / "dice.pak",
-                HERE.parents[1] / "dice.pak",
-                Path.home() / "workspace/games/4leaf/dice.pak")
+    for cand in (HERE.parent / "dice.pak",
+                 HERE.parents[1] / "dice.pak",
+                 Path.home()
+                 / "workspace/games/4leaf/dice.pak"):
+        if cand.exists():
+            return cand
+    return None
 
 
 def expect_error(fn, label):
@@ -135,9 +140,13 @@ def ape_tag(key, value, flags=0):
 
 
 def main():
-    items = read_4lpk(pak_path())
+    pak = pak_path()
+    if pak is None:
+        print("dice.pak 없음: pak 의존 검사 건너뜀")
+        return 0
+    items = read_4lpk(pak)
     assert len(items) == 1090, len(items)
-    assert hashlib.md5(pak_path().read_bytes()).hexdigest() == \
+    assert hashlib.md5(pak.read_bytes()).hexdigest() == \
         "3bc8b8de5997dc1b06f00a828c3278f3"
     # 현재 pak은 새 검증을 전부 통과해야 한다.
     validate_required_items(items)
