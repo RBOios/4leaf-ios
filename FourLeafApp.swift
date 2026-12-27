@@ -6126,7 +6126,13 @@ struct BoardView: View {
             // 보드 화면에 들어오기 전에 도착한 원격 행동 처리.
             drainRoomMessages()
             // 이어하기로 전투 중 상태에 바로 들어온 경우만
-            // 전투 BGM(04번), 아니면 보드 BGM이다.
+            // 전투 BGM(04번), 아니면 보드 BGM이다. 단
+            // 오프라인 셋업(맵 선택 뒤 체스맨 고르는 단계,
+            // 엔진 없음)에서는 메뉴곡 07번을 유지하고,
+            // 게임 시작(startGame) 시점에 보드곡 08번으로
+            // 바꾼다(2026-12-27 사용자 지적: 셋업부터
+            // 보드곡이 나와 시작해도 같은 곡으로 들렸다).
+            // 이어하기·방 대전은 지금처럼 바로 보드곡이다.
             if effectiveBattleScreen != nil {
                 store.audio.playBattleBGM()
             } else if let engine, engine.winner != nil {
@@ -6136,6 +6142,9 @@ struct BoardView: View {
                 } else {
                     store.audio.playLoseBGM()
                 }
+            } else if engine == nil, resumeSlot == nil,
+                      !isRoomGame {
+                store.audio.playMenuBGM()
             } else {
                 store.audio.playBoardBGM()
             }
@@ -7690,15 +7699,21 @@ struct BoardView: View {
                             - 12 * avatarScale,
                         y: 4 * avatarScale)
             // 이름 색 바(avatar.spr #15~22, 88x13 원본).
-            ZStack {
+            // 바를 64로 줄인 채 글자 틀만 86으로 두면
+            // ZStack 가운데 정렬 때문에 글자가 왼쪽으로
+            // 밀려 첫 글자가 잘린다(2026-12-27 실기기
+            // 사진, 오른쪽 '컴퓨터 1'). 원본 폭 88로
+            // 되돌리고 왼쪽 정렬로 고정한다. 오프셋 4와
+            // 합쳐 92라 열 폭 96 안에 들어간다.
+            ZStack(alignment: .leading) {
                 DiceResourceImage(entry: "IMG/avatar.spr",
                                   frame: 15 + player.id)
-                    .frame(width: 64 * phoneUIScale,
+                    .frame(width: 88 * phoneUIScale,
                                    height: 13 * phoneUIScale)
                 if store.uiFrame(entry: "IMG/avatar.spr",
                                  frame: 15 + player.id) == nil {
                     Rectangle().fill(playerColor(player.id))
-                        .frame(width: 64 * phoneUIScale,
+                        .frame(width: 88 * phoneUIScale,
                                    height: 13 * phoneUIScale)
                 }
                 Text(player.displayName.isEmpty
@@ -7711,12 +7726,13 @@ struct BoardView: View {
                     .shadow(color: .black, radius: 1)
                     .lineLimit(1)
                     .minimumScaleFactor(0.65)
-                    .frame(width: 86 * phoneUIScale,
+                    .frame(width: 84 * phoneUIScale,
                            alignment: .leading)
                     .padding(.leading, 2 * phoneUIScale)
             }
-            .frame(width: 64 * phoneUIScale,
-                   height: 13 * phoneUIScale)
+            .frame(width: 88 * phoneUIScale,
+                   height: 13 * phoneUIScale,
+                   alignment: .leading)
             .offset(x: 4 * phoneUIScale,
                     y: height - 13 * phoneUIScale)
         }
@@ -9176,6 +9192,9 @@ struct BoardView: View {
             } ?? [])
         syncDisplayPositions()
         markBoardEntry()
+        // 셋업 동안 유지하던 메뉴곡 07번을 게임 시작
+        // 시점에 보드곡 08번으로 바꾼다.
+        store.audio.playBoardBGM()
         winOverlayStartedAt = nil
         winOverlayWinner = nil
         GameLogStore.record(
