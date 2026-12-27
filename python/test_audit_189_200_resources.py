@@ -73,8 +73,10 @@ def test_source_and_docs():
         assert marker in sound, marker
 
     rules = read_repo("RULES.md")
-    assert "`01/02/05/00` 중 하나" in rules  # 189-9
-    assert "01/02/05/00/03" not in rules
+    # BGM 원본 규칙(Dice.dll 분석): 맵별 배정 없음.
+    assert "맵별 배정은 없다" in rules
+    assert "`02`/`03` 중" in rules
+    assert "승리 `05`, 패배 `06`" in rules
     assert "156.95초" in rules  # 194-11, 196-9
     assert "페이드아웃" in rules
     readme = read_repo("README.md")
@@ -297,7 +299,7 @@ def test_pak(items):
     if items is None:
         print("dice.pak 없음: pak 의존 검사 건너뜀")
         return
-    assert len(items) == 1090, len(items)
+    assert len(items) == 1099, len(items)
     validate_required_items(items)
 
     def swapped(pairs):

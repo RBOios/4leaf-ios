@@ -71,10 +71,11 @@ def test_source_and_docs():
     assert '"3001.snd": 3.0' in sound
     assert '"313.snd": 2.0' in sound
     assert "static func amplified" in sound
-    # 188-15 메뉴곡 03 제외 보드 배정
-    assert '"MIDI/05.mid", "MIDI/00.mid"]' in sound
-    assert '"MIDI/05.mid", "MIDI/00.mid", "MIDI/03.mid"]' \
-        not in sound
+    # BGM 원본 규칙: 보드 진입 03, 전투 이탈 02/03,
+    # 승리 05, 패배 06. 맵별 배정 배열은 없다.
+    assert "func playBoardBGMAfterBattle" in sound
+    assert "func playWinBGM" in sound
+    assert '"MIDI/01.mid", "MIDI/02.mid"' not in sound
 
     workflow = read_repo(".github/workflows/build.yml")
     for name in (
@@ -224,7 +225,7 @@ def test_pak(items):
     if items is None:
         print("dice.pak 없음: pak 의존 검사 건너뜀")
         return
-    assert len(items) == 1090, len(items)
+    assert len(items) == 1099, len(items)
     validate_required_items(items)
 
     def without(*names):
