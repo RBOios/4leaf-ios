@@ -11839,15 +11839,15 @@ struct BoardView: View {
     }
 
     // 제로(CHR 514) 공격은 슬롯 12 총 34틱을 지금보다
-    // 2.5배 빠르게 재생한다(2026-12-27 사용자 지시).
-    // 프레임 최소 1틱으로는 32프레임을 13.6틱에 넣을 수
+    // 1.75배 빠르게 재생한다(2026-12-27 사용자 지시).
+    // 프레임 최소 1틱으로는 32프레임을 19.4틱에 넣을 수
     // 없어 OBS 틱은 그대로 두고 재생 시간·프레임 틱·
-    // 소리 지연을 함께 압축한다. 실효 길이는 약 0.45초다.
+    // 소리 지연을 함께 압축한다. 실효 길이는 약 0.65초다.
     private func battleAttackSpeed(
         _ battle: BattleScreenState, side: Int
     ) -> Double {
         battleParticipant(battle, side: side)?.id == 514
-            ? 2.5 : 1
+            ? 1.75 : 1
     }
 
     private func battleAttackTotalTicks(
@@ -12684,7 +12684,7 @@ struct BoardView: View {
                 animations[12].totalTicks - 1,
                 Int(now.timeIntervalSince(started)
                     / max(0.01, playbackSpeed) * 30.0
-                    * (member.id == 514 ? 2.5 : 1)))
+                    * (member.id == 514 ? 1.75 : 1)))
             if let frame = animations[12].frameIndex(
                 atTick: at, loop: false) {
                 return frame
