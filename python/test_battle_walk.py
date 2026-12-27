@@ -1122,10 +1122,21 @@ def test_stage_fits_device_resolution_and_keeper_image():
     # EXIT 실제 탭은 무대 오버레이의 레이아웃 크기
     # 버튼이 받는다(2026-12-27: hitArea만 키우면
     # 조상 프레임 밖이 닿지 않아 5번 눌러야 나감).
+    # 오버레이 뒤에도 앞선 탭이 기록 없이 빗나간
+    # 보고가 다시 와서(2026-12-27 로그
+    # 4leaf-log-2f860787.txt) 영역을 menu.bmp
+    # 536~660, y 0~72로 넓히고 보조 탭 제스처와
+    # 터치 시작 로그를 함께 둔다. 왼쪽 끝 536은
+    # BGM 버튼 오른쪽 끝(524+12)과 같아 침범하지
+    # 않는다.
     assert ".overlay(alignment: .topLeading)" in app
-    assert "width: 64 * phoneUIScale" in app
-    assert "height: 64 * phoneUIScale" in app
-    assert "(565 - 304) * phoneUIScale" in app
+    assert "width: 124 * phoneUIScale" in app
+    assert "height: 72 * phoneUIScale" in app
+    assert "(598 - 304) * phoneUIScale" in app
+    assert 598 - 124 // 2 == 536
+    assert 524 + 12 == 536
+    assert "private func requestExit()" in app
+    assert '"EXIT 터치 시작: 맵 id=' in app
     assert ".frame(width: stageWidth, height: stageTopBarHeight)\n" \
         "        .clipped()" not in topbar
     assert '"EXIT 탭: 맵 id=' in app
