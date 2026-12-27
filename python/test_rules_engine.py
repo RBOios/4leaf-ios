@@ -254,6 +254,10 @@ def test_swift_source():
     nullify = engine.split("if context.selfDestructBy == -2 {", 1)[1]
     assert "applyPendingBattleGauge" not in nullify.split(
         "if let by = context.selfDestructBy", 1)[0]
+    # 감옥 칸에서 시작 지점으로 돌아오면 감옥도 풀린다.
+    ret = engine.split("private mutating func returnToStart", 1)[1]
+    assert "players[player].jailedTurns = 0" in ret.split(
+        "execute(continuation)", 1)[0]
     # 워프는 한 번만 발동한다(쌍 워프 A↔B 왕복 방지).
     assert "chain <= 1" in engine
     assert "chain <= 16" not in engine
