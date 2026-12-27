@@ -10508,8 +10508,9 @@ struct BoardView: View {
             fade: isGap, bigFade: bigFade, toRef: to,
             fromOffset: offset, toOffset: targetOffset)
         if isGap,
-           engine.players.indices.contains(presentation.player),
-           engine.players[presentation.player].units
+           let shown = presentationEngine ?? engine,
+           shown.players.indices.contains(presentation.player),
+           shown.players[presentation.player].units
                .first(where: { $0.id == unitID })?
                .members.contains(where: { $0.id == 514 })
                == true {
