@@ -18996,6 +18996,12 @@ struct GameEngine {
                 sound: .lose)
             returnToStart(player: player, continuation: continuation)
         } else {
+            // 감옥 칸에서 전투에 져 후진하면 감옥 칸을
+            // 벗어나므로 감옥 상태도 함께 풀린다. 시작
+            // 지점 귀환(returnToStart)과 같은 취급이다
+            // (2026-12-27 실기기 로그: 2칸 후진 뒤에도
+            // 감옥 판정이 남음).
+            players[player].jailedTurns = 0
             log("\(name(player)) \(diff)칸 후진")
             retreat(player: player, steps: diff, continuation: continuation)
         }
