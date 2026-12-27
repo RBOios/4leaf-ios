@@ -10820,8 +10820,20 @@ struct BoardView: View {
         guard let graph, let to = presentation.to else { return }
         let node = graph.node(to)
         let center = MapData.center(x: node.x, y: node.y)
+        // 클로버(OBS 1142)는 발밑에서 최대 177px,
+        // 자식 반짝임(1138)은 207px까지 솟는다. 말을
+        // 보드 중심에 두면 카메라 배율 1.25에서 위가
+        // 화면 밖으로 잘리므로(2026-12-27 실기기 지적),
+        // 클로버 연출 때만 말 위 55px 지점을 중심으로
+        // 잡아 말을 아래쪽에 두고 전체가 보이게 한다.
+        let highlightLabel = presentation.label ?? ""
+        let isCloverHighlight = highlightLabel.contains("클로버")
+            || highlightLabel.contains("4리프")
+        let cameraCenter = isCloverHighlight
+            ? CGPoint(x: center.x, y: center.y - 55)
+            : center
         // 강조 지점이 화면 밖이면 카메라를 부드럽게 옮긴다.
-        if let target = followTarget(for: center) {
+        if let target = followTarget(for: cameraCenter) {
             let segment = MoveSegment(
                 key: PawnKey(player: -1, unitID: -1),
                 from: center, to: center, start: Date(),
@@ -13941,6 +13953,18 @@ struct BoardView: View {
                 // 1155->1156 반짝임, 상자 1147->1148,
                 // 클로버 1142->1137/1138, 창 1160->1161)도
                 // 시작 틱·길이·dx/dy 그대로 겹쳐 그린다.
+                // 세로 원점: 별모양 마법진(1118)과
+                // 클로버(1142)는 발밑 원점이다. 클로버는
+                // 첫 프레임 밑변이 발밑 -6px에서 시작해
+                // 최대 -177px까지 솟고, 자식 지면 링
+                // 1137도 앵커가 발밑 중심(위 -53/아래
+                // +52)이라, 몸 중심 기준 -60을 더하면
+                // 전체가 60px 위로 밀려 화면 위로 잘린다
+                // (2026-12-27 실기기 지적). 자식 1137/
+                // 1138도 같은 원점을 물려받는다. 나머지
+                // 효과는 기존 몸 중심 높이(-60) 그대로다.
+                let highlightYOffset = (effectID == 1118
+                    || effectID == 1142) ? 0 : -60
                 var effectStack: [(id: Int, tick: Int,
                                    dx: Int, dy: Int,
                                    depth: Int)] = [
@@ -13985,12 +14009,8 @@ struct BoardView: View {
                                 x: highlight.center.x
                                     + CGFloat(current.dx)
                                     + CGFloat(frame.anchorX),
-                                // 별모양 마법진(1118)은 발밑
-                                // 원점에 중심을 두고 체스맨이
-                                // 그 위에 서게 한다. 다른 효과는
-                                // 몸 중심 높이 그대로다.
                                 y: highlight.center.y
-                                    - (current.id == 1118 ? 0 : 60)
+                                    + CGFloat(highlightYOffset)
                                     + CGFloat(current.dy)
                                     + CGFloat(frame.anchorY),
                                 width: CGFloat(frame.width),
