@@ -5812,6 +5812,23 @@ struct BoardView: View {
         }
     }
 
+    // EXIT 탭 한 번으로 나간다. 버튼과 보조 탭
+    // 제스처가 같은 터치에서 둘 다 발화해도 한 번만
+    // 실행하고, 방 대전 확인창을 취소하면 다시 누를
+    // 수 있게 풀어준다.
+    private func requestExit() {
+        guard !exitTapHandled else { return }
+        exitTapHandled = true
+        GameLogStore.record(
+            "EXIT 탭: 맵 id=\(info.id) "
+                + "모드=\(isRoomGame ? "방 대전" : "오프라인")")
+        if isRoomGame {
+            showingExitConfirm = true
+        } else {
+            exitBoard()
+        }
+    }
+
     // 이 기기가 지금 조작하는 플레이어. 방에서는 호스트 0 /
     // 게스트 슬롯이고, 오프라인 한 기기 다인전에서는 지금
     // 결정 차례인 사람이다. 컴퓨터 차례에는 마지막으로
@@ -6004,6 +6021,10 @@ struct BoardView: View {
     @State private var gameChatText = ""
     @State private var gameChatAllyOnly = false
     @State private var showingExitConfirm = false
+    // EXIT 버튼과 보조 탭 제스처가 같은 터치에서 둘 다
+    // 발화해도 나가기는 한 번만 실행한다.
+    @State private var exitTapHandled = false
+    @State private var exitTouchLogged = false
     @State private var pendingRoomMessages: [RoomMessage] = []
     // 카메라. viewSize는 무대 설계 크기 기준 보드 뷰포트다.
     @State private var viewSize: CGSize = .zero
@@ -6198,7 +6219,9 @@ struct BoardView: View {
             Button("나가기", role: .destructive) {
                 exitBoard()
             }
-            Button("취소", role: .cancel) {}
+            Button("취소", role: .cancel) {
+                exitTapHandled = false
+            }
         }
         // 파티 선택은 원작 방 화면 전체 구도라 시트로 띄우면
         // 아이패드에서 가운데 작은 창+검은 여백이 된다.
@@ -6271,30 +6294,50 @@ struct BoardView: View {
         // 밖으로 나간 부분이 닿지 않아 실기기에서
         // 5번 눌러야 나갔다(2026-12-27 로그: EXIT 탭
         // 1번만 기록). 실제 레이아웃 크기를 가진
-        // 투명 버튼을 무대 위에 얹어 EXIT 글자 중심
-        // (menu.bmp 565, 가운데 304 기준)에 맞춘다.
+        // 투명 버튼을 무대 위에 얹는다. 오버레이를
+        // 얹은 뒤에도 같은 보고가 다시 와서(2026-12-27
+        // 로그 4leaf-log-2f860787.txt: EXIT 탭·나가기
+        // 실행·보드 이탈 각 1번, 앞선 탭은 기록 없음)
+        // 영역을 왼쪽 BGM 버튼을 침범하지 않게 오른쪽
+        // (menu.bmp 536~660)과 아래(y 0~72)로 넓히고,
+        // 버튼 눌림이 취소돼도 손을 뗄 때 받는 보조
+        // 탭 제스처를 함께 둔다. 터치 시작도 로그에
+        // 남겨 다음에는 빗나간 건지 취소된 건지 가른다.
         .overlay(alignment: .topLeading) {
             Button {
-                GameLogStore.record(
-                    "EXIT 탭: 맵 id=\(info.id) "
-                        + "모드=\(isRoomGame ? "방 대전" : "오프라인")")
-                if isRoomGame {
-                    showingExitConfirm = true
-                } else {
-                    exitBoard()
-                }
+                requestExit()
             } label: {
                 Color.clear
-                    .frame(width: 64 * phoneUIScale,
-                           height: 64 * phoneUIScale)
+                    .frame(width: 124 * phoneUIScale,
+                           height: 72 * phoneUIScale)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("나가기")
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { _ in
+                        if !exitTouchLogged {
+                            exitTouchLogged = true
+                            GameLogStore.record(
+                                "EXIT 터치 시작: 맵 id=\(info.id) "
+                                    + "모드=\(isRoomGame ? "방 대전" : "오프라인")")
+                        }
+                    }
+                    .onEnded { value in
+                        exitTouchLogged = false
+                        // 손가락이 조금 움직여도 탭으로
+                        // 본다. 크게 끌면 보드 팬으로 보고
+                        // 나가지 않는다.
+                        if abs(value.translation.width) < 40
+                            && abs(value.translation.height) < 40 {
+                            requestExit()
+                        }
+                    })
             .position(
                 x: stageWidth / 2
-                    + (565 - 304) * phoneUIScale,
-                y: 32 * phoneUIScale)
+                    + (598 - 304) * phoneUIScale,
+                y: 36 * phoneUIScale)
         }
     }
 
