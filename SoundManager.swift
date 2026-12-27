@@ -9,7 +9,7 @@ import AVFoundation
 // 근거는 RULES.md 사운드 절 참고.
 //
 // BGM: 원본 Dice/MIDI 7곡(00~06)에 사용자 커스텀
-// 2곡(07 타이틀/메뉴, 08 맵/보드)을 더했다. 현재
+// 2곡(07 타이틀/메뉴, 08 보드 후보)을 더했다. 현재
 // dice.pak에는 MP3 9개만 들어 있어 MP3를 먼저 재생하고,
 // .mid가 있는 구 pak에서만 MIDI 파싱 간이 신스
 // 렌더링으로 폴백한다(50회차).
@@ -579,28 +579,67 @@ final class SoundManager: NSObject, ObservableObject {
             entry: "MIDI/07.mid", fallback: "MIDI/03.mid")
     }
 
-    // 원본 Dice.dll 곡 선택은 맵 ID·분류를 보지 않는다.
-    // 초기화(보드 진입)에는 03번, 전투 창에서 빠져나올
-    // 때마다 timeGetTime() 홀짝으로 02/03 중 하나를
-    // 다시 고른다. 00·01번은 Dice.dll에서 미사용이다.
-    // 커스텀 맵곡 08번은 원본 03번 자리를 대신한다:
-    // 보드 진입에는 08번, 전투 이탈 뒤에는 홀짝으로
-    // 원본 02번과 커스텀 08번 중 하나를 다시 고른다.
-    // 전투 04·승리 05·패배 06 원본 규칙은 그대로다.
-    func playBoardBGM() {
-        playCustomBGM(
-            entry: "MIDI/08.mid", fallback: "MIDI/03.mid")
+    // 맵 선택 뒤 셋업·체스맨 선택 화면은 원본 00번이다
+    // (2026-12-27 사용자 배정).
+    func playSetupBGM() {
+        playBGM(entry: "MIDI/00.mid")
     }
 
-    func playBoardBGMAfterBattle() {
-        let odd = Int(Date().timeIntervalSince1970 * 1000) & 1
-        if odd == 1 {
-            playBGM(entry: "MIDI/02.mid")
-        } else {
+    // 보드곡 배정(2026-12-27 사용자 배정, 원본 Dice.dll
+    // 규칙과 다름): 커스텀 08번(0046)과 원본 01·02·03번
+    // 네 곡 중 게임 시작할 때 랜덤으로 하나를 골라
+    // 골인해 게임이 끝날 때까지 유지한다. 전투가 끝나도
+    // 같은 곡으로 돌아오고 다시 고르지 않는다.
+    // 전투 04·승리 05·패배 06은 그대로다.
+    private var boardBGMEntry: String?
+
+    private func playBoardEntry(_ entry: String) {
+        if entry == "MIDI/08.mid" {
+            // 커스텀 곡 없는 구 pak에서는 원본 03번 폴백.
             playCustomBGM(
-                entry: "MIDI/08.mid",
-                fallback: "MIDI/03.mid")
+                entry: entry, fallback: "MIDI/03.mid")
+        } else {
+            playBGM(entry: entry)
         }
+    }
+
+    private func chooseBoardBGM() -> String {
+        var candidates = [
+            "MIDI/08.mid", "MIDI/01.mid",
+            "MIDI/02.mid", "MIDI/03.mid",
+        ]
+        if let archive {
+            // pak에 없는 곡은 후보에서 빼서 폴백 곡이
+            // 두 배 확률로 뽑히지 않게 한다.
+            candidates = candidates.filter { entry in
+                archive.contains(entry)
+                    || archive.contains(entry
+                        .replacingOccurrences(
+                            of: ".mid", with: ".mp3"))
+            }
+        }
+        return candidates.randomElement() ?? "MIDI/03.mid"
+    }
+
+    // 새 게임 시작: 보드곡을 새로 랜덤으로 고른다.
+    func playBoardBGMForNewGame() {
+        boardBGMEntry = chooseBoardBGM()
+        playBoardEntry(boardBGMEntry ?? "MIDI/03.mid")
+    }
+
+    // 이어하기·방 대전·보드 재진입: 고른 곡이 있으면
+    // 그대로 유지하고, 없을 때만 새로 고른다.
+    func playBoardBGM() {
+        if boardBGMEntry == nil {
+            boardBGMEntry = chooseBoardBGM()
+        }
+        playBoardEntry(boardBGMEntry ?? "MIDI/03.mid")
+    }
+
+    // 전투 이탈 뒤에는 시작 때 고른 같은 보드곡으로
+    // 돌아온다(다시 랜덤으로 고르지 않는다).
+    func playBoardBGMAfterBattle() {
+        playBoardBGM()
     }
 
     // 전투 중 BGM은 04번이다(사용자 확인). 같은 번호 MP3가
@@ -609,7 +648,7 @@ final class SoundManager: NSObject, ObservableObject {
     // 다시 재생해 그 구간을 반복한다(사용자 확인). 원본 파일
     // 대조: 04.mp3는 78.402초이고 1.608초에 큰 온셋이 시작되며
     // 이후 25.6초 프레이즈가 반복되는 구조라 반복 시작점으로
-    // 맞는다. 전투가 끝나면 보드 곡(02/03)으로 돌아가고, 다시 진입하면
+    // 맞는다. 전투가 끝나면 시작 때 고른 보드곡으로 돌아가고, 다시 진입하면
     // 04번을 처음부터 틀어 같은 방식으로 반복한다.
     private static let battleBGMLoopStart: TimeInterval = 1.608
 
