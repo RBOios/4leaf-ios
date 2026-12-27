@@ -46,9 +46,9 @@ def main():
     # 전투 승리 때 제로만 슬롯 14 win 포즈를 재생한다.
     assert "member.id == 514" in app
     assert "animations[14].frameIndex(" in app
-    # 공격은 지금(34틱)보다 2.5배 빠르게 압축 재생한다.
+    # 공격은 지금(34틱)보다 1.75배 빠르게 압축 재생한다.
     assert "battleAttackSpeed" in app
-    assert "? 2.5 : 1" in app
+    assert "? 1.75 : 1" in app
     assert "/ battleAttackSpeed(battle, side: side)" in app
 
     pak_candidates = [
