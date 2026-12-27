@@ -55,10 +55,8 @@ win은 머리카락이 오른쪽에 있고 몸이 왼쪽/뒤를 향해
   9~11 상태이상 뒤/옆/앞 normal 5장(총 36틱)
         + 저주 코어 1114
   12 공격 attack 00~31, frames.csv ms를 누적
-     30fps 틱으로 환산(1타 0~6, 2타 7~12, 3타
-     13~25, sheathe 26~31, 총 51틱). GIF
-     zero_triple_slash_end.gif 지연 합계 1710ms와
-     같은 속도다(51틱=1700ms)
+     환산하되 GIF 속도보다 1.5배 빠르게(1타 0~6,
+     2타 7~12, 3타 13~25, sheathe 26~31, 총 34틱)
   13 선행 normal 5장 + 작은 빛 1099 변이 1
   14~16 어빌리티/승리 win 7장(각 4틱, 총 28틱)
   17 dash 5장(각 2틱, 총 10틱) + 소리 318
@@ -71,7 +69,7 @@ win은 머리카락이 오른쪽에 있고 몸이 왼쪽/뒤를 향해
 공격 슬롯 배치는 보이스를 각 타 시작 프레임
 (0·7·13번, 틱 0·7·13)에, 3타 칼 소리는 큰
 초승달 궤적이 실제로 뻗는 16번 프레임 시작
-(틱 17)에 둔다. 소리 레코드 길이는 실제 WAV
+(틱 16)에 둔다. 소리 레코드 길이는 실제 WAV
 길이를 30fps 틱으로 올림한 값이다.
 
 dash: 표준 슬롯 0~16 뒤 슬롯 17에 dash 5장
@@ -195,38 +193,34 @@ ATTACK_MS = [30, 30, 20, 20, 30, 30, 40,
              60, 60, 50, 40, 40, 50, 60, 60, 60, 60,
              70, 70, 70,
              60, 50, 50, 50, 50, 300]
-# 30fps 누적 환산. 프레임마다 따로 반올림하면
-# 50ms가 2틱(66.7ms)으로 늘어 총 56틱(1867ms)이
-# 돼 GIF 총 1710ms보다 약 9% 느려진다. 누적 시각을
-# 반올림해 시작 틱을 정하면 총 51틱(1700ms)으로
-# GIF 속도와 맞는다. 최소 1틱은 유지한다.
+# GIF 속도(총 1710ms)의 1.5배로 빠르게 한다
+# (2026-12-27 사용자 지시). 누적 ms를 1.5로 나눠
+# 30fps 틱으로 환산하면 총 34틱(1133ms)이다.
+# 최소 1틱은 유지하므로 앞 구간 프레임은 각
+# 1틱씩 그대로이고 유지 구간만 짧아진다.
 ATTACK_START_TICKS = [0]
 _cum_ms = 0
 for _ms in ATTACK_MS[:-1]:
     _cum_ms += _ms
     ATTACK_START_TICKS.append(max(
         ATTACK_START_TICKS[-1] + 1,
-        round(_cum_ms * 30 / 1000)))
+        round(_cum_ms * 30 / 1000 / 1.5)))
 _total_ticks = max(ATTACK_START_TICKS[-1] + 1,
-                   round(sum(ATTACK_MS) * 30 / 1000))
+                   round(sum(ATTACK_MS) * 30 / 1000 / 1.5))
 ATTACK_TICKS = [
     (ATTACK_START_TICKS[i + 1]
      if i + 1 < len(ATTACK_START_TICKS) else _total_ticks)
     - ATTACK_START_TICKS[i]
     for i in range(len(ATTACK_MS))]
-assert ATTACK_TICKS == [1, 1, 1, 1, 1, 1, 1,
-                        1, 1, 1, 1, 1, 1,
-                        1, 2, 1, 1, 2, 1, 2, 2, 1, 2,
-                        2, 2, 2,
-                        2, 2, 1, 2, 1, 9]
-assert _total_ticks == 51
+assert ATTACK_TICKS == [1] * 31 + [3]
+assert _total_ticks == 34
 # 타 구간 시작 프레임과 틱: 1타 0번, 2타 7번, 3타 13번.
 ATTACK_SEGMENT_STARTS = (0, 7, 13, 26)
 assert [ATTACK_START_TICKS[i]
-        for i in ATTACK_SEGMENT_STARTS] == [0, 7, 13, 34]
+        for i in ATTACK_SEGMENT_STARTS] == [0, 7, 13, 26]
 # 3타 칼 소리는 큰 궤적이 뻗는 16번 프레임 시작이다.
 ATTACK_EFFECT_TICK = ATTACK_START_TICKS[16]
-assert ATTACK_EFFECT_TICK == 17
+assert ATTACK_EFFECT_TICK == 16
 ATTACK_SOUNDS = [
     (ATTACK_START_TICKS[0], SOUND_TICKS[VOICE_12_SOUND],
      VOICE_12_SOUND),
@@ -238,7 +232,7 @@ ATTACK_SOUNDS = [
      ATTACK_EFFECT_SOUND),
 ]
 assert ATTACK_SOUNDS == [(0, 6, 315), (7, 6, 315),
-                         (13, 13, 316), (17, 18, 317)]
+                         (13, 13, 316), (16, 18, 317)]
 
 # dash frames.csv 규격. OBS 슬롯 17에 넣는다.
 DASH_ANCHOR = (32, 22)
@@ -287,7 +281,7 @@ SLOTS = [
      [], [(0, SOUND_TICKS[DASH_SOUND_ID], DASH_SOUND_ID)]),
 ]
 SLOT_TOTALS = [24, 24, 24, 28, 28, 28, 36, 36, 36,
-               36, 36, 36, 51, 24, 28, 28, 28, 10]
+               36, 36, 36, 34, 24, 28, 28, 28, 10]
 assert [sum(tick for _, tick in steps)
         for steps, _, _ in SLOTS] == SLOT_TOTALS
 
