@@ -115,6 +115,18 @@ def test_phone_ui_scale() -> None:
             "            .frame(width: width, height: height)\n"
             "            .clipped()") in src
     assert ".allowsHitTesting(false)\n            }\n            ." not in src
+    # 아바타 이름 바는 원본 폭 88에 왼쪽 정렬이다.
+    # 바 64 안에 글자 틀 86이 가운데 정렬되면 글자가
+    # 왼쪽으로 밀려 첫 글자가 잘린다(2026-12-27
+    # 실기기 사진, 오른쪽 '컴퓨터 1'). 오프셋 4와
+    # 합쳐 92라 열 폭 96 안에 들어간다.
+    assert "ZStack(alignment: .leading) {\n                DiceResourceImage(entry: \"IMG/avatar.spr\",\n                                  frame: 15 + player.id)" in src
+    assert src.count("width: 88 * phoneUIScale") == 3
+    assert "width: 64 * phoneUIScale" not in src
+    assert "width: 86 * phoneUIScale" not in src
+    assert "width: 84 * phoneUIScale" in src
+    assert 4 + 88 <= 96
+    assert 2 + 84 <= 88
     # 보드 타일·카메라 기본 배율은 그대로
     assert "private let defaultCameraScale: CGFloat = 1.25" in src
 
