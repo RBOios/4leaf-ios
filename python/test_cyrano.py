@@ -51,9 +51,9 @@ def main():
         return 0
     from PIL import Image
     items = read_4lpk(pak_path)
-    assert len(items) == 1099, len(items)
+    assert len(items) == 1101, len(items)
     digest = hashlib.md5(pak_path.read_bytes()).hexdigest()
-    assert digest == "1d83e6115c05edb24e545b9a178397ab", digest
+    assert digest == "c03b322ae26a1f5d31bb015f8a8af66e", digest
 
     chr_data = items["CHR/0512.chr"]
     assert chr_data[196:260].split(b"\0")[0].decode("cp949") \

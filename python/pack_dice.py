@@ -431,6 +431,12 @@ REQUIRED_IDENTITIES = {
     "MIDI/04.mp3": (1883368, 0x1AB0A8C1),
     "MIDI/05.mp3": (483117, 0xF7AEE6C7),
     "MIDI/06.mp3": (820461, 0xBC9D7DA1),
+    # 사용자 커스텀 BGM(2026-12-27): 07 타이틀/메뉴
+    # (0019.mp3, mean -18.0dB를 +2.5dB+리미터로
+    # -16.1dB), 08 맵/보드(0046.mp3, +0.5dB+리미터로
+    # mean -16.1dB). 둘 다 48kHz 모노 64kbps다.
+    "MIDI/07.mp3": (1093101, 0x191163FE),
+    "MIDI/08.mp3": (1218861, 0x02BDF730),
     "CardData/chm_3.gif": (5214, 0xC2C406CF),
     "CardData/chm_4.gif": (5282, 0x74CEDCD5),
     "CHM2X/chm_3.png": (35857, 0xB62DEF04),
@@ -767,7 +773,8 @@ def validate_required_items(items):
 
     접두사 존재만으로는 맵별 자원·BGM이 빠져도 통과하던
     것을 막는다(83회차). 항목 100개 이상, MapList 맵별
-    DMP/DMO/MVE, BGM 7곡(mp3 또는 mid)까지 요구한다.
+    DMP/DMO/MVE, BGM 9곡(원본 7+커스텀 2, mp3 또는
+    mid)까지 요구한다.
     134~145회차: 고정 UI·SND, G3P1·키퍼·OBS 이벤트
     참조, 맵 시작/종료·도달, DMO 좌표, 타일 이름,
     2배 PNG 치수, ABL 이름·CardList·효과 ID 중복,
@@ -787,7 +794,7 @@ def validate_required_items(items):
         assert len(data) == size and \
             binascii.crc32(data) & 0xFFFFFFFF == crc, \
             f"자원 정체성 불일치(맞바꾸기 의심): {entry}"
-    for track in range(7):
+    for track in range(9):
         assert (f"MIDI/{track:02d}.mp3" in items
                 or f"MIDI/{track:02d}.mid" in items), \
             f"필수 BGM 누락: MIDI/{track:02d}"
@@ -2919,14 +2926,16 @@ def validate_mp3(data: bytes, name: str):
     tsse = None
     if data[:3] == b"ID3":
         pos, tsse = _validate_id3v2(data, name)
-    # BGM 7곡 인코더 표기 고정(199-15). 04번 수정본만
-    # Lavf63.16.100이고 나머지는 Lavf62.12.102다.
+    # BGM 인코더 표기 고정(199-15). 원본 곡은
+    # Lavf62.12.102, 04번 수정본과 커스텀 07·08번은
+    # Lavf63.16.100이다.
     if name.startswith("MIDI/") and name.endswith(".mp3"):
         # 04번은 원본 추출본 Lavf62.12.102와 수정본
         # Lavf63.16.100 둘 다 알려진 표기다.
         allowed_tsse = (
             {"Lavf62.12.102", "Lavf63.16.100"}
-            if name == "MIDI/04.mp3"
+            if name in ("MIDI/04.mp3", "MIDI/07.mp3",
+                        "MIDI/08.mp3")
             else {"Lavf62.12.102"})
         assert tsse in allowed_tsse, \
             f"MP3 TSSE 불일치 {tsse!r}: {name}"
