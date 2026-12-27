@@ -497,7 +497,7 @@ def test_wide_phone_layout_and_start_light():
     assert ".frame(height: 27)" in swift
     assert ".textFieldStyle(.plain)" in swift
     assert ".textFieldStyle(.roundedBorder)" not in swift
-    assert app.count(".controlSize(.mini)") >= 4
+    assert app.count(".controlSize(.mini)") >= 2  # 222-21·22 small로 상향
     assert swift.count(".controlSize(.mini)") >= 5
     # 로비 높이 합계 40+452+32+76=600, 왼쪽 204+8+240=452라
     # PLAYER 8행과 ROOM INFO 다시만들기가 가려지지 않는다.

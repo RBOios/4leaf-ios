@@ -7437,12 +7437,150 @@ struct GameEngine {
         return false
     }
 
+    // 213~224 검수 조우 게이트 공통 경로 거리(AI 추정).
+    // 216-1~216-8: 경로 중간 왕폭탄(밟으면 시작 귀환)과
+    // 적대 키퍼(그 칸 전투에서 이동 종료)는 차단물이다.
+    // 목표 칸 자체가 키퍼면 도착을 허용하고, 폭탄 칸은
+    // 목표여도 밟는 순간 귀환이라 도착으로 세지 않는다.
+    // 217-1~217-8: 워프·전진 타일은 정확히 착지할 때만
+    // 발동하므로, 최소 이동보다 가까운 타일을 지나치는
+    // 경로는 도착·점프 지름길로 넣지 않는다. 점프·워프
+    // 최종 칸에 정확히 멈춘 경우의 연쇄만 허용한다.
+    func auditPathDistance(from: NodeRef, target: NodeRef,
+                           maxSteps: Int, minMove: Int,
+                           moverOwner: Int,
+                           moverUnitID: Int? = nil) -> Int? {
+        if graph.sameCell(from, target) { return 0 }
+        guard maxSteps > 0 else { return nil }
+        func cellKey(_ ref: NodeRef) -> String {
+            let node = graph.node(ref)
+            return "\(node.x),\(node.y)"
+        }
+        let bombCells = Set(bombs.filter {
+            $0.owner != moverOwner
+                && !($0.justInstalledBy == moverOwner
+                    && $0.justInstalledUnitID != nil
+                    && $0.justInstalledUnitID == moverUnitID)
+        }.map { cellKey($0.position) })
+        let keeperCells = Set(keepers.filter {
+            keeperIsHostile($0, to: moverOwner)
+        }.map { cellKey($0.position) })
+        func blocked(_ ref: NodeRef) -> Bool {
+            if graph.sameCell(ref, from) { return false }
+            if bombCells.contains(cellKey(ref)) { return true }
+            return keeperCells.contains(cellKey(ref))
+                && !graph.sameCell(ref, target)
+        }
+        // landed: 이 칸에 정확히 멈출 수 있는 도착인가.
+        var visited: [String: Int] = [:]
+        var frontier: [(ref: NodeRef, steps: Int,
+                        landed: Bool)] = [(from, 0, true)]
+        while !frontier.isEmpty {
+            frontier.sort { $0.steps < $1.steps }
+            let (ref, steps, landed) = frontier.removeFirst()
+            guard steps <= maxSteps else { continue }
+            let key = "\(ref.route)-\(ref.index)-\(landed)"
+            if let seen = visited[key], seen < steps {
+                continue
+            }
+            if steps > 0, graph.sameCell(ref, target) {
+                return steps
+            }
+            func push(_ next: NodeRef, _ nextSteps: Int,
+                      _ nextLanded: Bool) {
+                guard nextSteps <= maxSteps,
+                      graph.contains(next), !blocked(next)
+                else { return }
+                let nextKey = "\(next.route)-\(next.index)"
+                    + "-\(nextLanded)"
+                if nextSteps < (visited[nextKey] ?? Int.max) {
+                    visited[nextKey] = nextSteps
+                    frontier.append(
+                        (next, nextSteps, nextLanded))
+                }
+            }
+            // 착지한 워프·전진 타일만 지름길을 연다.
+            let exactStop = landed || steps >= minMove
+            if steps > 0, exactStop {
+                if tile(at: ref).isWarp,
+                   graph.node(ref).linkType == 10 {
+                    let landing = graph.linkTarget(
+                        graph.node(ref))
+                    if graph.contains(landing) {
+                        push(landing, steps, true)
+                    }
+                }
+                if tile(at: ref) == .forward3
+                    || tile(at: ref) == .forward4 {
+                    let jump = tile(at: ref) == .forward3
+                        ? 3 : 4
+                    var jumpFrontier: [(NodeRef, Int)] =
+                        [(ref, 0)]
+                    var jumpSeen: Set<String> = [
+                        "\(ref.route)-\(ref.index)-0"]
+                    while !jumpFrontier.isEmpty {
+                        let (cur, spent) =
+                            jumpFrontier.removeFirst()
+                        if spent == jump {
+                            push(cur, steps, true)
+                            continue
+                        }
+                        for next in graph.successors(of: cur) {
+                            let nextSpent = spent
+                                + graph.stepCost(
+                                    from: cur, to: next)
+                            guard nextSpent <= jump
+                            else { continue }
+                            let jumpKey = "\(next.route)"
+                                + "-\(next.index)-\(nextSpent)"
+                            if jumpSeen.insert(jumpKey)
+                                .inserted {
+                                jumpFrontier.append(
+                                    (next, nextSpent))
+                            }
+                        }
+                    }
+                }
+            }
+            // 목표 키퍼 칸에서는 더 나아가지 않는다.
+            if steps > 0,
+               keeperCells.contains(cellKey(ref)) {
+                continue
+            }
+            for next in graph.successors(of: ref) {
+                let nextSteps = steps
+                    + graph.stepCost(from: ref, to: next)
+                push(next, nextSteps, nextSteps >= minMove)
+            }
+        }
+        return nil
+    }
+
     // 201~212 검수: 충전 가치·상대 위협·어빌-50% 내부 합계가
     // 실제 컴퓨터 발동 게이트(조우 방향·지속 도달·감옥 보류·
     // 골 임박·이동 카드 등)와 어긋나지 않게 공통으로 본다.
     // kind: 0 공격 방향, 1 방어 방향, 2 양방향.
+    // 213~224 검수(AI 추정): 아래 테마를 이 게이트 한곳에서
+    // 본다. 능력별 대응은 auditBattleGate 주석에 적는다.
+    // 213 Peace 만료, 214 강제 요인 만료, 215 최소 이동
+    // 초과, 216 경로 중간 차단, 217 워프·전진 통과 착지
+    // 오인, 219 방어 방향 자기 이동 차감, 220 감옥 상대
+    // 도달 합 절반 오류, 221 위협 차례 순서, 222 이동
+    // 카드, 223 매 턴 최대 눈 확률 할인, 224 상대 도주
+    // 경로 토폴로지. 218 상대 골 임박은 auditBattleGate,
+    // 219-8 Peace 게이트는 auditPeaceGate에서 본다.
     func auditEncounterLikely(player: Int, unit: UnitState,
-                              turns: Int, kind: Int) -> Bool {
+                              turns: Int, kind: Int,
+                              charge: Bool = true) -> Bool {
+        // 223-1~223-8: 매 턴 최대 눈 연속은 확률이 급격히
+        // 낮아 최대값과 기대값의 중간으로 할인한다(AI 추정).
+        func discounted(dice: Int, sides: Int,
+                        finalBonus: Int) -> Int {
+            let peak = max(1, dice * sides + finalBonus)
+            let expected = max(
+                1, dice * (sides + 1) / 2 + finalBonus)
+            return max(1, (peak + expected) / 2)
+        }
         func ownReach(turn: Int) -> Int {
             if turn + 1 < unit.jailedTurns { return 0 }
             var dice = unit.moveDiceCount
@@ -7468,7 +7606,9 @@ struct GameEngine {
                 + Self.attributeBonus(
                     member: unit.members[0], role: .disk,
                     mapAttribute: mapAttribute)
-            let value = max(1, dice * sides + finalBonus)
+            let value = discounted(
+                dice: dice, sides: sides,
+                finalBonus: finalBonus)
             if unit.jailedTurns > 0,
                turn + 1 == unit.jailedTurns {
                 return value / 2
@@ -7476,10 +7616,8 @@ struct GameEngine {
             return value
         }
         func foePerTurn(_ foe: UnitState, owner: Int,
-                        turn: Int, fleeing: Bool) -> Int {
-            if fleeing, turn + 1 < foe.jailedTurns {
-                return 0
-            }
+                        turn: Int) -> Int {
+            if turn + 1 < foe.jailedTurns { return 0 }
             var count = foe.moveDiceCount
             count += foe.effects.filter {
                 $0.kind == .moveDice
@@ -7503,90 +7641,259 @@ struct GameEngine {
                 + Self.attributeBonus(
                     member: foe.members[0], role: .disk,
                     mapAttribute: mapAttribute)
-            return max(1, count * sides + finalBonus)
+            let value = discounted(
+                dice: count, sides: sides,
+                finalBonus: finalBonus)
+            // 220-1~220-8: 감옥 탈출 턴만 절반으로 보고
+            // 이후 턴은 온전히 센다. 합계 전체를 절반으로
+            // 나누던 오류를 고친다.
+            if foe.jailedTurns > 0,
+               turn + 1 == foe.jailedTurns {
+                return value / 2
+            }
+            return value
+        }
+        func minMove(of mover: UnitState) -> Int {
+            var diceCount = mover.moveDiceCount
+                + mover.effectMagnitude(.moveDice)
+                + mover.effectMagnitude(.goddessShoes)
+            diceCount = max(1, min(4, diceCount))
+            let minPerDie = mover.nextRollBias > 0
+                ? mover.moveDiceSides / 2 : 1
+            return max(1,
+                diceCount * minPerDie
+                    + mover.effectMagnitude(.moveFinal)
+                    + Self.attributeBonus(
+                        member: mover.members[0],
+                        role: .disk,
+                        mapAttribute: mapAttribute))
+        }
+        func remaining(_ mover: UnitState,
+                       _ effect: TimedEffect.Kind) -> Int {
+            mover.effects.filter { $0.kind == effect }
+                .map(\.remainingTurns).max() ?? 0
+        }
+        // 222-1~222-8: 날개 1~12칸·4칸 전후진은 정확 착지
+        // 이동이라 도달·도주·최소 이동 판정에 함께 넣는다.
+        // 이미 카드를 쓴 턴이면 보유로 세지 않는다.
+        func cardReach(owner: Int) -> Int {
+            if players[owner].cardUsedThisTurn { return 0 }
+            var best = 0
+            for card in players[owner].cards {
+                if card.effect == .wing {
+                    best = max(best, 12)
+                } else if card.effect == .fourStep {
+                    best = max(best, 4)
+                }
+            }
+            return best
         }
         let span = max(1, turns)
         let perTurn = ownReach(turn: 0)
+        let ownMinMove = minMove(of: unit)
+        let ownCard = cardReach(owner: player)
         let reach = (0..<span).reduce(0) {
             $0 + ownReach(turn: $1)
         }
         if kind != 1, keepers.contains(where: {
             keeperIsHostile($0, to: player)
                 && (graph.sameCell($0.position, unit.position)
-                    || canReachCell(from: unit.position,
-                                    target: $0.position,
-                                    maxSteps: reach))
+                    || auditPathDistance(
+                        from: unit.position,
+                        target: $0.position,
+                        maxSteps: reach + ownCard,
+                        minMove: ownMinMove,
+                        moverOwner: player,
+                        moverUnitID: unit.id) != nil)
         }) { return true }
-        let myRaider = unit.hasEffect(.raiderAura)
         return players.indices.contains { other in
             other != player && !sameTeam(other, player)
                 && players[other].units.contains { foe in
-                    let forced = myRaider
-                        || (kind != 0
-                            && foe.hasEffect(.raiderAura))
-                        || foe.keeperAuraActive(graph: graph)
-                        || tile(at: foe.position) == .arena
-                        || tile(at: unit.position) == .arena
-                        || ((tile(at: foe.position).isWarp
-                                || tile(at: unit.position).isWarp)
-                            && !unit.hasPeace && !foe.hasPeace)
-                    if !forced, unit.hasPeace || foe.hasPeace {
+                    // 213-1~213-8: Peace 잔여가 지속보다
+                    // 먼저 끝나면 만료 뒤 전투 기회를 본다.
+                    let peaceWait = max(
+                        remaining(unit, .peace),
+                        remaining(foe, .peace))
+                    // 214-1~214-8: 강제 요인은 잔여 턴
+                    // 안에서만 강제 전투가 성립한다. 아레나는
+                    // 그 칸을 떠나면 끝나 1턴으로 본다.
+                    var forcedTurns = remaining(
+                        unit, .raiderAura)
+                    if kind != 0 {
+                        forcedTurns = max(
+                            forcedTurns,
+                            remaining(foe, .raiderAura))
+                    }
+                    if foe.keeperAuraActive(graph: graph) {
+                        forcedTurns = max(
+                            forcedTurns,
+                            remaining(foe, .keeperAura))
+                    }
+                    if tile(at: foe.position) == .arena
+                        || tile(at: unit.position) == .arena {
+                        forcedTurns = max(forcedTurns, 1)
+                    }
+                    let warpForced = peaceWait == 0
+                        && (tile(at: foe.position).isWarp
+                            || tile(at: unit.position).isWarp)
+                    let forced = forcedTurns > 0 || warpForced
+                    if peaceWait > 0, forcedTurns == 0,
+                       peaceWait >= span {
                         return false
                     }
                     if graph.sameCell(foe.position,
                                       unit.position) {
                         return forced || kind != 0
                     }
-                    let flee = (0..<span).reduce(0) {
-                        $0 + foePerTurn(foe, owner: other,
-                                        turn: $1,
-                                        fleeing: true) / 2
+                    // 강제 요인이 Peace 만료 전에 끝나고
+                    // Peace가 지속 내내 남으면 강제 구간
+                    // 안에서만 닿아야 조우다.
+                    var window = span
+                    if peaceWait > 0, forcedTurns > 0,
+                       peaceWait > forcedTurns,
+                       peaceWait >= span {
+                        window = min(span, forcedTurns)
                     }
-                    let closure = max(perTurn, reach - flee)
-                    var foeReach = 0
-                    for turn in 0..<span
-                    where turn + 1 >= foe.jailedTurns {
-                        foeReach += foePerTurn(
-                            foe, owner: other, turn: turn,
-                            fleeing: false)
+                    let windowReach = (0..<window).reduce(0) {
+                        $0 + ownReach(turn: $1)
                     }
-                    if foe.jailedTurns > 0 { foeReach /= 2 }
-                    if kind == 1 {
-                        return canReachCell(
-                            from: foe.position,
-                            target: unit.position,
-                            maxSteps: foeReach)
-                    }
-                    if kind == 2, canReachCell(
-                        from: foe.position,
-                        target: unit.position,
-                        maxSteps: foeReach) {
-                        return true
-                    }
-                    if !forced, span <= 1,
-                       let gap = pathDistance(
-                           from: unit.position,
-                           target: foe.position,
-                           maxSteps: closure) {
-                        var diceCount = unit.moveDiceCount
-                            + unit.effectMagnitude(.moveDice)
-                            + unit.effectMagnitude(.goddessShoes)
-                        diceCount = max(1, min(4, diceCount))
-                        let minPerDie = unit.nextRollBias > 0
-                            ? unit.moveDiceSides / 2 : 1
-                        let minMove = max(1,
-                            diceCount * minPerDie
-                                + unit.effectMagnitude(.moveFinal)
-                                + Self.attributeBonus(
-                                    member: unit.members[0],
-                                    role: .disk,
-                                    mapAttribute: mapAttribute))
-                        if gap < minMove { return false }
-                    }
-                    return canReachCell(
+                    let foeCard = cardReach(owner: other)
+                    let gap = auditPathDistance(
                         from: unit.position,
                         target: foe.position,
-                        maxSteps: closure)
+                        maxSteps: windowReach + ownCard,
+                        minMove: ownMinMove,
+                        moverOwner: player,
+                        moverUnitID: unit.id)
+                    // 도주량은 할인 도달의 3/4쯤인 기대
+                    // 이동으로 본다(223 할인 뒤 보정).
+                    var flee = (0..<window).reduce(0) {
+                        $0 + foePerTurn(
+                            foe, owner: other,
+                            turn: $1) * 3 / 4
+                    }
+                    // 224-1~224-8: 상대 앞 경로가 분기
+                    // 합류·꺾임으로 간격을 벌리지 못하면
+                    // 도주량을 그만큼 줄인다. 상대가 고를
+                    // 수 있는 가장 멀어지는 후계 칸까지의
+                    // 간격 증가로 본다(AI 추정).
+                    let closureBeforeTopology = charge
+                        ? max(perTurn, windowReach - flee)
+                            + ownCard
+                        : max(0, windowReach - flee) + ownCard
+                    if let gap, flee > 0,
+                       gap > closureBeforeTopology {
+                        let depth = 6
+                        var seen: Set<NodeRef> = [foe.position]
+                        var layer: [(NodeRef, Int)] =
+                            [(foe.position, 0)]
+                        var frontierCells: [NodeRef] = []
+                        while !layer.isEmpty {
+                            let (ref, spent) =
+                                layer.removeFirst()
+                            if spent >= depth {
+                                frontierCells.append(ref)
+                                continue
+                            }
+                            var advanced = false
+                            for next in graph.successors(
+                                of: ref) {
+                                let nextSpent = spent
+                                    + graph.stepCost(
+                                        from: ref, to: next)
+                                guard nextSpent <= depth
+                                else { continue }
+                                advanced = true
+                                if seen.insert(next).inserted {
+                                    layer.append(
+                                        (next, nextSpent))
+                                }
+                            }
+                            if !advanced {
+                                frontierCells.append(ref)
+                            }
+                        }
+                        var bestGrowth = 0
+                        for cell in frontierCells {
+                            if let dist = auditPathDistance(
+                                from: unit.position,
+                                target: cell,
+                                maxSteps: gap + depth + 6,
+                                minMove: ownMinMove,
+                                moverOwner: player,
+                                moverUnitID: unit.id) {
+                                bestGrowth = max(
+                                    bestGrowth, dist - gap)
+                            }
+                        }
+                        if bestGrowth < depth {
+                            flee = flee * max(
+                                bestGrowth, 1) / depth
+                        }
+                    }
+                    // 상대 이동 카드 도주는 아낄 수 있어
+                    // 절반만 뺀다(222, AI 추정).
+                    flee += foeCard / 2
+                    // 221-1~221-8: 충전은 자기 차례 발동이라
+                    // 첫 턴 도달 하한이 맞지만, 상대 위협은
+                    // 평가 쪽이 먼저 이동해 간격을 벌리므로
+                    // 하한을 깔지 않는다.
+                    let closure = charge
+                        ? max(perTurn, windowReach - flee)
+                            + ownCard
+                        : max(0, windowReach - flee) + ownCard
+                    var foeReach = 0
+                    for turn in 0..<window {
+                        foeReach += foePerTurn(
+                            foe, owner: other, turn: turn)
+                    }
+                    foeReach += foeCard
+                    // 219-1~219-7: 방어 방향은 자기 말이
+                    // 지속 동안 전진해 간격을 벌리는 양을
+                    // 뺀다. 첫 턴 덮침은 하한으로 남긴다.
+                    let ownFlee = (0..<window).reduce(0) {
+                        $0 + ownReach(turn: $1) * 3 / 4
+                    } + ownCard / 2
+                    let foeFirstTurn = foePerTurn(
+                        foe, owner: other, turn: 0) + foeCard
+                    let foeClosure = max(
+                        foeFirstTurn, foeReach - ownFlee)
+                    let foeMinMove = minMove(of: foe)
+                    func defenseEncounter() -> Bool {
+                        guard let foeGap = auditPathDistance(
+                            from: foe.position,
+                            target: unit.position,
+                            maxSteps: foeClosure,
+                            minMove: foeMinMove,
+                            moverOwner: other,
+                            moverUnitID: foe.id)
+                        else { return false }
+                        // 215-2 등: 상대 최소 이동이 간격보다
+                        // 크면 상대가 지나쳐 방어 전투가
+                        // 성립하지 않는다. 강제 전투와 이동
+                        // 카드 정확 착지는 예외다.
+                        if !forced, foe.jailedTurns == 0,
+                           foeGap < foeMinMove,
+                           foeCard < foeGap {
+                            return false
+                        }
+                        return true
+                    }
+                    if kind == 1 {
+                        return defenseEncounter()
+                    }
+                    if let gap, gap <= closure,
+                       forced || gap >= ownMinMove
+                        || ownCard >= gap {
+                        // 215-1 등: 지속과 무관하게 첫 턴
+                        // 최소 이동이 간격보다 크면 상대를
+                        // 지나쳐 공격 전투가 성립하지 않는다.
+                        return true
+                    }
+                    if kind == 2 {
+                        return defenseEncounter()
+                    }
+                    return false
                 }
         }
     }
@@ -7699,6 +8006,29 @@ struct GameEngine {
     // 저주타일·KeeperC(설치 쪽은 충전 케이스에서).
     // 이동: 204-3 이동C·D, 204-4 이동A·B, 205-6 이동
     // A·B 위협, 205-7 이동C·D 위협.
+    // 213~224 능력별 대응(AI 추정, 게이트 공통 적용):
+    // 213-1/214-1/215-1/216-1/217-1/222-1/223-1/224-1
+    // 공격B·C·Destroy, 218-1/221-1 공격A·B·C·Destroy.
+    // 213-2/214-2/215-2/216-2/217-2/219-1/220-1/222-2/
+    // 223-2/224-2 방어A·B·C·Block, 218-2 방어 위협.
+    // 213-3/214-3/215-3/216-3/217-3/219-2/220-2/220-3/222-3/
+    // 223-3/224-3 지력B·C·팀 지력+, 218-3 지력A·B·C,
+    // 218-4 팀 지력+, 221-2 지력·팀 지력+ 위협.
+    // 213-4/214-4/215-4/216-4/217-4 GS·Destroy+Block,
+    // 219-3/220-4 Destroy+Block 방어 쪽, 218-5/222-5/
+    // 221-4 Destroy+Block, 222-4/221-3 GS, 218-5 GS 포함.
+    // 213-5/214-5/215-5/216-5/217-5/222-6/223-5/224-5
+    // 발키리·재굴림, 219-4/220-5 방어 참가자 쪽,
+    // 218-6/221-5/221-6 발키리·재굴림 위협.
+    // 213-6/214-6/215-6/216-6/217-6/222-7/223-6/224-6
+    // 상대 주사위-6·주사위+6, 219-5/220-6 방어 참가자
+    // 쪽, 218-7/221-7 위협.
+    // 213-7/214-7/215-7/216-7/217-7 체인지·오리발,
+    // 219-6/220-7 체인지·오리발, 213-8/214-8/215-8/
+    // 216-8/217-8/219-7/220-8 홀수·짝수 저주,
+    // 218-8/221-8/222-8/223-8/224-8 체인지·오리발·홀짝,
+    // 223-4/224-4 GS·Destroy+Block, 223-7/224-7
+    // 체인지·오리발.
     func auditBattleGate(player: Int, unit: UnitState,
                          member: Chessman, index: Int,
                          charge: Bool) -> Bool {
@@ -7738,7 +8068,11 @@ struct GameEngine {
         }
         // 212-1~8: 골 임박 말의 버프 만충은 충전
         // 카드 우선순위를 앞당기지 않는다.
-        if charge,
+        // 218-1~218-8: 상대 위협(charge=false)도 골 거리
+        // 4 이하 전투 버프 만충은 제외한다. 종료 칸은
+        // 지나치는 즉시 승리라 전투 기회가 없을 수 있다.
+        // 이동 등급 위협은 218 범위가 아니라 그대로 둔다.
+        if (charge || battle.contains(ability)),
            (goalDistances[unit.position] ?? Int.max) <= 4 {
             return false
         }
@@ -7843,8 +8177,13 @@ struct GameEngine {
                 return false
             }
         case .reroll:
-            // 203-3: Peace 중에는 재굴림 무장을 미룬다.
-            if unit.hasPeace { return false }
+            // 203-3·213-5: Peace가 재굴림 지속(2턴) 내내
+            // 남을 때만 무장을 미룬다. 잔여 1턴이면 만료
+            // 뒤 1턴은 발동 기회가 있다.
+            let peaceRemaining = unit.effects.filter {
+                $0.kind == .peace
+            }.map(\.remainingTurns).max() ?? 0
+            if peaceRemaining >= 2 { return false }
             // 208-8: 솔로는 양쪽 고정일 때만 막힌다.
             let defenderID = unit.members.count > 1
                 ? unit.members[1].id : unit.members[0].id
@@ -7894,7 +8233,7 @@ struct GameEngine {
             ? 3 : turns
         return auditEncounterLikely(
             player: player, unit: unit, turns: span,
-            kind: kind)
+            kind: kind, charge: charge)
     }
 
     // 206-3·206-4·207-5·207-6·209-8: 설치형 어빌리티
@@ -8130,13 +8469,28 @@ struct GameEngine {
                     let foePeace = foe.effects.filter {
                         $0.kind == .peace
                     }.map(\.remainingTurns).max() ?? 0
+                    let foeBehind = foeDistance > distance
+                    // 219-8: 뒤쪽 상대 추격은 자기 말이
+                    // Peace 지속 동안 전진해 간격을 벌리는
+                    // 양(기대 이동 한 턴분, 최대 6칸)을
+                    // 도달 예산에서 뺀다(AI 추정).
+                    var ownDice = unit.moveDiceCount
+                        + unit.effectMagnitude(.moveDice)
+                        + unit.effectMagnitude(.goddessShoes)
+                    ownDice = max(1, min(4, ownDice))
+                    let ownPerTurn = ownDice
+                        * unit.moveDiceSides
+                        + unit.effectMagnitude(.moveFinal)
+                    let chaseBudget = foeBehind
+                        ? max(1, 12 - min(6, ownPerTurn / 2))
+                        : 12
                     let reachable = canReachCell(
                         from: foe.position,
-                        target: unit.position, maxSteps: 12)
+                        target: unit.position,
+                        maxSteps: chaseBudget)
                         || canReachCell(
                             from: unit.position,
                             target: foe.position, maxSteps: 12)
-                    let foeBehind = foeDistance > distance
                     let ownSide = battleSideExpectation(
                         player: player, unit: unit,
                         attacking: !foeBehind,
