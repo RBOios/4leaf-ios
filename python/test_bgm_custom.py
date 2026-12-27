@@ -49,9 +49,20 @@ def main():
     assert sound.count('"MIDI/07.mid"') >= 4
     assert sound.count('"MIDI/08.mid"') >= 5
 
+    # 전환 시점: 오프라인 셋업(엔진 없음·이어하기 아님·
+    # 방 아님)에서는 메뉴곡 07 유지, startGame에서 08.
+    app = (REPO / "FourLeafApp.swift").read_text(
+        encoding="utf-8")
+    assert "engine == nil, resumeSlot == nil" in app
+    assert "!isRoomGame" in app
+    start = app.split("private func startGame(")[1] \
+        .split("private func apply(")[0]
+    assert "store.audio.playBoardBGM()" in start
+
     rules = (REPO / "RULES.md").read_text(encoding="utf-8")
     assert "커스텀 BGM(2026-12-27" in rules
     assert "mean -16.1dB" in rules
+    assert "게임 시작" in rules and "셋업" in rules
 
     # 맞바꾸기·다른 곡 거부(합성 입력).
     expect_error(
