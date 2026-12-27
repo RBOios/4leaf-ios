@@ -108,7 +108,7 @@ def main():
         "인원·사람·제한·슬롯",
         # 195·196
         "검색어·정렬은 유지한다", "Rectangle().inset(by: -4)",
-        ".frame(height: 40)", ".minimumScaleFactor(0.65)",  # 203·204회차에서 상향
+        ".frame(height: 40)", ".minimumScaleFactor(0.8)",  # 223-17에서 0.65→0.8 상향
         'Text("팀").frame(width: 104, alignment: .leading)',
         "이름 머리는 초상이 아닌 이름 글자 위에",
         # 197·198
