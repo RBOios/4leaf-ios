@@ -28,17 +28,24 @@ def expect_error(fn, label):
 def main():
     sound = (REPO / "SoundManager.swift").read_text(
         encoding="utf-8")
-    # 메뉴 07, 보드 진입 08, 전투 이탈 02/08, 구 pak 03 폴백.
+    # 메뉴 07, 셋업 00, 보드 08·01·02·03 랜덤 고정,
+    # 구 pak은 메뉴 03 폴백·보드 후보에서 08 제외.
     menu = sound.split("func playMenuBGM()")[1] \
-        .split("func playBoardBGM()")[0]
+        .split("func playSetupBGM()")[0]
     assert '"MIDI/07.mid"' in menu
     assert '"MIDI/03.mid"' in menu
-    board = sound.split("func playBoardBGM()")[1] \
+    board = sound.split("func playSetupBGM()")[1] \
         .split("func playBattleBGM")[0]
-    assert '"MIDI/08.mid"' in board
-    assert '"MIDI/02.mid"' in board
-    assert '"MIDI/03.mid"' in board
+    assert '"MIDI/00.mid"' in board
+    for track in ("08", "01", "02", "03"):
+        assert f'"MIDI/{track}.mid"' in board
     assert '"MIDI/07.mid"' not in board
+    assert "randomElement()" in board
+    # 전투 뒤에는 다시 고르지 않고 같은 곡으로 복귀.
+    after = board.split("func playBoardBGMAfterBattle()")[1]
+    assert "playBoardBGM()" in after
+    assert "randomElement" not in after
+    assert "chooseBoardBGM" not in after
     # 전투·승리·패배 원본 규칙 유지.
     assert 'playBGM(entry: "MIDI/04.mid")' in sound
     assert 'playBGM(entry: "MIDI/05.mid")' in sound
@@ -50,19 +57,25 @@ def main():
     assert sound.count('"MIDI/08.mid"') >= 5
 
     # 전환 시점: 오프라인 셋업(엔진 없음·이어하기 아님·
-    # 방 아님)에서는 메뉴곡 07 유지, startGame에서 08.
+    # 방 아님)에서는 셋업곡 00, startGame에서 보드곡
+    # 랜덤 선택, 방 게임 시작에서도 새로 선택.
     app = (REPO / "FourLeafApp.swift").read_text(
         encoding="utf-8")
     assert "engine == nil, resumeSlot == nil" in app
     assert "!isRoomGame" in app
+    assert "store.audio.playSetupBGM()" in app
     start = app.split("private func startGame(")[1] \
         .split("private func apply(")[0]
-    assert "store.audio.playBoardBGM()" in start
+    assert "store.audio.playBoardBGMForNewGame()" in start
+    room = app.split("private func startRoomGame(")[1] \
+        .split("private func load(")[0]
+    assert "store.audio.playBoardBGMForNewGame()" in room
 
     rules = (REPO / "RULES.md").read_text(encoding="utf-8")
     assert "커스텀 BGM(2026-12-27" in rules
     assert "mean -16.1dB" in rules
     assert "게임 시작" in rules and "셋업" in rules
+    assert "랜덤" in rules and "골인" in rules
 
     # 맞바꾸기·다른 곡 거부(합성 입력).
     expect_error(
