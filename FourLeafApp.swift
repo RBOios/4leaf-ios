@@ -3022,6 +3022,8 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
         510: 510,
         // 시라노는 사용자가 준 초상화를 쓴다.
         512: 512,
+        // 제로는 사용자가 준 초상화를 쓴다.
+        514: 514,
     ]
 
     // 플레이어 아바타. 양옆 패널은 체스맨 초상이 아니라 자기
@@ -5367,33 +5369,37 @@ struct ContentView: View {
             selectedMap = info
         } label: {
             ZStack(alignment: .topLeading) {
+                // 분류 라벨을 키운다(209회차 16번).
                 Text(categoryName)
-                    .font(.caption2)
+                    .font(.caption.bold())
                     .foregroundStyle(DiceTheme.accent)
                     .padding(6)
                 VStack(spacing: 2) {
+                    // 이름·설명이 분류와 겹치지 않게
+                    // 칸을 키우고 최소 배율을 올린다
+                    // (206회차 19번, 208회차 16번).
                     Text(info.name)
                         .font(.headline)
                         .foregroundStyle(.white)
                         .multilineTextAlignment(.center)
                         .lineLimit(2)
-                        .minimumScaleFactor(0.7)
+                        .minimumScaleFactor(0.8)
                     if !description.isEmpty {
                         Text(description)
-                            .font(.caption2)
+                            .font(.caption)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                             .lineLimit(3)
-                            .minimumScaleFactor(0.75)
+                            .minimumScaleFactor(0.85)
                     }
                 }
                 .padding(.horizontal, 4)
-                .padding(.top, 16)
+                .padding(.top, 20)
                 .frame(maxWidth: .infinity,
                        maxHeight: .infinity)
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 104)
+            .frame(height: 112)
             .background(RoundedRectangle(cornerRadius: 8)
                 .fill(DiceTheme.panelDark.opacity(0.85)))
             .overlay(RoundedRectangle(cornerRadius: 8)
@@ -6100,9 +6106,15 @@ struct BoardView: View {
             // 전투 BGM(04번), 아니면 보드 BGM이다.
             if effectiveBattleScreen != nil {
                 store.audio.playBattleBGM()
+            } else if let engine, engine.winner != nil {
+                // 결과 상태로 다시 들어온 경우도 원본 결과곡.
+                if localSideWon(engine) {
+                    store.audio.playWinBGM()
+                } else {
+                    store.audio.playLoseBGM()
+                }
             } else {
-                store.audio.playBoardBGM(
-                    mapID: info.id, category: info.category)
+                store.audio.playBoardBGM()
             }
         }
         // BATTLE 화면이 열리면 전투 BGM(04번), 닫히면 원래
@@ -6110,12 +6122,14 @@ struct BoardView: View {
         // 걸어가는 도중에는 바뀌지 않는다.
         .onChange(of: effectiveBattleScreen == nil) { isClosed in
             if isClosed {
-                if let engine, engine.winner != nil,
-                   !localSideWon(engine) {
-                    store.audio.playLoseBGM()
+                if let engine, engine.winner != nil {
+                    if localSideWon(engine) {
+                        store.audio.playWinBGM()
+                    } else {
+                        store.audio.playLoseBGM()
+                    }
                 } else {
-                    store.audio.playBoardBGM(
-                        mapID: info.id, category: info.category)
+                    store.audio.playBoardBGMAfterBattle()
                 }
             } else {
                 store.audio.playBattleBGM()
@@ -6375,8 +6389,9 @@ struct BoardView: View {
                 } label: {
                     ZStack {
                         if store.uiImage(entry: "IMG/menu.bmp") == nil {
+                            // 폴백 글자를 키운다(210회차 17번).
                             Text("EXIT")
-                                .font(.system(size: 11, weight: .heavy))
+                                .font(.system(size: 13, weight: .heavy))
                                 .foregroundStyle(.yellow)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
@@ -6900,12 +6915,15 @@ struct BoardView: View {
             ForEach(Array(unit.members.prefix(4).enumerated()),
                     id: \.offset) { row, member in
                 // 행 주인을 왼쪽에 적는다(177회차 18번).
+                // 멤버 이름은 두 줄까지 접어 작게
+                // 줄이지 않는다(203회차 16번).
                 Text(row == 0
                      ? "★\(member.name)" : member.name)
-                    .font(.system(size: 8.5, weight: .bold))
+                    .font(.system(size: 9, weight: .bold))
                     .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.5)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.7)
+                    .multilineTextAlignment(.center)
                     .frame(width: 50)
                     .position(x: 25, y: rowY[row])
                 let values = [member.moveDice, member.attackDice,
@@ -6913,35 +6931,45 @@ struct BoardView: View {
                               player.gaugePercent(member: member)]
                 ForEach(Array(values.enumerated()),
                         id: \.offset) { column, value in
+                    // 능력치 숫자를 키운다(212회차 17번).
                     Text("\(value)")
-                        .font(.system(size: 11, weight: .bold))
+                        .font(.system(size: 12.5, weight: .bold))
                         .foregroundStyle(.white)
                         .position(x: columnX[column],
                                   y: rowY[row])
                 }
             }
+            // 이름·감옥·다음 버튼이 겹치지 않게
+            // 자리를 나눈다(203회차 17번, 207회차 18번).
             Text(player.displayName)
-                .font(.system(size: 10, weight: .bold))
+                .font(.system(size: 10.5, weight: .bold))
                 .foregroundStyle(.white)
                 .lineLimit(1)
-                .frame(width: 90)
-                .position(x: 55, y: 12)
+                .minimumScaleFactor(0.7)
+                .frame(width: 70, alignment: .leading)
+                .position(x: 38, y: 12)
             Button("다음") {
                 inspectedPlayerID = (shownID + 1)
                     % engine.players.count
             }
-            .font(.system(size: 10, weight: .bold))
+            .font(.system(size: 11, weight: .bold))
             .foregroundStyle(DiceTheme.accent)
             .buttonStyle(.plain)
             .frame(width: 36, height: 20)
-            .contentShape(Rectangle())
+            // 터치 영역만 넓힌다(209회차 17번).
+            .contentShape(Rectangle().inset(by: -6))
             .position(x: 142, y: 12)
             .accessibilityLabel("다음 플레이어 체스맨정보")
             if unit.jailedTurns > 0 {
+                // 감옥 턴을 키우고 이름·버튼 사이로
+                // 옮긴다(212회차 16번).
                 Text("감옥 \(unit.jailedTurns)턴")
-                    .font(.system(size: 10, weight: .bold))
+                    .font(.system(size: 11.5, weight: .bold))
                     .foregroundStyle(.orange)
-                    .position(x: 82, y: 12)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .frame(width: 52)
+                    .position(x: 99, y: 12)
             }
         }
         .frame(width: 164, height: 125)
@@ -6961,11 +6989,13 @@ struct BoardView: View {
             DiceResourceImage(entry: "IMG/dialog.bmp")
                 .frame(width: 332, height: 110)
             VStack(spacing: 4) {
+                // 이름 목록은 세 줄까지 보여준다
+                // (203회차 18번).
                 Text(names.joined(separator: " - "))
-                    .font(.system(size: 14, weight: .heavy))
+                    .font(.system(size: 13, weight: .heavy))
                     .foregroundStyle(.black)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.5)
+                    .lineLimit(3)
+                    .minimumScaleFactor(0.65)
                     .multilineTextAlignment(.center)
                 Text(names.count >= 3
                      ? "파티로 진행하겠습니까?"
@@ -7002,9 +7032,9 @@ struct BoardView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("취소")
                 }
-                .padding(.top, 6)
+                .padding(.top, 2)
             }
-            .padding(.top, 22)
+            .padding(.top, 10)
             .frame(width: 312)
         }
         .frame(width: 332, height: 110)
@@ -7020,11 +7050,13 @@ struct BoardView: View {
             DiceResourceImage(entry: "IMG/dialog.bmp")
                 .frame(width: 332, height: 110)
             VStack(spacing: 4) {
+                // 결정중 이름도 세 줄까지 보여준다
+                // (207회차 16번).
                 Text(names.joined(separator: " - "))
-                    .font(.system(size: 14, weight: .heavy))
+                    .font(.system(size: 13, weight: .heavy))
                     .foregroundStyle(.black)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.5)
+                    .lineLimit(3)
+                    .minimumScaleFactor(0.65)
                     .multilineTextAlignment(.center)
                 Text(names.count >= 3
                      ? "파티로 진행 결정중..."
@@ -7032,7 +7064,7 @@ struct BoardView: View {
                     .font(.system(size: 14, weight: .heavy))
                     .foregroundStyle(.black)
             }
-            .padding(.top, 22)
+            .padding(.top, 10)
             .frame(width: 312)
         }
         .frame(width: 332, height: 110)
@@ -7200,30 +7232,55 @@ struct BoardView: View {
                      : statusText(presentationEngine ?? engine))
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(.white)
-                    .lineLimit(1)
+                    // 상태 문구는 두 줄·축소로 끝까지
+                    // 보여준다(203회차 20번).
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.8)
                     .onChange(of: statusText(engine)) { text in
                         UIAccessibility.post(
                             notification: .announcement,
                             argument: text)
                     }
                 if let saveError {
+                    // 저장 오류도 두 줄로 보여준다
+                    // (203회차 21번).
                     Text(saveError)
-                        .font(.system(size: 11, weight: .bold))
+                        .font(.system(size: 11.5, weight: .bold))
                         .foregroundStyle(.orange)
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.8)
                 }
                 ForEach(visibleEvents(engine, limit: 2)) { event in
+                    // 이벤트도 두 줄로 보여준다
+                    // (203회차 22번).
                     Text(Self.panelDisplayText(event.text))
-                        .font(.system(size: 11))
+                        .font(.system(size: 11.5))
                         .foregroundStyle(.white.opacity(0.85))
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.8)
                 }
                 // 합류 확인은 보드 가운데 콤비 창에서 한다.
                 if !isAnimating,
                    case .awaitingBattle(let player, let context) = engine.phase {
                     battlePanel(engine: engine, player: player, context: context)
                 }
-                ScrollView(.horizontal, showsIndicators: false) {
+                // 다른 말 만충 안내는 버튼 줄 밖 별도
+                // 줄로 빼 버튼을 밀지 않고 크게 보여준다
+                // (204회차 22번, 211회차 16번).
+                if !isAnimating, canDecide,
+                   case .awaitingRoll(let player) = engine.phase,
+                   player == localPlayerID,
+                   !selectedUnitGaugeFull(engine),
+                   engine.players[localPlayerID]
+                    .abilityGauge >= 100 {
+                    Text("다른 말 게이지 만충 · ABILITY 칸에서 말 바꿔줘")
+                        .font(.system(size: 12.5, weight: .bold))
+                        .foregroundStyle(.orange)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                // 스크롤 표시를 켠다(204회차 19번).
+                ScrollView(.horizontal, showsIndicators: true) {
                 HStack(spacing: 8) {
                     // 체스맨(말) 바꾸기는 채팅 영역 버튼이
                     // 아니라 우측 하단 ABILITY 칸을 눌러
@@ -7250,13 +7307,6 @@ struct BoardView: View {
                             .buttonStyle(.bordered)
                             .disabled(
                                 !selectedUnitGaugeFull(engine))
-                        if !selectedUnitGaugeFull(engine),
-                           engine.players[localPlayerID]
-                            .abilityGauge >= 100 {
-                            Text("다른 말 게이지 만충 · ABILITY 칸에서 말 바꿔줘")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(.orange)
-                        }
                     }
                     if !wide, !isAnimating, canDecide,
                        case .awaitingRoll(let player) = engine.phase,
@@ -7583,15 +7633,17 @@ struct BoardView: View {
                 }
                 Text(player.displayName.isEmpty
                      ? "플레이어 \(player.id + 1)" : player.displayName)
-                    .font(.system(size: 11 * phoneUIScale,
+                    // 이름 바 글자를 키우고 덜 줄인다
+                    // (204회차 16번, 210회차 18번).
+                    .font(.system(size: 12 * phoneUIScale,
                                   weight: .bold))
                     .foregroundStyle(.white)
                     .shadow(color: .black, radius: 1)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.5)
-                    .frame(width: 84 * phoneUIScale,
+                    .minimumScaleFactor(0.65)
+                    .frame(width: 86 * phoneUIScale,
                            alignment: .leading)
-                    .padding(.leading, 4 * phoneUIScale)
+                    .padding(.leading, 2 * phoneUIScale)
             }
             .frame(width: 88 * phoneUIScale,
                    height: 13 * phoneUIScale)
@@ -7738,15 +7790,16 @@ struct BoardView: View {
             if store.uiImage(entry: "IMG/minimap.bmp") == nil {
                 VStack(spacing: 0) {
                     HStack(spacing: 0) {
+                        // 폴백 머리글을 키운다(210회차 19번).
                         Text("미니맵")
-                            .font(.system(size: 12, weight: .bold))
+                            .font(.system(size: 13.5, weight: .bold))
                             .foregroundStyle(.white)
-                            .frame(width: 76, height: 24)
+                            .frame(width: 76, height: 28)
                             .background(DiceTheme.panel)
                         Text("체스맨정보")
-                            .font(.system(size: 12, weight: .bold))
+                            .font(.system(size: 13.5, weight: .bold))
                             .foregroundStyle(DiceTheme.accent)
-                            .frame(width: 96, height: 24)
+                            .frame(width: 96, height: 28)
                             .background(DiceTheme.panelDark)
                     }
                     Spacer()
@@ -8245,8 +8298,10 @@ struct BoardView: View {
                                 .clipped()
                             if store.uiImage(
                                 entry: "IMG/abilityBar.bmp") == nil {
+                                // 폴백 글자를 키운다
+                                // (210회차 20번).
                                 Text("ABILITY")
-                                    .font(.system(size: 11,
+                                    .font(.system(size: 12.5,
                                                   weight: .heavy))
                                     .foregroundStyle(
                                         gauge >= 100
@@ -8408,14 +8463,16 @@ struct BoardView: View {
                                         .contains(player.id)
                                      ? "\(row + 1)위 \(player.displayName)"
                                      : player.displayName)
-                                    .font(.system(size: 13,
+                                    // 순위 이름 폭을 넓힌다
+                                    // (204회차 17번).
+                                    .font(.system(size: 13.5,
                                                   weight: .bold))
                                     .foregroundStyle(.white)
                                     .lineLimit(1)
-                                    .minimumScaleFactor(0.6)
-                                    .frame(width: 150,
+                                    .minimumScaleFactor(0.7)
+                                    .frame(width: 175,
                                            alignment: .leading)
-                                    .offset(x: -140,
+                                    .offset(x: -128,
                                             y: rowY - 83)
                                 let completed = engine
                                     .teamWinners
@@ -8423,10 +8480,16 @@ struct BoardView: View {
                                 Text(completed
                                      ? "완주 \(engine.turn)턴"
                                      : "미완주 · 목표 \(engine.bestGoalDistance(player: player.id).map { "\($0)칸" } ?? "-")")
+                                    // 완주 문구 폭을 묶어 GP와
+                                    // 겹치지 않게 한다(207회차 22번).
                                     .font(.system(size: 13,
                                                   weight: .bold))
                                     .foregroundStyle(.white)
-                                    .offset(x: 60, y: rowY - 83)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
+                                    .frame(width: 95,
+                                           alignment: .leading)
+                                    .offset(x: 55, y: rowY - 83)
                                 Text("—")
                                     .font(.system(size: 13,
                                                   weight: .bold))
@@ -8455,9 +8518,12 @@ struct BoardView: View {
                                 seconds / 3600,
                                 seconds / 60 % 60,
                                 seconds % 60))
-                                .font(.system(size: 13,
+                                // 플레이 시간을 키운다
+                                // (211회차 17번).
+                                .font(.system(size: 15,
                                               weight: .bold))
                                 .foregroundStyle(.white)
+                                .monospacedDigit()
                                 .offset(x: 110, y: 120 + 179)
                         }
                     }
@@ -8838,8 +8904,9 @@ struct BoardView: View {
                 .font(.system(size: 13))
                 .foregroundStyle(.white)
         } else if context.stage == .response {
+            // 전투 합계를 크게 보여준다(211회차 22번).
             Text("전투 합계 \(context.attackTotal) vs \(context.defenseTotal)")
-                .font(.system(size: 13, weight: .bold))
+                .font(.system(size: 15, weight: .bold))
                 .foregroundStyle(.white)
         } else {
             Text(player == localPlayerID
@@ -9337,9 +9404,12 @@ struct BoardView: View {
             lastHumanPlayerID = current
         }
         defeatedKeeperIDsDuringPlayback = []
-        if let engine, engine.winner != nil,
-           !localSideWon(engine) {
-            store.audio.playLoseBGM()
+        if let engine, engine.winner != nil {
+            if localSideWon(engine) {
+                store.audio.playWinBGM()
+            } else {
+                store.audio.playLoseBGM()
+            }
         }
         updateCameraAfterPlayback()
         // 차례 배너: 원본 OBS 1178. 같은 차례 안에서도
@@ -10437,6 +10507,27 @@ struct BoardView: View {
             start: start, duration: duration * playbackSpeed,
             fade: isGap, bigFade: bigFade, toRef: to,
             fromOffset: offset, toOffset: targetOffset)
+        if isGap,
+           engine.players.indices.contains(presentation.player),
+           engine.players[presentation.player].units
+               .first(where: { $0.id == unitID })?
+               .members.contains(where: { $0.id == 514 })
+               == true {
+            // 제로 dash 효과음. 구간이 미래 시작이면
+            // 그 시각에 맞춰 재생한다.
+            let generation = playbackGeneration
+            let delay = max(0, start.timeIntervalSinceNow)
+            Task { @MainActor in
+                if delay > 0.01 {
+                    try? await Task.sleep(nanoseconds:
+                        UInt64(delay * 1_000_000_000))
+                }
+                guard !skipRequested,
+                      generation == playbackGeneration
+                else { return }
+                store.audio.playSoundID(318)
+            }
+        }
         if presentation.kind == .warp
             || presentation.kind == .returnToStart {
             // 역방향 워프 소리 2142는 나타나는 시점이다.
@@ -11461,12 +11552,16 @@ struct BoardView: View {
                         $0.contains("후퇴")
                             || $0.contains("격파") ? nil : $0
                     } ?? battle.bannerText) {
+                    // 배너는 세 줄·축소로 끝까지
+                    // 보여준다(206회차 20번).
                     Text(text)
-                        .font(.system(size: 14, weight: .bold))
+                        .font(.system(size: 14.5, weight: .bold))
                         .foregroundStyle(.white)
                         .shadow(color: .black, radius: 3)
-                        .lineLimit(2)
-                        .frame(width: 520)
+                        .lineLimit(3)
+                        .minimumScaleFactor(0.8)
+                        .multilineTextAlignment(.center)
+                        .frame(width: 560)
                         .position(x: boardSize.width / 2,
                               y: 205 + battleLowerYOffset)
                 }
@@ -11879,18 +11974,29 @@ struct BoardView: View {
     // 머리 위에 온다(전수 대조, CHR 119명 중 슬롯 13
     // 효과 88명). 효과 그림 1099와 시작/길이 틱은 원본
     // 그대로 두고 중심만 원본 프레임 경계에서 도출한다.
-    // 세로: 중심이 슬롯 13/슬롯 1 어느 윗변보다도
-    // 24px 아래로 내려가지 않는다. 한쪽만 쓰면 란/
-    // 케이트호크/롤랑은 머리 위에 남고, 슬롯 1만 쓰면
+    // 세로: 중심을 슬롯 13/슬롯 1 윗변+24(가슴)~+40
+    // (허리) 구간에 둔다. 한쪽 윗변만 쓰면 란/케이트
+    // 호크/롤랑은 머리 위에 남고, 슬롯 1만 쓰면
     // 흑태자(dy -61)가 얼굴로 복귀한다. +24는 참고
     // 영상(battle-light.mp4, 크리스티앙2) 빛 중심이
     // 몸 앞 목~가슴 높이라는 측정에서 온 근사다.
     // 가로: 슬롯 13 포즈 방향을 따라 dx 부호가 양수인
     // 27명은 빛이 등 뒤에 뜨므로, 표시 자세(왼쪽을 보는)
-    // 앞방향으로 통일한다. |dx|가 표시 프레임 앞쪽
-    // 경계보다 작은 캐릭(흑태자 dx -3, 프레임 앞끝 -30)은
-    // 중심이 몸 위에 얹혀 얼굴/어깨에 빛나므로 앞쪽
-    // 경계까지만 밀어 몸 앞 빈 공간에 둔다.
+    // 앞방향으로 통일한다. 앞쪽 경계까지만 밀면 몸에
+    // 붙어 빛나므로(2026-12-27 사진 살라딘2(C): 원본
+    // dx/dy -25/-58, 프레임 32x82 앵커 -18/-75, 현재
+    // 중심 -25/-51, 노랑 표시점은 화면 배율 0.645로
+    // 환산해 발밑 기준 약 -51/-50) 앞방향 최소 50px
+    // 까지 내보낸다. 원본 |dx|나 앞쪽 경계가 더 크면
+    // 그 값을 유지하므로 살라딘 1124(dx -67, 보정 후
+    // dy -44)와 큰 dx 캐릭은 기존 위치 그대로다.
+    // 철가면(CHR 91, OBS 1074)만 예외다. 슬롯 13
+    // 프레임 33(82x70, 앵커 -42/-60)은 칼이 오른쪽을
+    // 향해 칼끝 불투명 픽셀이 발밑 기준 (39,-8),
+    // (39,-7)이라 중심을 칼끝 (39,-8)에 둔다. 부호를
+    // 뒤집지 않아야 거울상인 왼쪽 진영에서도 표시된
+    // 칼끝과 함께 뒤집힌다. 기존식은 dx를 -30으로
+    // 뒤집어 칼 반대쪽 망토 끝에 빛을 뒀다.
     private func battleGlowAdjustedStep(
         _ battle: BattleScreenState, side: Int,
         memberID: Int? = nil
@@ -11934,8 +12040,14 @@ struct BoardView: View {
         let displayFrame = frame(slot: 1) ?? poseFrame
         let floorDY = max(poseFrame.anchorY, displayFrame.anchorY) + 24
         let frontEdge = max(0, -displayFrame.anchorX)
-        let adjustedDX = -max(abs(step.dx), frontEdge)
-        let adjustedDY = max(step.dy, floorDY)
+        // 철가면 칼끝 x는 슬롯 13 프레임 오른쪽 끝이다.
+        let isIronMask = member?.id == 91
+        let adjustedDX = isIronMask
+            ? poseFrame.anchorX + poseFrame.width - 1
+            : -max(abs(step.dx), frontEdge, 50)
+        let adjustedDY = isIronMask
+            ? -8
+            : min(max(step.dy, floorDY), floorDY + 16)
         guard adjustedDX != step.dx || adjustedDY != step.dy
         else { return step }
         return SpriteAnimation.EffectStep(
@@ -13182,7 +13294,8 @@ struct BoardView: View {
     // 14 어빌리티/승리. 틱은 1/30초로 추정한다(프레임 길이
     // 3틱=0.1초). 근거와 미확정은 SPRITE_DATA.md 참고.
     private func pawnFrameSelection(
-        leader: Chessman, key: PawnKey, isMoving: Bool, now: Date,
+        leader: Chessman, key: PawnKey, isMoving: Bool,
+        isFading: Bool = false, now: Date,
         walkTime: Double? = nil, defaultFacing: Int = 2,
         unit: UnitState? = nil
     ) -> (frame: Int, sprite: Int, flip: Bool,
@@ -13203,6 +13316,22 @@ struct BoardView: View {
         default: direction = facing; flip = false
         }
         let animations = store.chessmanAnimations(leader)
+        // 제로(CHR 514)는 끊긴 발판에서 사라지고 다음
+        // 발판에서 나타날 때 dash 슬롯 17을 쓴다
+        // (2026-12-27 사용자 지정). 소리 318은 구간
+        // 시작 때 재생한다.
+        if isFading, leader.id == 514,
+           animations.indices.contains(17),
+           animations[17].isUsable {
+            let dashTick = Int(
+                now.timeIntervalSinceReferenceDate * 30)
+            if let step = animations[17].step(
+                atTick: dashTick, loop: true) {
+                return (step.frame, step.sprite, flip,
+                        animations[17].effects,
+                        dashTick % max(1, animations[17].totalTicks))
+            }
+        }
         // 말마다 위상을 어긋나게 해 일제히 움직이지 않게 한다.
         let tick = Int(now.timeIntervalSinceReferenceDate * 30)
             + key.player * 7 + key.unitID * 3
@@ -13798,6 +13927,7 @@ struct BoardView: View {
                 let opacity: CGFloat
                 let scale: CGFloat
                 let isMoving: Bool
+                let isFading: Bool
                 let walkTime: Double?
                 // 파티 멤버 간격 비율. 끊긴 구간에서도
                 // 제자리라 간격을 줄이지 않는다.
@@ -13816,10 +13946,12 @@ struct BoardView: View {
                     var opacity: CGFloat = 1
                     var pawnScale: CGFloat = 1
                     var isMoving = false
+                    var isFading = false
                     var walkTime: Double? = nil
                     let memberSpread: CGFloat = 1
                     if let segment = activeSegment, segment.key == key {
                         isMoving = true
+                        isFading = segment.fade
                         let raw = segment.progress(at: now)
                         // 연속 걷기/끊긴 구간 페이드 이동 상태다.
                         let state = segment.moveState(
@@ -13860,7 +13992,7 @@ struct BoardView: View {
                         key: key, playerID: player.id, unit: unit,
                         displayRef: displayRef, center: center,
                         opacity: opacity, scale: pawnScale,
-                        isMoving: isMoving,
+                        isMoving: isMoving, isFading: isFading,
                         walkTime: walkTime,
                         memberSpread: memberSpread,
                         footY: center.y))
@@ -13982,7 +14114,8 @@ struct BoardView: View {
                         y: foot.y + slot.y)
                     let selection = pawnFrameSelection(
                         leader: member, key: pawn.key,
-                        isMoving: pawn.isMoving, now: now,
+                        isMoving: pawn.isMoving,
+                        isFading: pawn.isFading, now: now,
                         walkTime: pawn.walkTime,
                         defaultFacing: nodeFacing(
                             pawn.displayRef) ?? 2,
@@ -14152,6 +14285,18 @@ struct SettingsView: View {
     private var upscale2xEnabled = true
     @AppStorage(BoardBackgroundSetting.key)
     private var boardBackground = BoardBackgroundSetting.auto
+    // 선택 배경 이름(209회차 20번).
+    private var boardBackgroundName: String {
+        switch boardBackground {
+        case BoardBackgroundSetting.original: return "원본 마을"
+        case BoardBackgroundSetting.village: return "마을"
+        case BoardBackgroundSetting.forest: return "청록 숲"
+        case BoardBackgroundSetting.cliff: return "보라 절벽"
+        case BoardBackgroundSetting.ice: return "얼음 동굴"
+        case BoardBackgroundSetting.cave: return "어두운 동굴"
+        default: return "자동 (분류별)"
+        }
+    }
     // 자동 로그 파일을 공유한다. nil이면 로그 버튼을 숨긴다.
     var makeLogFile: (() throws -> URL)? = nil
     @Environment(\.dismiss) private var dismiss
@@ -14194,20 +14339,29 @@ struct SettingsView: View {
                     if let entry = BoardBackgroundSetting.entry(
                         choice: boardBackground, category: 0,
                         mapID: 0) {
+                        // 미리보기를 키우고 선택 이름을
+                        // 읽어준다(209회차 20번).
                         DiceResourceImage(entry: entry)
                             .scaledToFill()
-                            .frame(height: 72)
+                            .frame(height: 96)
                             .clipped()
-                            .accessibilityLabel("맵 배경 미리보기")
+                            .accessibilityLabel(
+                                "맵 배경 미리보기, 선택: \(boardBackgroundName)")
+                        Text("선택: \(boardBackgroundName)")
+                            .font(.caption.bold())
+                            .foregroundStyle(.white)
                     } else {
                         Text("원본 마을 타일 배경")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                     if boardBackground == BoardBackgroundSetting.auto {
+                        // 자동 배경 설명을 키운다
+                        // (208회차 22번).
                         Text("자동은 맵 분류·번호마다 마을·숲·절벽·얼음·동굴 중 하나가 깔려")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.9))
+                            .multilineTextAlignment(.center)
                     }
                     Toggle("BGM", isOn: $audio.bgmEnabled)
                     HStack {
@@ -14412,13 +14566,9 @@ struct CardHandView: View {
                         }
                     }
                 }
-                Section(header: Text("소지 카드 \(engine.players[player].cards.count)장"),
-                        footer: Group {
-                            if let failureMessage {
-                                Text(failureMessage)
-                                    .foregroundStyle(.orange)
-                            }
-                        }) {
+                // 실패 메시지는 위쪽 한 곳에만 보여준다
+                // (202회차 20번).
+                Section(header: Text("소지 카드 \(engine.players[player].cards.count)장")) {
                     if engine.players[player].cards.isEmpty {
                         Text("카드가 없어").foregroundStyle(.secondary)
                     }
@@ -14439,13 +14589,15 @@ struct CardHandView: View {
                             }
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(card.name).font(.headline)
+                                // 효과 설명·사용 불가 이유를
+                                // 키운다(208회차 19번, 209회차 18번).
                                 Text(card.effectDescription)
-                                    .font(.caption)
+                                    .font(.subheadline)
                                     .foregroundStyle(.secondary)
                                 if let reason = disabledReason(
                                     for: card) {
                                     Text(reason)
-                                        .font(.caption2)
+                                        .font(.caption.bold())
                                         .foregroundStyle(.orange)
                                 }
                             }
@@ -14595,21 +14747,26 @@ struct AbilityView: View {
                     ForEach(members) { member in
                         HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 3) {
-                                Text("\(member.name) · \(member.ability?.displayName ?? "없음")")
+                                // 멤버별 게이지를 행에 적고
+                                // 설명·이유를 키운다(202회차 21번,
+                                // 208회차 20번, 209회차 19번).
+                                Text("\(member.name) · \(member.ability?.displayName ?? "없음") · 게이지 \(engine.players[player].gaugePercent(member: member))%")
                                     .font(.headline)
                                 Text(member.ability?.effectDescription ?? "어빌리티 없음")
-                                    .font(.caption)
+                                    .font(.subheadline)
                                     .foregroundStyle(.secondary)
                                 if let reason = abilityDisabledReason(member) {
                                     Text(reason)
-                                        .font(.caption2)
+                                        .font(.caption.bold())
                                         .foregroundStyle(.orange)
                                 }
                                 if member.ability == .freeWarp
                                     || member.ability == .exWarp {
+                                    // 발동 방향 안내를 키운다
+                                    // (208회차 21번).
                                     Text("이 멤버는 \(parameter(for: member) < 0 ? "후방 \(-parameter(for: member))" : "전방 \(parameter(for: member))")칸으로 발동돼")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
+                                        .font(.caption.bold())
+                                        .foregroundStyle(.primary)
                                 }
                             }
                             Spacer()
@@ -14730,16 +14887,22 @@ struct RoomTopBar: View {
                 .frame(width: 150, height: height - 4, alignment: .leading)
                 Spacer()
                 if !status.isEmpty {
+                    // 상태 문구는 두 줄·축소로 끝까지
+                    // 보여준다(204회차 18번, 211회차 18번).
                     Text(status)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.white)
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.75)
+                        .multilineTextAlignment(.trailing)
                 }
                 Button(action: onExit) {
+                    // OUT 글자·터치 높이를 키운다
+                    // (211회차 19번).
                     Text("OUT")
-                        .font(.system(size: 12, weight: .heavy))
+                        .font(.system(size: 14, weight: .heavy))
                         .foregroundStyle(.yellow)
-                        .frame(width: 64, height: min(40, height - 4))
+                        .frame(width: 68, height: min(44, height - 2))
                         .contentShape(Rectangle().inset(by: -6))
                         .background(.black.opacity(0.65),
                                     in: RoundedRectangle(
@@ -14806,7 +14969,9 @@ struct ChessmanTableLayout {
     var fontSize: CGFloat { 13 * rowHeight / 25 }
     var headerHeight: CGFloat { rowHeight * 0.8 }
     var columnWidths: [CGFloat] {
-        let base: [CGFloat] = [133, 58, 92, 24, 24, 24, 24, 28]
+        // 소환 열을 줄여 어빌리티·이동 열을 넓힌다
+        // (206회차 22번, 207회차 19번).
+        let base: [CGFloat] = [133, 49, 97, 28, 24, 24, 24, 28]
         let scale = (tableWidth - 14) / 407
         return base.map { $0 * scale }
     }
@@ -14857,9 +15022,10 @@ struct ChessmanTableRow: View {
                     .clipped()
                     // 이름 앞 동그라미는 사용자 지시로
                     // 없앴다. 선택 표시는 행 분홍 테두리로 한다.
+                    // 이름 최소 배율을 올린다(204회차 20번).
                     Text(leader ? "★ \(chessman.name)" : chessman.name)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.72)
+                        .minimumScaleFactor(0.8)
                 }
                 .padding(.leading, 8)
             }
@@ -14868,23 +15034,27 @@ struct ChessmanTableRow: View {
                 // 성공 눈과 게이지 최대치를 함께 보여준다
                 // (200회차 17·18번).
                 VStack(spacing: 0) {
+                    // 어빌리티 이름·상세를 키운다
+                    // (202회차 22번, 206회차 22번).
                     Text(abilityName).lineLimit(1)
-                        .minimumScaleFactor(0.8)
+                        .minimumScaleFactor(0.85)
                     Text(abilityDetailText)
                         .font(.system(
-                            size: 9 * layout.rowHeight / 25,
+                            size: 10.5 * layout.rowHeight / 25,
                             weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.85))
+                        .foregroundStyle(.white.opacity(0.9))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+                        .minimumScaleFactor(0.85)
                 }
             }
             cell(width: layout.columnWidths[3]) {
                 // 삼각(4면체)/네모(6면체)를 구분한다
                 // (200회차 16번).
                 Text("\(chessman.moveDice)\(chessman.moveDiceSides == 6 ? "□" : "△")")
+                    .font(.system(size: layout.fontSize,
+                                  weight: .bold))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                    .minimumScaleFactor(0.85)
             }
             cell(width: layout.columnWidths[4]) { Text("\(chessman.attackDice)") }
             cell(width: layout.columnWidths[5]) { Text("\(chessman.defenseDice)") }
@@ -14989,18 +15159,20 @@ struct ChessmanTableHeader: View {
         // (196회차 22번).
         let leading: CGFloat = alignment == .leading
             ? 8 + 24 * layout.rowHeight / 25 : 0
+        // 머리글을 덜 줄이고 터치 영역만 넓힌다
+        // (202회차 19번, 207회차 20번).
         let label = Text(text)
-            .font(.system(size: 12 * layout.rowHeight / 25,
+            .font(.system(size: 12.5 * layout.rowHeight / 25,
                           weight: .bold))
             .foregroundStyle(activeSort == sort
                 ? Color(red: 1, green: 0.62, blue: 0.85)
                 : DiceTheme.accent)
             .lineLimit(1)
-            .minimumScaleFactor(0.8)
+            .minimumScaleFactor(0.85)
             .frame(width: width - leading, height: layout.headerHeight,
                    alignment: alignment)
             .padding(.leading, leading)
-            .contentShape(Rectangle())
+            .contentShape(Rectangle().inset(by: -4))
         if let onSort {
             Button { onSort(sort) } label: { label }
                 .buttonStyle(.plain)
@@ -15018,14 +15190,16 @@ struct ChessmanTableHeader: View {
                             width: CGFloat,
                             sort: PartySelectionView.SortOrder)
         -> some View {
+        // 아이콘 머리도 터치 영역만 넓힌다
+        // (202회차 19번).
         let image = Image(systemName: icon)
-            .font(.system(size: 12 * layout.rowHeight / 25,
+            .font(.system(size: 13 * layout.rowHeight / 25,
                           weight: .bold))
             .foregroundStyle(activeSort == sort
                 ? Color(red: 1, green: 0.62, blue: 0.85)
                 : .white.opacity(0.85))
             .frame(width: width, height: layout.headerHeight)
-            .contentShape(Rectangle())
+            .contentShape(Rectangle().inset(by: -4))
         if let onSort {
             Button { onSort(sort) } label: { image }
                 .buttonStyle(.plain)
@@ -15447,14 +15621,16 @@ struct PartySelectionView: View {
                 }
                 HStack(alignment: .top, spacing: 10) {
                     VStack(spacing: 8) {
+                        // PLAYER 행을 키울 높이를 ROOM INFO
+                        // 에서 가져온다(204회차 21번, 210회차 21번).
                         playerPanel.frame(
                             height: ChessmanTableLayout
                                 .forStageWidth(stageWidth).isWide
-                                ? 191 : 181)
+                                ? 197 : 186)
                         roomInfoPanel.frame(
                             height: ChessmanTableLayout
                                 .forStageWidth(stageWidth).isWide
-                                ? 221 : 211)
+                                ? 215 : 205)
                     }
                     .frame(width: 317)
                     chessmanPanel
@@ -15511,7 +15687,7 @@ struct PartySelectionView: View {
 
     private var playerPanel: some View {
         RoomPanel(title: "PLAYER") {
-            VStack(spacing: 1) {
+            VStack(spacing: 0) {
                 HStack(spacing: 4) {
                     Text("ID").frame(width: 132, alignment: .leading)
                     Text("소환").frame(width: 58)
@@ -15521,7 +15697,7 @@ struct PartySelectionView: View {
                 .padding(.horizontal, 6)
                 .font(.system(size: 12, weight: .bold))
                 .foregroundStyle(DiceTheme.accent)
-                .frame(height: 16)
+                .frame(height: 15)
                 ForEach(0..<8, id: \.self) { slot in
                     playerRow(slot: slot)
                 }
@@ -15541,10 +15717,10 @@ struct PartySelectionView: View {
                     if store.uiFrame(entry: "IMG/avatar.spr",
                                      frame: slot) == nil {
                         Text("\(slot + 1)P")
-                            .font(.system(size: 11, weight: .heavy))
+                            .font(.system(size: 12, weight: .heavy))
                     }
                 }
-                .frame(width: 32, height: 14)
+                .frame(width: 32, height: 16)
                 Text(active
                      ? (slot < humanCount
                         ? (humanCount == 1
@@ -15574,7 +15750,7 @@ struct PartySelectionView: View {
         .font(.system(size: 13, weight: .semibold))
         .foregroundStyle(.white)
         .padding(.horizontal, 6)
-        .frame(height: 14)
+        .frame(height: 16)
         .background(RoundedRectangle(cornerRadius: 5)
             .fill(slot == selectingHuman && active
                   ? DiceTheme.pink.opacity(0.55)
@@ -15595,8 +15771,9 @@ struct PartySelectionView: View {
     }
 
     private var roomInfoStatusText: String {
+        // 안내를 짧게 줄여 크게 보여준다(205회차 20번).
         let occupied = slotSummary.snapshot.map {
-            "슬롯 \(slot) 사용 중 · \($0.mapName) \($0.engine.turn)턴 · 시작하면 덮어써"
+            "슬롯 \(slot) · \($0.mapName) \($0.engine.turn)턴 · 덮어씀"
         }
         if !roomInfoNotice.isEmpty {
             return roomInfoNotice
@@ -15627,8 +15804,11 @@ struct PartySelectionView: View {
                 infoRow(label: "인원") {
                     pill("전체 \(playerCount)명", width: 82)
                     if !roomMode {
+                        // Stepper 이름을 읽어준다(202회차 16번).
                         Stepper("", value: $playerCount, in: 2...8)
                             .labelsHidden()
+                            .accessibilityLabel("전체 인원")
+                            .accessibilityValue("\(playerCount)명")
                             .controlSize(.mini)
                             .disabled(selectingHuman > 0)
                             .onChange(of: playerCount) { count in
@@ -15646,6 +15826,8 @@ struct PartySelectionView: View {
                              width: 118)
                         Stepper("", value: $humanCount, in: 1...8)
                             .labelsHidden()
+                            .accessibilityLabel("사람 수")
+                            .accessibilityValue("\(humanCount)명")
                             .controlSize(.mini)
                             .disabled(selectingHuman > 0)
                             .onChange(of: humanCount) { count in
@@ -15682,8 +15864,10 @@ struct PartySelectionView: View {
                     pill(roomMode ? "공개" : "로컬", width: 82)
                     if !roomMode {
                         HStack(spacing: 4) {
+                            // 슬롯 라벨을 키운다(212회차 18번).
                             Text("슬롯")
-                                .font(.system(size: 12, weight: .bold))
+                                .font(.system(size: 13.5, weight: .bold))
+                                .frame(width: 34, alignment: .leading)
                             Picker("저장 슬롯", selection: $slot) {
                                 ForEach(1...SaveStore.slotCount,
                                         id: \.self) {
@@ -15708,13 +15892,13 @@ struct PartySelectionView: View {
                     // 대비가 낮은 주황·secondary를 밝게
                     // 바꾼다(191회차 18번, 192회차 17번).
                     Text(roomInfoStatusText)
-                        .font(.system(size: 11, weight: .bold))
+                        .font(.system(size: 12, weight: .bold))
                         .foregroundStyle(roomInfoStatusIsWarning
                             ? Color(red: 1, green: 0.72, blue: 0.35)
                             : .white.opacity(0.88))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.68)
-                        .frame(height: 14, alignment: .leading)
+                        .minimumScaleFactor(0.85)
+                        .frame(height: 16, alignment: .leading)
                 }
                 HStack(spacing: 8) {
                     Spacer()
@@ -15731,7 +15915,7 @@ struct PartySelectionView: View {
                     .buttonStyle(.plain)
                     Spacer()
                 }
-                .frame(height: 20)
+                .frame(height: 18)
             }
         }
     }
@@ -15755,15 +15939,16 @@ struct PartySelectionView: View {
         }
         // 내용 전체가 패널 안에 들어가게 행을 줄인다
         // (180회차 17번).
-        .frame(height: 25)
+        .frame(height: 24)
     }
 
     private func pill(_ text: String, width: CGFloat) -> some View {
+        // 알약 글자를 덜 줄인다(206회차 21번).
         Text(text)
             .font(.system(size: 13, weight: .semibold))
             .foregroundStyle(.white)
             .lineLimit(1)
-            .minimumScaleFactor(0.65)
+            .minimumScaleFactor(0.75)
             .frame(width: width, height: 24)
             .background(RoundedRectangle(cornerRadius: 6)
                 .fill(DiceTheme.panelDark.opacity(0.85)))
@@ -15882,21 +16067,25 @@ struct PartySelectionView: View {
                         .background(RoundedRectangle(cornerRadius: 8)
                             .fill(DiceTheme.panelDark.opacity(0.9)))
                     if totalPoint > effectiveBudget {
+                        // 초과·불가 이유를 키우고 우선
+                        // 폭을 준다(205회차 21번, 208회차 17번).
                         Text("소환 제한 초과 · \(totalPoint - effectiveBudget) 줄여줘")
-                            .font(.system(size: 12, weight: .bold))
+                            .font(.system(size: 12.5, weight: .bold))
                             .foregroundStyle(
                                 Color(red: 1, green: 0.65,
                                       blue: 0.65))
                             .lineLimit(1)
-                            .minimumScaleFactor(0.8)
+                            .minimumScaleFactor(0.75)
+                            .layoutPriority(1)
                     } else if !pickBlockReason.isEmpty {
                         Text(pickBlockReason)
-                            .font(.system(size: 12, weight: .bold))
+                            .font(.system(size: 12.5, weight: .bold))
                             .foregroundStyle(
                                 Color(red: 1, green: 0.72,
                                       blue: 0.35))
                             .lineLimit(1)
-                            .minimumScaleFactor(0.8)
+                            .minimumScaleFactor(0.75)
+                            .layoutPriority(1)
                     }
                     Spacer(minLength: 0)
                     // 고를 수 있는 체스맨만 보기
@@ -15904,20 +16093,26 @@ struct PartySelectionView: View {
                     Button {
                         onlySelectable.toggle()
                     } label: {
-                        Text("가능만")
-                            .font(.system(size: 12, weight: .bold))
+                        // 가능만은 켜짐을 글자로도 보이고
+                        // 터치 영역을 넓힌다(202회차 18번,
+                        // 212회차 22번).
+                        Text(onlySelectable ? "✓ 가능만" : "가능만")
+                            .font(.system(size: 13, weight: .bold))
                             .foregroundStyle(onlySelectable
                                 ? .black : .white)
-                            .frame(width: 56, height: 24)
+                            .frame(width: 64, height: 24)
                             .background(RoundedRectangle(
                                 cornerRadius: 8)
                                 .fill(onlySelectable
                                     ? DiceTheme.accent
                                     : DiceTheme.panelDark
                                         .opacity(0.9)))
+                            .contentShape(
+                                Rectangle().inset(by: -6))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("고를 수 있는 체스맨만 보기")
+                    .accessibilityValue(onlySelectable ? "켜짐" : "꺼짐")
                     .accessibilityAddTraits(
                         onlySelectable ? .isSelected : [])
                 }
@@ -15957,11 +16152,12 @@ struct PartySelectionView: View {
                  : (selected.isEmpty
                     ? "체스맨을 골라줘"
                     : "소환 제한 초과"))
-                .font(.system(size: 13, weight: .bold))
+                .font(.system(size: 13.5, weight: .bold))
                 .foregroundStyle(
                     Color(red: 1, green: 0.72, blue: 0.35))
                 .lineLimit(1)
-                .frame(width: 130, alignment: .trailing)
+                .minimumScaleFactor(0.8)
+                .frame(width: 150, alignment: .trailing)
             Button {
                 guard isValid else { return }
                 if selectingHuman + 1 < humanCount {
@@ -16041,10 +16237,12 @@ struct PartySelectionView: View {
                 Text(selected.isEmpty
                      ? "플레이어 \(selectingHuman + 1) 체스맨을 골라줘. 첫 번째가 리더, 마지막이 어빌리티 타일 판정자야. 목록 행은 넣기·빼기, 선택 행은 리더 지정이야."
                      : "플레이어 \(selectingHuman + 1) 선택 \(selected.count)/\(PartyRules.maxRoster)명 · 리더 \(selected.first?.name ?? "") · 판정자 \(selected.last?.name ?? "") · \(selected.map(\.name).joined(separator: ", "))")
-                    .font(.system(size: 14))
+                    // 하단 안내는 세 줄까지 보여준다
+                    // (202회차 17번).
+                    .font(.system(size: 13))
                     .foregroundStyle(.black)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.75)
+                    .lineLimit(3)
+                    .minimumScaleFactor(0.85)
                 if !selected.isEmpty {
                     // 고른 체스맨 초상(CHM2X 2x 우선)을
                     // 원본 비율로 보여준다(47회차).
@@ -16068,8 +16266,10 @@ struct PartySelectionView: View {
                             .clipped()
                             .overlay(alignment: .topLeading) {
                                 if index == 0 {
+                                    // 리더 별을 키운다
+                                    // (212회차 19번).
                                     Text("★")
-                                        .font(.system(size: 10,
+                                        .font(.system(size: 12,
                                                       weight: .bold))
                                         .foregroundStyle(.white)
                                         .shadow(color: .black,
@@ -16078,11 +16278,14 @@ struct PartySelectionView: View {
                             }
                             .overlay(alignment: .bottomTrailing) {
                                 if index == selected.count - 1 {
+                                    // 판정 배지를 키운다
+                                    // (210회차 22번).
                                     Text("판정")
-                                        .font(.system(size: 7,
+                                        .font(.system(size: 9,
                                                       weight: .bold))
                                         .foregroundStyle(.white)
-                                        .padding(.horizontal, 2)
+                                        .padding(.horizontal, 3)
+                                        .padding(.vertical, 1)
                                         .background(
                                             DiceTheme.pink,
                                             in: RoundedRectangle(
@@ -16107,10 +16310,11 @@ struct PartySelectionView: View {
                         .focused($searchFocused)
                         .submitLabel(.search)
                     // 결과 개수를 보여준다(192회차 20번).
+                    // 결과 개수를 키운다(212회차 20번).
                     Text("\(visibleChessmen.count)명")
-                        .font(.system(size: 12, weight: .bold))
+                        .font(.system(size: 13.5, weight: .bold))
                         .foregroundStyle(.black)
-                        .frame(width: 40)
+                        .frame(width: 44)
                     // 지우기 자리를 항상 비워 폭이 튀지
                     // 않게 한다(194회차 16번). 아이콘은
                     // 흰 박스 위에서 보이게 어둡게 한다
@@ -16131,8 +16335,9 @@ struct PartySelectionView: View {
                     .accessibilityLabel("검색어 지우기")
                     .accessibilityHidden(searchText.isEmpty)
                     // 정렬 라벨을 보이게 한다(199회차 22번).
+                    // 정렬 라벨을 키운다(211회차 20번).
                     Text("정렬")
-                        .font(.system(size: 12, weight: .bold))
+                        .font(.system(size: 13.5, weight: .bold))
                         .foregroundStyle(.black)
                     Picker("정렬", selection: $sort) {
                         ForEach(SortOrder.allCases, id: \.self) {
@@ -16152,13 +16357,19 @@ struct PartySelectionView: View {
                     Button {
                         sortReversed.toggle()
                     } label: {
-                        Image(systemName: sortIsDescending
-                              ? "arrow.down" : "arrow.up")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(.black)
-                            .frame(width: 36, height: 36)
-                            .contentShape(
-                                Rectangle().inset(by: -4))
+                        // 방향을 글자로도 보여준다
+                        // (212회차 21번).
+                        HStack(spacing: 2) {
+                            Image(systemName: sortIsDescending
+                                  ? "arrow.down" : "arrow.up")
+                                .font(.system(size: 14, weight: .bold))
+                            Text(sortIsDescending ? "내림" : "오름")
+                                .font(.system(size: 12, weight: .bold))
+                        }
+                        .foregroundStyle(.black)
+                        .frame(width: 52, height: 36)
+                        .contentShape(
+                            Rectangle().inset(by: -4))
                     }
                     .buttonStyle(.bordered)
                     .accessibilityLabel("정렬 방향 전환")
@@ -16179,8 +16390,11 @@ struct PartySelectionView: View {
                      ? "플레이어 \(selectingHuman + 1) 아바타"
                      : "내 아바타")
                      + " · \(ArchiveStore.avatarEntries.count)종 중 \(currentAvatarIndex + 1)번")
-                    .font(.system(size: 13, weight: .bold))
+                    // 제목은 한 줄로 묶는다(211회차 21번).
+                    .font(.system(size: 13.5, weight: .bold))
                     .foregroundStyle(.black)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                 ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: true) {
                     HStack(spacing: 6) {

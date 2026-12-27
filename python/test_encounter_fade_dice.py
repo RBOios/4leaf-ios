@@ -562,7 +562,7 @@ def test_swift_source():
     assert "hasCellEncounter(player: player, passing: true)" in engine
     # 빛 중심은 몸 앞 빈 공간으로 도출한다(흑태자 얼굴 방지).
     assert "frontEdge" in swift
-    assert "adjustedDX = -max(abs(step.dx), frontEdge)" in swift
+    assert "-max(abs(step.dx), frontEdge, 50)" in swift
     assert "cameraProgress" in swift
     assert ": 0.42" in swift
     assert ": 0.35" in swift

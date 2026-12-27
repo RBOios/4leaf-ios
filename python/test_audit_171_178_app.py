@@ -127,10 +127,10 @@ def test_audit_171_178_app() -> None:
     # 표시=실제: 후방 4칸 선택·가능 1칸이면 1칸
     assert min(4, max(1, 1)) == 1
 
-    # 174-19 선택 이름 두 줄
+    # 174-19 선택 이름 두 줄(202회차 17번에서 세 줄로 확대)
     party = _section(src, "struct PartySelectionView",
                      "extension TileKind")
-    assert ".lineLimit(2)" in party
+    assert ".lineLimit(3)" in party
     assert "selected.map(\\.name)" in party
 
     # 174-20/21 접근성 라벨
@@ -186,15 +186,14 @@ def test_audit_171_178_app() -> None:
     assert "selected = draftRosters[selectingHuman] ?? []" in party
 
     # 176-21 저장 슬롯 점유 표시
-    assert "사용 중 ·" in party
-    assert "시작하면 덮어써" in party
+    assert "턴 · 덮어씀" in party  # 205회차 20번에서 짧게 줄임
     assert "비어 있음" in party
 
     # 176-22 맵 설명 화면 표시
     cell = _section(src, "private func mapGridCell",
                     "private func saveRow")
     assert "Text(description)" in cell
-    assert ".frame(height: 104)" in cell
+    assert ".frame(height: 112)" in cell  # 206회차 19번에서 확대
 
     # 177-18 체스맨정보 행 이름
     info = _section(src, "private func chessmanInfoPanel",

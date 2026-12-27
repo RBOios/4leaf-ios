@@ -560,17 +560,17 @@ final class SoundManager: NSObject, ObservableObject {
         playBGM(entry: "MIDI/03.mid") // D1 Field
     }
 
-    func playBoardBGM(mapID: Int, category: Int) {
-        // 04번은 전투 전용, 03번은 메뉴곡이라 보드 곡
-        // 순환에서 뺀다(188-15). 25개 맵 배정이
-        // 01:6·02:7·05:6·00:6으로 고르게 갈린다.
-        let tracks = ["MIDI/01.mid", "MIDI/02.mid",
-                      "MIDI/05.mid", "MIDI/00.mid"]
-        // 합 오버플로·Int.min에서도 트랩하지 않는다(74회차).
-        let count = tracks.count
-        let index = abs(((mapID % count) + (category % count))
-                        % count)
-        playBGM(entry: tracks[index])
+    // 원본 Dice.dll 곡 선택은 맵 ID·분류를 보지 않는다.
+    // 초기화(보드 진입)에는 03번, 전투 창에서 빠져나올
+    // 때마다 timeGetTime() 홀짝으로 02/03 중 하나를
+    // 다시 고른다. 00·01번은 Dice.dll에서 미사용이다.
+    func playBoardBGM() {
+        playBGM(entry: "MIDI/03.mid")
+    }
+
+    func playBoardBGMAfterBattle() {
+        let odd = Int(Date().timeIntervalSince1970 * 1000) & 1
+        playBGM(entry: odd == 1 ? "MIDI/02.mid" : "MIDI/03.mid")
     }
 
     // 전투 중 BGM은 04번이다(사용자 확인). 같은 번호 MP3가
@@ -579,12 +579,17 @@ final class SoundManager: NSObject, ObservableObject {
     // 다시 재생해 그 구간을 반복한다(사용자 확인). 원본 파일
     // 대조: 04.mp3는 78.402초이고 1.608초에 큰 온셋이 시작되며
     // 이후 25.6초 프레이즈가 반복되는 구조라 반복 시작점으로
-    // 맞는다. 전투가 끝나면 맵 노래로 돌아가고, 다시 진입하면
+    // 맞는다. 전투가 끝나면 보드 곡(02/03)으로 돌아가고, 다시 진입하면
     // 04번을 처음부터 틀어 같은 방식으로 반복한다.
     private static let battleBGMLoopStart: TimeInterval = 1.608
 
     func playBattleBGM() {
         playBGM(entry: "MIDI/04.mid")
+    }
+
+    // 결과 창: 승리 05번, 패배 06번(D1 Lose Groove).
+    func playWinBGM() {
+        playBGM(entry: "MIDI/05.mid")
     }
 
     func playLoseBGM() {
@@ -915,7 +920,7 @@ final class SoundManager: NSObject, ObservableObject {
 
     // 반복 시작점이 있는 곡(전투 BGM 04번 MP3)이 끝까지
     // 재생되면 시작점으로 되감아 다시 재생한다. 그 사이 전투가
-    // 끝나 맵 노래로 바뀌었거나 BGM을 껐으면 아무것도 하지
+    // 끝나 보드 곡으로 바뀌었거나 BGM을 껐으면 아무것도 하지
     // 않는다(플레이어 동일성/항목/토글 확인).
     private func restartBGMFromLoopStart(
         playerID: ObjectIdentifier, attempt: Int = 0

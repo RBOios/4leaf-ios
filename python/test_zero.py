@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""제로 커스텀 체스맨 검증.
+
+CHR 514/OBS 514/ABL 903, 소드·이동 세모 주사위 2개·
+공격 4·방어 3·지력 1·소환 185, 어빌리티 주사위 합
++6(게이지 55는 살라딘2 ABL 0030과 동일, 지속 2턴)이어야
+한다. 공격 슬롯 12는 32프레임 56틱 3타이고 보이스
+315가 1타·2타 시작(0·7틱), 316이 3타 시작(13틱),
+칼 소리 317이 19틱에 있어야 한다. dash는 슬롯 17
+5프레임 10틱+소리 318이고, 앱은 끊긴 발판 페이드 때
+제로만 슬롯 17을 써야 한다. 전투 롤 빛은 앞방향
+최소 50px, 철가면은 칼끝(39,-8)이어야 한다.
+dice.pak이 없는 CI에서는 pak 검사를 건너뛴다.
+"""
+import hashlib
+import io
+import struct
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from pack_dice import read_4lpk  # noqa: E402
+from sprite_decode import parse_animations, parse_sprites  # noqa: E402
+
+
+def main():
+    repo = HERE.parent
+    engine = (repo / "GameEngine.swift").read_text()
+    assert "case selfPlus = 903" in engine
+    app = (repo / "FourLeafApp.swift").read_text()
+    assert "514: 514," in app
+    assert "leader.id == 514" in app
+    assert "animations[17]" in app
+    assert "playSoundID(318)" in app
+    # 전투 롤 빛: 앞방향 최소 50px, 철가면 칼끝 예외.
+    assert "-max(abs(step.dx), frontEdge, 50)" in app
+    assert "member?.id == 91" in app
+
+    pak_candidates = [
+        HERE.parent / "dice.pak",
+        HERE.parents[1] / "dice.pak",
+        Path.home() / "workspace/games/4leaf/dice.pak",
+    ]
+    pak_path = next((c for c in pak_candidates if c.exists()),
+                    None)
+    if pak_path is None:
+        print("dice.pak 없음: 제로 pak 검사 건너뜀")
+        return 0
+    from PIL import Image
+    items = read_4lpk(pak_path)
+    assert len(items) == 1099, len(items)
+    digest = hashlib.md5(pak_path.read_bytes()).hexdigest()
+    assert digest == "b3aca00e31565454296d4c1ddcf8444f", digest
+
+    chr_data = items["CHR/0514.chr"]
+    assert chr_data[196:260].split(b"\0")[0].decode("cp949") \
+        == "제로"
+    assert chr_data[260:324].split(b"\0")[0] == b"514"
+    stats = [struct.unpack_from("<H", chr_data, 448 + i * 2)[0]
+             for i in range(12)]
+    assert stats == [0, 0, 3, 1, 903, 0, 4, 2, 185, 1, 0, 0], \
+        stats
+
+    abl = items["ABL/0903.abl"]
+    assert struct.unpack_from("<I", abl, 252)[0] == 55
+    assert struct.unpack_from("<I", abl, 256)[0] == 903
+    assert abl[260:324].split(b"\0")[0].decode("cp949") \
+        == "주사위+6"
+    assert struct.unpack_from("<H", abl, 324)[0] == 2
+
+    sprites, _ = parse_sprites(items["OBS/514.obs"])
+    animations = parse_animations(items["OBS/514.obs"])
+    assert len(sprites[0].frames) == 84
+    assert [a.total_ticks for a in animations] == [
+        24, 24, 24, 28, 28, 28, 36, 36, 36, 36, 36, 36,
+        56, 24, 28, 28, 28, 10]
+    sounds = [(r[0], r[1], r[3]) for r in animations[12].records
+              if r[2] == 1]
+    assert sounds == [(0, 6, 315), (7, 6, 315),
+                      (13, 13, 316), (19, 18, 317)], sounds
+    dash_sounds = [(r[0], r[1], r[3])
+                   for r in animations[17].records if r[2] == 1]
+    assert dash_sounds == [(0, 35, 318)], dash_sounds
+    for sound_id in (315, 316, 317, 318):
+        assert f"SND/{sound_id}.snd" in items
+
+    portrait = Image.open(io.BytesIO(items["CardData/chm_514.gif"]))
+    assert portrait.size == (56, 69), portrait.size
+    portrait2x = Image.open(io.BytesIO(items["CHM2X/chm_514.png"]))
+    assert portrait2x.size == (112, 138), portrait2x.size
+    print("test_zero ok")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

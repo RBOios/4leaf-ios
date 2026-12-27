@@ -108,13 +108,13 @@ def main():
         "인원·사람·제한·슬롯",
         # 195·196
         "검색어·정렬은 유지한다", "Rectangle().inset(by: -4)",
-        ".frame(height: 40)", ".minimumScaleFactor(0.5)",
+        ".frame(height: 40)", ".minimumScaleFactor(0.65)",  # 203·204회차에서 상향
         'Text("팀").frame(width: 104, alignment: .leading)',
         "이름 머리는 초상이 아닌 이름 글자 위에",
         # 197·198
         "간격·사용량 행을 줄여 패널 여유를",
         "터치 영역만 넓힌다", "눌러도 목록을 움직이지 않는다",
-        ".minimumScaleFactor(0.72)",
+        ".minimumScaleFactor(0.8)",  # 204회차 20번에서 상향
         # 199
         "플레이어 \\($0 + 1)이 선택함", "판정자 \\(selected.last",
         "searchFocused", "키보드 닫기", "onlySelectable",

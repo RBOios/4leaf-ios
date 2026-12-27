@@ -482,17 +482,17 @@ def test_wide_phone_layout_and_start_light():
     assert ".frame(height: layout.isWide ? 190 : 187)" in app
     assert ".frame(height: layout.isWide ? 190 : 214)" in swift
     # 파티 선택 와이드는 상단·START 40+가운데 420+하단
-    # 100=600, 왼쪽 191+8+221=420이다.
-    for marker in ("? 191 : 181)", "? 221 : 211)",
+    # 100=600, 왼쪽 197+8+215=420이다(204·210회차 재배분).
+    for marker in ("? 197 : 186)", "? 215 : 205)",
                    "? 420 : 400)", "? 40 : 50)"):
         assert marker in app, marker
     # ROOM INFO 겹침: 로비는 행 27+간격 2=pitch 29가
     # 컨트롤 고유 높이(약 29)와 같고, 입력칸은
     # roundedBorder(약 34) 대신 흰 바탕을 직접 그려
     # 높이 24로 고정한다. 파티 선택은 내용 전체가
-    # 패널 안에 들어가게 행 25+간격 1로 줄였다
-    # (180회차 17번).
-    assert ".frame(height: 25)" in app
+    # 패널 안에 들어가게 행 24+간격 1로 줄였다
+    # (180회차 17번, 205회차 20번에서 24로).
+    assert ".frame(height: 24)" in app
     assert "VStack(alignment: .leading, spacing: 1)" in app
     assert ".frame(height: 27)" in swift
     assert ".textFieldStyle(.plain)" in swift

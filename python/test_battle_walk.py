@@ -511,10 +511,18 @@ def test_battle_facing():
         if os.path.exists(sound_path):
             sound = open(sound_path, encoding="utf-8").read()
             assert 'playBGM(entry: "MIDI/04.mid")' in sound
-            # 보드 곡 순환에는 04번이 없어야 한다.
-            board = sound.split("func playBoardBGM")[1] \
+            # 보드 곡은 진입 03, 전투 이탈 02/03 무작위.
+            # 00·01·04·05·06이 보드 함수에 없어야 한다.
+            board = sound.split("func playBoardBGM()")[1] \
                 .split("func playBattleBGM")[0]
-            assert "04.mid" not in board
+            assert '"MIDI/03.mid"' in board
+            assert '"MIDI/02.mid"' in board
+            for unused in ("00.mid", "01.mid", "04.mid",
+                           "05.mid", "06.mid"):
+                assert unused not in board, unused
+            assert "func playWinBGM" in sound
+            assert 'playBGM(entry: "MIDI/05.mid")' in sound
+            assert 'playBGM(entry: "MIDI/06.mid")' in sound
             # BGM MP3/MIDI 모두 끝나면 반복 재생한다.
             assert "player.numberOfLoops = -1" in sound
             # 전투 BGM 04번 MP3는 끝에 가면 1.608초 지점부터
@@ -940,7 +948,7 @@ def test_ability_slot_upper_body_and_glow_sound_support():
     # 밀어 몸 앞 빈 공간에 둔다(흑태자 dx -3 -> -30).
     # 서포트 빛도 본체와 같은 배율이다.
     assert "max(poseFrame.anchorY, displayFrame.anchorY) + 24" in app
-    assert "adjustedDX = -max(abs(step.dx), frontEdge)" in app
+    assert "-max(abs(step.dx), frontEdge, 50)" in app
     assert "battleSpriteScale * 0.92" not in app
     # 서포트 +@는 빛 뒤 멈춤 없이 올라가며 더해진다.
     bonus = app.split("private func playBattleBonus")[1].split(

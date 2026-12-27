@@ -145,9 +145,9 @@ def main():
         print("dice.pak 없음: pak 의존 검사 건너뜀")
         return 0
     items = read_4lpk(pak)
-    assert len(items) == 1090, len(items)
+    assert len(items) == 1099, len(items)
     assert hashlib.md5(pak.read_bytes()).hexdigest() == \
-        "3bc8b8de5997dc1b06f00a828c3278f3"
+        "b3aca00e31565454296d4c1ddcf8444f"
     # 현재 pak은 새 검증을 전부 통과해야 한다.
     validate_required_items(items)
     for name, data in items.items():

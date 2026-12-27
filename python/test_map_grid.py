@@ -33,7 +33,7 @@ def test_map_grid() -> None:
     # 칸 왼쪽 위 작은 분류 표기
     assert "private func mapGridCell(info: MapInfo)" in src
     assert '["초급", "중급", "고급"]' in src
-    assert ".font(.caption2)" in src
+    assert ".font(.caption.bold())" in src  # 209회차 16번에서 확대
     # 옛 한 줄 목록 섹션은 없어야 한다
     assert 'Section(["초급", "중급", "고급"][category])' not in src
     # 격자 칸은 NavigationLink가 아니라 버튼+상태로 연다.
