@@ -258,6 +258,13 @@ def test_swift_source():
     ret = engine.split("private mutating func returnToStart", 1)[1]
     assert "players[player].jailedTurns = 0" in ret.split(
         "execute(continuation)", 1)[0]
+    # 감옥 상태에서 전투 패배로 후진해도 감옥이 풀린다.
+    loser = engine.split(
+        "private mutating func retreatLoser", 1)[1].split(
+            "private mutating func setActiveUnit", 1)[0]
+    assert "players[player].jailedTurns = 0" in loser
+    assert loser.index("players[player].jailedTurns = 0") < loser.index(
+        "retreat(player: player, steps: diff")
     # 워프는 한 번만 발동한다(쌍 워프 A↔B 왕복 방지).
     assert "chain <= 1" in engine
     assert "chain <= 16" not in engine
