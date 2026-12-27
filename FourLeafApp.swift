@@ -6266,6 +6266,36 @@ struct BoardView: View {
                 .frame(width: stageWidth, height: stagePanelHeight)
         }
         .background(Color.black)
+        // EXIT 터치 전용 오버레이. 상단 바 안 버튼은
+        // hitArea를 키워도 조상 프레임(높이 30*배율)
+        // 밖으로 나간 부분이 닿지 않아 실기기에서
+        // 5번 눌러야 나갔다(2026-12-27 로그: EXIT 탭
+        // 1번만 기록). 실제 레이아웃 크기를 가진
+        // 투명 버튼을 무대 위에 얹어 EXIT 글자 중심
+        // (menu.bmp 565, 가운데 304 기준)에 맞춘다.
+        .overlay(alignment: .topLeading) {
+            Button {
+                GameLogStore.record(
+                    "EXIT 탭: 맵 id=\(info.id) "
+                        + "모드=\(isRoomGame ? "방 대전" : "오프라인")")
+                if isRoomGame {
+                    showingExitConfirm = true
+                } else {
+                    exitBoard()
+                }
+            } label: {
+                Color.clear
+                    .frame(width: 64 * phoneUIScale,
+                           height: 64 * phoneUIScale)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("나가기")
+            .position(
+                x: stageWidth / 2
+                    + (565 - 304) * phoneUIScale,
+                y: 32 * phoneUIScale)
+        }
     }
 
     // 상단 보라색 바와 EXIT. menu.bmp(608x30)를 무대 폭에 맞춘다.
@@ -6379,15 +6409,9 @@ struct BoardView: View {
                 AudioToggleButtons(audio: store.audio)
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(.white)
+                // EXIT 그림만 그린다. 실제 탭은 무대
+                // 오버레이 버튼이 받는다.
                 Button {
-                    GameLogStore.record(
-                        "EXIT 탭: 맵 id=\(info.id) "
-                            + "모드=\(isRoomGame ? "방 대전" : "오프라인")")
-                    if isRoomGame {
-                        showingExitConfirm = true
-                    } else {
-                        exitBoard()
-                    }
                 } label: {
                     ZStack {
                         if store.uiImage(entry: "IMG/menu.bmp") == nil {
@@ -6415,7 +6439,8 @@ struct BoardView: View {
                              hitOffsetX: 5)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("나가기")
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
             // 버튼 줄도 menu.bmp와 같은 608 폭으로 묶어
             // 가운데 둔다. 넓어진 화면 전체 폭에 붙이면
@@ -7625,12 +7650,12 @@ struct BoardView: View {
             ZStack {
                 DiceResourceImage(entry: "IMG/avatar.spr",
                                   frame: 15 + player.id)
-                    .frame(width: 88 * phoneUIScale,
+                    .frame(width: 64 * phoneUIScale,
                                    height: 13 * phoneUIScale)
                 if store.uiFrame(entry: "IMG/avatar.spr",
                                  frame: 15 + player.id) == nil {
                     Rectangle().fill(playerColor(player.id))
-                        .frame(width: 88 * phoneUIScale,
+                        .frame(width: 64 * phoneUIScale,
                                    height: 13 * phoneUIScale)
                 }
                 Text(player.displayName.isEmpty
@@ -7647,7 +7672,7 @@ struct BoardView: View {
                            alignment: .leading)
                     .padding(.leading, 2 * phoneUIScale)
             }
-            .frame(width: 88 * phoneUIScale,
+            .frame(width: 64 * phoneUIScale,
                    height: 13 * phoneUIScale)
             .offset(x: 4 * phoneUIScale,
                     y: height - 13 * phoneUIScale)
