@@ -9994,6 +9994,7 @@ struct BoardView: View {
                             + battleEffectVisualDuration($0)
                     }.max() ?? 0))
                 / 30.0
+                / battleAttackSpeed(battle, side: side)
             battleScreen?.attackDuration
                 = attackRaw * playbackSpeed
             playBattleAttackSound(side: side)
@@ -11048,6 +11049,7 @@ struct BoardView: View {
         for sound in sounds {
             let delay = Double(sound.tick) / 30.0
                 * playbackSpeed
+                / battleAttackSpeed(battle, side: side)
             if delay <= 0.01 {
                 store.audio.playSoundID(sound.soundID)
             } else {
@@ -11836,6 +11838,18 @@ struct BoardView: View {
         return animations[12].effects
     }
 
+    // 제로(CHR 514) 공격은 슬롯 12 총 34틱을 지금보다
+    // 2.5배 빠르게 재생한다(2026-12-27 사용자 지시).
+    // 프레임 최소 1틱으로는 32프레임을 13.6틱에 넣을 수
+    // 없어 OBS 틱은 그대로 두고 재생 시간·프레임 틱·
+    // 소리 지연을 함께 압축한다. 실효 길이는 약 0.45초다.
+    private func battleAttackSpeed(
+        _ battle: BattleScreenState, side: Int
+    ) -> Double {
+        battleParticipant(battle, side: side)?.id == 514
+            ? 2.5 : 1
+    }
+
     private func battleAttackTotalTicks(
         _ battle: BattleScreenState, side: Int
     ) -> Int {
@@ -12395,7 +12409,8 @@ struct BoardView: View {
         if let started = battle.attackStartedAt {
             // 본체와 같은 경과 틱 기준이다(43회차).
             let tick = Int(now.timeIntervalSince(started)
-                / max(0.01, playbackSpeed) * 30.0)
+                / max(0.01, playbackSpeed) * 30.0
+                * battleAttackSpeed(battle, side: side))
             ZStack {
                 ForEach(
                     Array(battleEffectSteps(battle, side: side)
@@ -12548,8 +12563,11 @@ struct BoardView: View {
             // 오른쪽 진영은 원본 그대로 왼쪽을 본다. 양쪽이
             // 서로 마주 본다(빌드 #26 피드백: 뒤돌아 보고 있었다).
             // WIN 앞모습(슬롯 2)은 거울상으로 뒤집지 않는다.
+            // 제로 win은 왼쪽 기준이라 왼쪽 진영에서만
+            // 뒤집어 오른쪽(VS 쪽)을 보게 한다.
             let flip = side == 0
-                && battle.resultWinSide != side
+                && (battle.resultWinSide != side
+                    || member.id == 514)
             Image(uiImage: frame.image)
                 .resizable()
                 .interpolation(.none)
@@ -12606,6 +12624,22 @@ struct BoardView: View {
         // battle-death 결과 구간). 슬롯 2가 없으면
         // 이동 앞 슬롯 5, 그다음 옆 대기로 떨어진다.
         if battle.resultWinSide == side {
+            // 제로(CHR 514)는 win 7장이 슬롯 14에 있어
+            // 전투 승리 때 그 포즈를 처음부터 재생하고
+            // 마지막 프레임을 유지한다(2026-12-27 사용자
+            // 지정: win은 전투 승리 포즈). 다른 체스맨은
+            // 원본 영상대로 앞 대기로 돌아선다.
+            if member.id == 514,
+               animations.indices.contains(14),
+               animations[14].isUsable {
+                let started = battle.deathStartedAt ?? now
+                let at = Int(now.timeIntervalSince(started)
+                    / max(0.01, playbackSpeed) * 30.0)
+                if let frame = animations[14].frameIndex(
+                    atTick: at, loop: false) {
+                    return frame
+                }
+            }
             let tick = Int(now.timeIntervalSinceReferenceDate * 30)
                 + member.id * 3
             for slot in [2, 5, 1, 4, 0, 3]
@@ -12649,7 +12683,8 @@ struct BoardView: View {
             let at = min(
                 animations[12].totalTicks - 1,
                 Int(now.timeIntervalSince(started)
-                    / max(0.01, playbackSpeed) * 30.0))
+                    / max(0.01, playbackSpeed) * 30.0
+                    * (member.id == 514 ? 2.5 : 1)))
             if let frame = animations[12].frameIndex(
                 atTick: at, loop: false) {
                 return frame
