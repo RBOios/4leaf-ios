@@ -147,7 +147,7 @@ def main():
     items = read_4lpk(pak)
     assert len(items) == 1099, len(items)
     assert hashlib.md5(pak.read_bytes()).hexdigest() == \
-        "b3aca00e31565454296d4c1ddcf8444f"
+        "36b561a6cc92e3542f230a40aa3d3f6e"
     # 현재 pak은 새 검증을 전부 통과해야 한다.
     validate_required_items(items)
     for name, data in items.items():
