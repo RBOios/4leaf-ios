@@ -5166,7 +5166,8 @@ struct ContentView: View {
                         .listRowInsets(EdgeInsets())
                         if let archive = store.archive {
                             Text("\(archive.fileName) · 항목 \(archive.entryCount)개 · 맵 \(store.maps.count)개")
-                                .font(.caption)
+                                // 불러온 pak 정보를 키운다(218회차 16번).
+                                .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
                         Button("dice.pak 불러오기") {
@@ -5175,13 +5176,15 @@ struct ContentView: View {
                         Button("설정") { showingSettings = true }
                         if let errorMessage = store.errorMessage {
                             Text(errorMessage)
-                                .font(.caption)
+                                // 런처 오류를 키운다(218회차 17번).
+                                .font(.subheadline.bold())
                                 .foregroundStyle(.orange)
                         }
                         if let bookmarkWarning
                             = store.bookmarkWarning {
                             Text(bookmarkWarning)
-                                .font(.caption)
+                                // 북마크 경고를 키운다(218회차 18번).
+                                .font(.subheadline.bold())
                                 .foregroundStyle(.orange)
                         }
                     }
@@ -5418,7 +5421,8 @@ struct ContentView: View {
            store.maps.first(where: { $0.id == snapshot.mapID }) == nil {
             HStack {
                 Text("슬롯 \(slot) · \(snapshot.mapName) 맵을 찾을 수 없어")
-                    .font(.caption)
+                    // 맵 없음 안내를 키운다(218회차 19번).
+                    .font(.subheadline.bold())
                     .foregroundStyle(.orange)
                 Spacer()
                 deleteButton(slot: slot)
@@ -5436,13 +5440,16 @@ struct ContentView: View {
                         // 표시 이름은 현재 맵 이름으로
                         // (130회차 3번).
                         Text("슬롯 \(slot) · \(info.name)")
-                            .font(.subheadline.bold())
+                            // 슬롯 제목을 키운다(220회차 19번).
+                            .font(.headline)
                         Text("\(snapshot.engine.players.count)명 · 사람 \(snapshot.engine.players.filter { $0.kind == .human }.count)명 · 소환 \(snapshot.budget) · \(snapshot.engine.turn)턴\(snapshot.elapsedSeconds.map { " · 플레이 \(Int($0) / 60)분" } ?? "") · \(snapshot.savedAt.formatted(date: .abbreviated, time: .shortened))")
-                            .font(.caption)
+                            // 이어하기 요약을 키운다(218회차 20번).
+                            .font(.subheadline)
                             .foregroundStyle(.secondary)
                         if let errorMessage = summary.errorMessage {
                             Text(errorMessage)
-                                .font(.caption)
+                                // 슬롯 오류를 키운다(218회차 21번).
+                                .font(.subheadline.bold())
                                 .foregroundStyle(.orange)
                         }
                     }
@@ -5457,14 +5464,15 @@ struct ContentView: View {
         } else if let errorMessage = summary.errorMessage {
             HStack {
                 Text("슬롯 \(slot) · \(errorMessage)")
-                    .font(.caption)
+                    .font(.subheadline.bold())
                     .foregroundStyle(.orange)
                 Spacer()
                 deleteButton(slot: slot)
             }
         } else {
             Text("슬롯 \(slot) · 비어 있음")
-                .font(.caption)
+                // 빈 슬롯 안내를 키운다(218회차 22번).
+                .font(.subheadline)
                 .foregroundStyle(.secondary)
         }
     }
@@ -6460,7 +6468,9 @@ struct BoardView: View {
                     overviewMode ? "말 보기" : "전체 보기")
                 Spacer()
                 AudioToggleButtons(audio: store.audio)
-                    .font(.system(size: 13, weight: .bold))
+                    // 오디오 토글 글자만 키운다. 프레임·터치
+                    // 영역은 그대로다(220회차 21번).
+                    .font(.system(size: 14.5, weight: .bold))
                     .foregroundStyle(.white)
                 // EXIT 그림만 그린다. 실제 탭은 무대
                 // 오버레이 버튼이 받는다.
@@ -6470,7 +6480,10 @@ struct BoardView: View {
                         if store.uiImage(entry: "IMG/menu.bmp") == nil {
                             // 폴백 글자를 키운다(210회차 17번).
                             Text("EXIT")
-                                .font(.system(size: 13, weight: .heavy))
+                                // 폴백 글자만 키운다. 프레임·hitArea·
+                                // allowsHitTesting(false)와 EXIT 터치
+                                // 오버레이는 그대로다(220회차 22번).
+                                .font(.system(size: 14.5, weight: .heavy))
                                 .foregroundStyle(.yellow)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
@@ -6999,10 +7012,11 @@ struct BoardView: View {
                 // 줄이지 않는다(203회차 16번).
                 Text(row == 0
                      ? "★\(member.name)" : member.name)
-                    .font(.system(size: 9, weight: .bold))
+                    // 멤버 이름을 키우고 덜 줄인다(215회차 16번).
+                    .font(.system(size: 10.5, weight: .bold))
                     .foregroundStyle(.white)
                     .lineLimit(2)
-                    .minimumScaleFactor(0.7)
+                    .minimumScaleFactor(0.8)
                     .multilineTextAlignment(.center)
                     .frame(width: 50)
                     .position(x: 25, y: rowY[row])
@@ -7022,17 +7036,19 @@ struct BoardView: View {
             // 이름·감옥·다음 버튼이 겹치지 않게
             // 자리를 나눈다(203회차 17번, 207회차 18번).
             Text(player.displayName)
-                .font(.system(size: 10.5, weight: .bold))
+                // 플레이어 이름을 키우고 덜 줄인다(213회차 16번).
+                .font(.system(size: 12, weight: .bold))
                 .foregroundStyle(.white)
                 .lineLimit(1)
-                .minimumScaleFactor(0.7)
+                .minimumScaleFactor(0.85)
                 .frame(width: 70, alignment: .leading)
                 .position(x: 38, y: 12)
             Button("다음") {
                 inspectedPlayerID = (shownID + 1)
                     % engine.players.count
             }
-            .font(.system(size: 11, weight: .bold))
+            // 다음 버튼 글자를 키운다(213회차 17번).
+            .font(.system(size: 13, weight: .bold))
             .foregroundStyle(DiceTheme.accent)
             .buttonStyle(.plain)
             .frame(width: 36, height: 20)
@@ -7072,10 +7088,11 @@ struct BoardView: View {
                 // 이름 목록은 세 줄까지 보여준다
                 // (203회차 18번).
                 Text(names.joined(separator: " - "))
-                    .font(.system(size: 13, weight: .heavy))
+                    // 합류 이름을 키우고 덜 줄인다(215회차 21번).
+                    .font(.system(size: 14.5, weight: .heavy))
                     .foregroundStyle(.black)
                     .lineLimit(3)
-                    .minimumScaleFactor(0.65)
+                    .minimumScaleFactor(0.8)
                     .multilineTextAlignment(.center)
                 Text(names.count >= 3
                      ? "파티로 진행하겠습니까?"
@@ -7133,10 +7150,11 @@ struct BoardView: View {
                 // 결정중 이름도 세 줄까지 보여준다
                 // (207회차 16번).
                 Text(names.joined(separator: " - "))
-                    .font(.system(size: 13, weight: .heavy))
+                    // 결정중 이름을 키우고 덜 줄인다(221회차 22번).
+                    .font(.system(size: 14.5, weight: .heavy))
                     .foregroundStyle(.black)
                     .lineLimit(3)
-                    .minimumScaleFactor(0.65)
+                    .minimumScaleFactor(0.8)
                     .multilineTextAlignment(.center)
                 Text(names.count >= 3
                      ? "파티로 진행 결정중..."
@@ -7310,12 +7328,13 @@ struct BoardView: View {
                 Text(isAnimating
                      ? Self.panelDisplayText(bannerText ?? "연출 중…")
                      : statusText(presentationEngine ?? engine))
-                    .font(.system(size: 13, weight: .bold))
+                    // 패널 상태 글자를 키우고 덜 줄인다(223회차 16번).
+                    .font(.system(size: 14.5, weight: .bold))
                     .foregroundStyle(.white)
                     // 상태 문구는 두 줄·축소로 끝까지
                     // 보여준다(203회차 20번).
                     .lineLimit(2)
-                    .minimumScaleFactor(0.8)
+                    .minimumScaleFactor(0.9)
                     .onChange(of: statusText(engine)) { text in
                         UIAccessibility.post(
                             notification: .announcement,
@@ -7325,19 +7344,21 @@ struct BoardView: View {
                     // 저장 오류도 두 줄로 보여준다
                     // (203회차 21번).
                     Text(saveError)
-                        .font(.system(size: 11.5, weight: .bold))
+                        // 저장 오류를 키우고 덜 줄인다(213회차 19번).
+                        .font(.system(size: 13, weight: .bold))
                         .foregroundStyle(.orange)
                         .lineLimit(2)
-                        .minimumScaleFactor(0.8)
+                        .minimumScaleFactor(0.9)
                 }
                 ForEach(visibleEvents(engine, limit: 2)) { event in
                     // 이벤트도 두 줄로 보여준다
                     // (203회차 22번).
                     Text(Self.panelDisplayText(event.text))
-                        .font(.system(size: 11.5))
+                        // 이벤트를 키우고 덜 줄인다(213회차 20번).
+                        .font(.system(size: 13))
                         .foregroundStyle(.white.opacity(0.85))
                         .lineLimit(2)
-                        .minimumScaleFactor(0.8)
+                        .minimumScaleFactor(0.9)
                 }
                 // 합류 확인은 보드 가운데 콤비 창에서 한다.
                 if !isAnimating,
@@ -7354,10 +7375,12 @@ struct BoardView: View {
                    engine.players[localPlayerID]
                     .abilityGauge >= 100 {
                     Text("다른 말 게이지 만충 · ABILITY 칸에서 말 바꿔줘")
-                        .font(.system(size: 12.5, weight: .bold))
+                        // 다른 말 만충 안내를 키우고 두 줄까지
+                        // 보여준다(214회차 17번, 224회차 16번).
+                        .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(.orange)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.9)
                 }
                 // 스크롤 표시를 켠다(204회차 19번).
                 ScrollView(.horizontal, showsIndicators: true) {
@@ -7439,8 +7462,11 @@ struct BoardView: View {
             } else {
                 if let loadError {
                     Text(loadError)
-                        .font(.subheadline)
+                        // 불러오기 오류를 키운다(220회차 20번).
+                        .font(.headline)
                         .foregroundStyle(.orange)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.85)
                 }
                 if !isRoomGame {
                     HStack {
@@ -7720,13 +7746,13 @@ struct BoardView: View {
                 Text(player.displayName.isEmpty
                      ? "플레이어 \(player.id + 1)" : player.displayName)
                     // 이름 바 글자를 키우고 덜 줄인다
-                    // (204회차 16번, 210회차 18번).
-                    .font(.system(size: 12 * phoneUIScale,
+                    // (204회차 16번, 210회차 18번, 223회차 17번).
+                    .font(.system(size: 12.5 * phoneUIScale,
                                   weight: .bold))
                     .foregroundStyle(.white)
                     .shadow(color: .black, radius: 1)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.65)
+                    .minimumScaleFactor(0.8)
                     .frame(width: 84 * phoneUIScale,
                            alignment: .leading)
                     .padding(.leading, 2 * phoneUIScale)
@@ -7879,12 +7905,13 @@ struct BoardView: View {
                     HStack(spacing: 0) {
                         // 폴백 머리글을 키운다(210회차 19번).
                         Text("미니맵")
-                            .font(.system(size: 13.5, weight: .bold))
+                            // 폴백 머리글을 더 키운다(223회차 18번).
+                            .font(.system(size: 15, weight: .bold))
                             .foregroundStyle(.white)
                             .frame(width: 76, height: 28)
                             .background(DiceTheme.panel)
                         Text("체스맨정보")
-                            .font(.system(size: 13.5, weight: .bold))
+                            .font(.system(size: 15, weight: .bold))
                             .foregroundStyle(DiceTheme.accent)
                             .frame(width: 96, height: 28)
                             .background(DiceTheme.panelDark)
@@ -8388,7 +8415,8 @@ struct BoardView: View {
                                 // 폴백 글자를 키운다
                                 // (210회차 20번).
                                 Text("ABILITY")
-                                    .font(.system(size: 12.5,
+                                    // 폴백 글자를 더 키운다(223회차 19번).
+                                    .font(.system(size: 14,
                                                   weight: .heavy))
                                     .foregroundStyle(
                                         gauge >= 100
@@ -8552,11 +8580,12 @@ struct BoardView: View {
                                      : player.displayName)
                                     // 순위 이름 폭을 넓힌다
                                     // (204회차 17번).
-                                    .font(.system(size: 13.5,
+                                    // 순위 이름을 키우고 덜 줄인다(215회차 20번).
+                                    .font(.system(size: 15,
                                                   weight: .bold))
                                     .foregroundStyle(.white)
                                     .lineLimit(1)
-                                    .minimumScaleFactor(0.7)
+                                    .minimumScaleFactor(0.85)
                                     .frame(width: 175,
                                            alignment: .leading)
                                     .offset(x: -128,
@@ -8988,8 +9017,11 @@ struct BoardView: View {
             Text(player == localPlayerID
                  ? "\(engine.players[player].displayName) · BATTLE 화면에서 카드를 고르고 ROLL을 눌러"
                  : "\(engine.players[player].displayName) 전투 차례")
-                .font(.system(size: 13))
+                // 전투 패널 안내를 키운다(215회차 19번).
+                .font(.system(size: 14.5))
                 .foregroundStyle(.white)
+                .lineLimit(2)
+                .minimumScaleFactor(0.85)
         } else if context.stage == .response {
             // 전투 합계를 크게 보여준다(211회차 22번).
             Text("전투 합계 \(context.attackTotal) vs \(context.defenseTotal)")
@@ -8999,8 +9031,11 @@ struct BoardView: View {
             Text(player == localPlayerID
                  ? "\(engine.players[player].displayName) · BATTLE 화면에서 카드를 고르고 ROLL을 눌러"
                  : "\(engine.players[player].displayName) 전투 차례")
-                .font(.system(size: 13))
+                // 전투 패널 안내를 키운다(215회차 19번).
+                .font(.system(size: 14.5))
                 .foregroundStyle(.white)
+                .lineLimit(2)
+                .minimumScaleFactor(0.85)
         }
     }
 
@@ -14509,11 +14544,13 @@ struct SettingsView: View {
                             .accessibilityLabel(
                                 "맵 배경 미리보기, 선택: \(boardBackgroundName)")
                         Text("선택: \(boardBackgroundName)")
-                            .font(.caption.bold())
+                            // 배경 선택 이름을 키운다(219회차 16번).
+                            .font(.subheadline.bold())
                             .foregroundStyle(.white)
                     } else {
                         Text("원본 마을 타일 배경")
-                            .font(.caption)
+                            // 배경 안내를 키운다(220회차 16번).
+                            .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
                     if boardBackground == BoardBackgroundSetting.auto {
@@ -14561,7 +14598,8 @@ struct SettingsView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         Text("게임을 켜면 자동으로 기록돼. 최대 10MB까지 남고, 이 버튼으로 공유할 수 있어. 채팅 내용과 플레이어 이름이 포함될 수 있으니 공유할 때 주의해.")
-                            .font(.caption)
+                            // 로그 공유 안내를 키운다(219회차 17번).
+                            .font(.subheadline)
                             .multilineTextAlignment(.center)
                     }
                 }
@@ -14690,11 +14728,14 @@ struct CardHandView: View {
             List {
                 Section {
                     Text("자기 턴에 한 장, 전투 중에도 한 장씩 낼 수 있어. 이동 카드는 그 턴의 이동을 대신해.")
-                        .font(.caption)
+                        // 카드 사용 안내를 키운다
+                        // (219회차 18번, 224회차 22번).
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
                     if let failureMessage {
                         Text(failureMessage)
-                            .font(.caption.bold())
+                            // 카드 실패 메시지를 키운다(219회차 19번).
+                            .font(.subheadline.bold())
                             .foregroundStyle(.orange)
                     }
                     // 해당 이동 카드가 있을 때만 스테퍼를
@@ -14722,7 +14763,8 @@ struct CardHandView: View {
                         }
                         if !fourForward, backwardAvailable <= 0 {
                             Text("후방으로 갈 수 있는 칸이 없어")
-                                .font(.caption)
+                                // 후방 칸 없음 안내를 키운다(219회차 20번).
+                                .font(.subheadline.bold())
                                 .foregroundStyle(.orange)
                         }
                     }
@@ -14758,7 +14800,8 @@ struct CardHandView: View {
                                 if let reason = disabledReason(
                                     for: card) {
                                     Text(reason)
-                                        .font(.caption.bold())
+                                        // 카드 사용 불가 이유를 키운다(220회차 17번).
+                                        .font(.subheadline.bold())
                                         .foregroundStyle(.orange)
                                 }
                             }
@@ -14871,11 +14914,13 @@ struct AbilityView: View {
             List {
                 Section {
                     Text("어빌리티 게이지 \(engine.players[player].abilityGauge)% · 100%에서 발동하면 0%가 돼.")
-                        .font(.caption)
+                        // 어빌리티 게이지 안내를 키운다(219회차 21번).
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
                     if let failureMessage {
                         Text(failureMessage)
-                            .font(.caption.bold())
+                            // 어빌리티 실패 메시지를 키운다(219회차 22번).
+                            .font(.subheadline.bold())
                             .foregroundStyle(.orange)
                     }
                     // FreeWarp 후방4~전방4, ExWarp 후방6~전방6
@@ -14899,7 +14944,8 @@ struct AbilityView: View {
                                 in: warpStepRange)
                         if maxWarpBackward <= 0 {
                             Text("후방으로 갈 수 있는 칸이 없어 전방만 골라줘")
-                                .font(.caption)
+                                // 후방 칸 없음 안내를 키운다(222회차 16번).
+                                .font(.subheadline.bold())
                                 .foregroundStyle(.orange)
                         }
                     }
@@ -14918,7 +14964,8 @@ struct AbilityView: View {
                                     .foregroundStyle(.secondary)
                                 if let reason = abilityDisabledReason(member) {
                                     Text(reason)
-                                        .font(.caption.bold())
+                                        // 어빌리티 사용 불가 이유를 키운다(220회차 18번).
+                                        .font(.subheadline.bold())
                                         .foregroundStyle(.orange)
                                 }
                                 if member.ability == .freeWarp
@@ -15051,10 +15098,11 @@ struct RoomTopBar: View {
                     // 상태 문구는 두 줄·축소로 끝까지
                     // 보여준다(204회차 18번, 211회차 18번).
                     Text(status)
-                        .font(.system(size: 13, weight: .semibold))
+                        // 상단 상태 글자를 키우고 덜 줄인다(216회차 18번).
+                        .font(.system(size: 14.5, weight: .semibold))
                         .foregroundStyle(.white)
                         .lineLimit(2)
-                        .minimumScaleFactor(0.75)
+                        .minimumScaleFactor(0.85)
                         .multilineTextAlignment(.trailing)
                 }
                 Button(action: onExit) {
@@ -15856,7 +15904,8 @@ struct PartySelectionView: View {
                     Spacer()
                 }
                 .padding(.horizontal, 6)
-                .font(.system(size: 12, weight: .bold))
+                // PLAYER 머리글을 키운다(213회차 21번).
+                .font(.system(size: 13.5, weight: .bold))
                 .foregroundStyle(DiceTheme.accent)
                 .frame(height: 15)
                 ForEach(0..<8, id: \.self) { slot in
@@ -15878,7 +15927,8 @@ struct PartySelectionView: View {
                     if store.uiFrame(entry: "IMG/avatar.spr",
                                      frame: slot) == nil {
                         Text("\(slot + 1)P")
-                            .font(.system(size: 12, weight: .heavy))
+                            // 아바타 대체 글자를 키운다(222회차 18번).
+                            .font(.system(size: 13.5, weight: .heavy))
                     }
                 }
                 .frame(width: 32, height: 16)
@@ -15908,7 +15958,8 @@ struct PartySelectionView: View {
             .frame(width: 104)
             Spacer(minLength: 0)
         }
-        .font(.system(size: 13, weight: .semibold))
+        // PLAYER 행 글자를 키운다(222회차 17번).
+        .font(.system(size: 14, weight: .semibold))
         .foregroundStyle(.white)
         .padding(.horizontal, 6)
         .frame(height: 16)
@@ -16013,7 +16064,8 @@ struct PartySelectionView: View {
                         }
                         .pickerStyle(.segmented)
                         .frame(width: 118)
-                        .controlSize(.mini)
+                        // 소환 제한 선택을 키운다(222회차 21번).
+                        .controlSize(.small)
                         // 소환 제한은 방 설정이라 선택 도중
                         // 바꾸지 못한다(41회차).
                         .disabled(selectingHuman > 0)
@@ -16037,7 +16089,8 @@ struct PartySelectionView: View {
                             }
                             .pickerStyle(.segmented)
                             .frame(width: 88)
-                            .controlSize(.mini)
+                            // 저장 슬롯 선택을 키운다(222회차 22번).
+                            .controlSize(.small)
                             .disabled(selectingHuman > 0)
                             .onChange(of: slot) { _ in
                                 roomInfoNotice = ""
@@ -16053,12 +16106,14 @@ struct PartySelectionView: View {
                     // 대비가 낮은 주황·secondary를 밝게
                     // 바꾼다(191회차 18번, 192회차 17번).
                     Text(roomInfoStatusText)
-                        .font(.system(size: 12, weight: .bold))
+                        // 슬롯 상태 안내를 키우고 덜 줄인다
+                        // (214회차 21번, 224회차 17번).
+                        .font(.system(size: 13.5, weight: .bold))
                         .foregroundStyle(roomInfoStatusIsWarning
                             ? Color(red: 1, green: 0.72, blue: 0.35)
                             : .white.opacity(0.88))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.85)
+                        .minimumScaleFactor(0.9)
                         .frame(height: 16, alignment: .leading)
                 }
                 HStack(spacing: 8) {
@@ -16091,8 +16146,11 @@ struct PartySelectionView: View {
                 Circle().fill(DiceTheme.pink)
                     .frame(width: 7, height: 7)
                 Text(label)
-                    .font(.system(size: 13, weight: .heavy))
+                    // ROOM INFO 행 라벨을 키운다(222회차 19번).
+                    .font(.system(size: 14.5, weight: .heavy))
                     .foregroundStyle(DiceTheme.accent)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
             .frame(width: 72, alignment: .leading)
             content()
@@ -16106,10 +16164,11 @@ struct PartySelectionView: View {
     private func pill(_ text: String, width: CGFloat) -> some View {
         // 알약 글자를 덜 줄인다(206회차 21번).
         Text(text)
-            .font(.system(size: 13, weight: .semibold))
+            // ROOM INFO 알약 글자를 키우고 덜 줄인다(222회차 20번).
+            .font(.system(size: 14, weight: .semibold))
             .foregroundStyle(.white)
             .lineLimit(1)
-            .minimumScaleFactor(0.75)
+            .minimumScaleFactor(0.85)
             .frame(width: width, height: 24)
             .background(RoundedRectangle(cornerRadius: 6)
                 .fill(DiceTheme.panelDark.opacity(0.85)))
@@ -16153,8 +16212,12 @@ struct PartySelectionView: View {
                                  : (searchText.isEmpty
                                     ? "고를 수 있는 체스맨이 없어"
                                     : "검색 결과가 없어. 이름·초성·어빌리티·속성 이름을 확인해줘"))
-                                .font(.system(size: 13, weight: .bold))
+                                // 빈 목록 안내를 키운다(216회차 16번).
+                                .font(.system(size: 14.5, weight: .bold))
                                 .foregroundStyle(.white.opacity(0.88))
+                                .lineLimit(3)
+                                .minimumScaleFactor(0.85)
+                                .multilineTextAlignment(.center)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 24)
                         }
@@ -16231,21 +16294,22 @@ struct PartySelectionView: View {
                         // 초과·불가 이유를 키우고 우선
                         // 폭을 준다(205회차 21번, 208회차 17번).
                         Text("소환 제한 초과 · \(totalPoint - effectiveBudget) 줄여줘")
-                            .font(.system(size: 12.5, weight: .bold))
+                            // 초과 이유를 키우고 덜 줄인다(215회차 22번).
+                            .font(.system(size: 14, weight: .bold))
                             .foregroundStyle(
                                 Color(red: 1, green: 0.65,
                                       blue: 0.65))
                             .lineLimit(1)
-                            .minimumScaleFactor(0.75)
+                            .minimumScaleFactor(0.85)
                             .layoutPriority(1)
                     } else if !pickBlockReason.isEmpty {
                         Text(pickBlockReason)
-                            .font(.system(size: 12.5, weight: .bold))
+                            .font(.system(size: 14, weight: .bold))
                             .foregroundStyle(
                                 Color(red: 1, green: 0.72,
                                       blue: 0.35))
                             .lineLimit(1)
-                            .minimumScaleFactor(0.75)
+                            .minimumScaleFactor(0.85)
                             .layoutPriority(1)
                     }
                     Spacer(minLength: 0)
@@ -16258,7 +16322,10 @@ struct PartySelectionView: View {
                         // 터치 영역을 넓힌다(202회차 18번,
                         // 212회차 22번).
                         Text(onlySelectable ? "✓ 가능만" : "가능만")
-                            .font(.system(size: 13, weight: .bold))
+                            // 가능만 글자를 키운다(223회차 20번).
+                            .font(.system(size: 14.5, weight: .bold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                             .foregroundStyle(onlySelectable
                                 ? .black : .white)
                             .frame(width: 64, height: 24)
@@ -16313,11 +16380,12 @@ struct PartySelectionView: View {
                  : (selected.isEmpty
                     ? "체스맨을 골라줘"
                     : "소환 제한 초과"))
-                .font(.system(size: 13.5, weight: .bold))
+                // START 막힌 이유를 키우고 덜 줄인다(223회차 21번).
+                .font(.system(size: 15, weight: .bold))
                 .foregroundStyle(
                     Color(red: 1, green: 0.72, blue: 0.35))
                 .lineLimit(1)
-                .minimumScaleFactor(0.8)
+                .minimumScaleFactor(0.9)
                 .frame(width: 150, alignment: .trailing)
             Button {
                 guard isValid else { return }
@@ -16400,10 +16468,11 @@ struct PartySelectionView: View {
                      : "플레이어 \(selectingHuman + 1) 선택 \(selected.count)/\(PartyRules.maxRoster)명 · 리더 \(selected.first?.name ?? "") · 판정자 \(selected.last?.name ?? "") · \(selected.map(\.name).joined(separator: ", "))")
                     // 하단 안내는 세 줄까지 보여준다
                     // (202회차 17번).
-                    .font(.system(size: 13))
+                    // 하단 안내를 키우고 덜 줄인다(216회차 17번).
+                    .font(.system(size: 14))
                     .foregroundStyle(.black)
                     .lineLimit(3)
-                    .minimumScaleFactor(0.85)
+                    .minimumScaleFactor(0.9)
                 if !selected.isEmpty {
                     // 고른 체스맨 초상(CHM2X 2x 우선)을
                     // 원본 비율로 보여준다(47회차).
@@ -16442,7 +16511,8 @@ struct PartySelectionView: View {
                                     // 판정 배지를 키운다
                                     // (210회차 22번).
                                     Text("판정")
-                                        .font(.system(size: 9,
+                                        // 판정 배지를 더 키운다(214회차 22번).
+                                        .font(.system(size: 10.5,
                                                       weight: .bold))
                                         .foregroundStyle(.white)
                                         .padding(.horizontal, 3)
@@ -16525,7 +16595,9 @@ struct PartySelectionView: View {
                                   ? "arrow.down" : "arrow.up")
                                 .font(.system(size: 14, weight: .bold))
                             Text(sortIsDescending ? "내림" : "오름")
-                                .font(.system(size: 12, weight: .bold))
+                                // 정렬 방향 글자를 키운다
+                                // (213회차 22번, 223회차 22번).
+                                .font(.system(size: 13.5, weight: .bold))
                         }
                         .foregroundStyle(.black)
                         .frame(width: 52, height: 36)
