@@ -511,17 +511,19 @@ def test_battle_facing():
         if os.path.exists(sound_path):
             sound = open(sound_path, encoding="utf-8").read()
             assert 'playBGM(entry: "MIDI/04.mid")' in sound
-            # 보드 곡은 진입 커스텀 08, 전투 이탈
-            # 원본 02/커스텀 08 무작위(구 pak은 03
-            # 폴백). 00·01·04·05·06·07이 보드 함수에
-            # 없어야 한다.
-            board = sound.split("func playBoardBGM()")[1] \
+            # 셋업곡은 원본 00, 보드곡은 08·01·02·03
+            # 네 곡 중 게임 시작 때 랜덤으로 골라 끝날
+            # 때까지 유지한다(전투 뒤에도 같은 곡).
+            # 04·05·06·07이 보드 함수에 없어야 한다.
+            board = sound.split("func playSetupBGM()")[1] \
                 .split("func playBattleBGM")[0]
-            assert '"MIDI/08.mid"' in board
-            assert '"MIDI/03.mid"' in board
-            assert '"MIDI/02.mid"' in board
-            for unused in ("00.mid", "01.mid", "04.mid",
-                           "05.mid", "06.mid", "07.mid"):
+            assert '"MIDI/00.mid"' in board
+            for track in ("08", "01", "02", "03"):
+                assert f'"MIDI/{track}.mid"' in board
+            assert "randomElement()" in board
+            assert "boardBGMEntry" in board
+            for unused in ("04.mid", "05.mid",
+                           "06.mid", "07.mid"):
                 assert unused not in board, unused
             assert "func playWinBGM" in sound
             assert 'playBGM(entry: "MIDI/05.mid")' in sound

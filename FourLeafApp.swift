@@ -6128,11 +6128,12 @@ struct BoardView: View {
             // 이어하기로 전투 중 상태에 바로 들어온 경우만
             // 전투 BGM(04번), 아니면 보드 BGM이다. 단
             // 오프라인 셋업(맵 선택 뒤 체스맨 고르는 단계,
-            // 엔진 없음)에서는 메뉴곡 07번을 유지하고,
-            // 게임 시작(startGame) 시점에 보드곡 08번으로
-            // 바꾼다(2026-12-27 사용자 지적: 셋업부터
-            // 보드곡이 나와 시작해도 같은 곡으로 들렸다).
-            // 이어하기·방 대전은 지금처럼 바로 보드곡이다.
+            // 엔진 없음)에서는 원본 00번을 틀고,
+            // 게임 시작(startGame) 시점에 보드곡 네 곡
+            // (08·01·02·03) 중 랜덤으로 하나를 골라
+            // 골인해 끝날 때까지 유지한다
+            // (2026-12-27 사용자 배정).
+            // 이어하기·방 대전은 바로 보드곡이다.
             if effectiveBattleScreen != nil {
                 store.audio.playBattleBGM()
             } else if let engine, engine.winner != nil {
@@ -6144,7 +6145,7 @@ struct BoardView: View {
                 }
             } else if engine == nil, resumeSlot == nil,
                       !isRoomGame {
-                store.audio.playMenuBGM()
+                store.audio.playSetupBGM()
             } else {
                 store.audio.playBoardBGM()
             }
@@ -9192,9 +9193,10 @@ struct BoardView: View {
             } ?? [])
         syncDisplayPositions()
         markBoardEntry()
-        // 셋업 동안 유지하던 메뉴곡 07번을 게임 시작
-        // 시점에 보드곡 08번으로 바꾼다.
-        store.audio.playBoardBGM()
+        // 셋업곡 00번에서 게임 시작 시점에 보드곡 네 곡
+        // (08·01·02·03) 중 랜덤으로 하나를 새로 골라
+        // 골인해 끝날 때까지 유지한다.
+        store.audio.playBoardBGMForNewGame()
         winOverlayStartedAt = nil
         winOverlayWinner = nil
         GameLogStore.record(
@@ -13346,6 +13348,9 @@ struct BoardView: View {
             teamAssignments: setup.teamAssignments)
         syncDisplayPositions()
         markBoardEntry()
+        // 방 게임도 시작 시점에 보드곡을 새로 랜덤으로
+        // 골라 끝날 때까지 유지한다(기기마다 다를 수 있다).
+        store.audio.playBoardBGMForNewGame()
         winOverlayStartedAt = nil
         winOverlayWinner = nil
         GameLogStore.record(
