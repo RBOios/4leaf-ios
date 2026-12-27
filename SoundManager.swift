@@ -8,10 +8,11 @@ import AVFoundation
 // 파일명이 숫자뿐이라 이벤트 매핑은 길이/채널/파형으로 추정한 것이다.
 // 근거는 RULES.md 사운드 절 참고.
 //
-// BGM: 원본 Dice/MIDI 7곡. 현재 dice.pak에는 같은 번호
-// MP3 7개만 들어 있어 MP3를 먼저 재생하고, .mid가 있는
-// 구 pak에서만 MIDI 파싱 간이 신스 렌더링으로 폴백한다
-// (50회차).
+// BGM: 원본 Dice/MIDI 7곡(00~06)에 사용자 커스텀
+// 2곡(07 타이틀/메뉴, 08 맵/보드)을 더했다. 현재
+// dice.pak에는 MP3 9개만 들어 있어 MP3를 먼저 재생하고,
+// .mid가 있는 구 pak에서만 MIDI 파싱 간이 신스
+// 렌더링으로 폴백한다(50회차).
 
 @MainActor
 final class SoundManager: NSObject, ObservableObject {
@@ -556,21 +557,50 @@ final class SoundManager: NSObject, ObservableObject {
 
     // MARK: BGM
 
+    // 커스텀 곡이 없는 구 pak에서는 원본 03번으로
+    // 폴백해 무음이 되지 않게 한다. 아카이브가 아직
+    // 없으면 커스텀 곡을 현재 곡으로 기억해 둔다.
+    private func playCustomBGM(
+        entry: String, fallback: String
+    ) {
+        guard let archive else {
+            playBGM(entry: entry)
+            return
+        }
+        let mp3Entry = entry.replacingOccurrences(
+            of: ".mid", with: ".mp3")
+        playBGM(entry: archive.contains(mp3Entry)
+            || archive.contains(entry) ? entry : fallback)
+    }
+
+    // 앱 실행·타이틀/메뉴는 사용자 커스텀 07번이다.
     func playMenuBGM() {
-        playBGM(entry: "MIDI/03.mid") // D1 Field
+        playCustomBGM(
+            entry: "MIDI/07.mid", fallback: "MIDI/03.mid")
     }
 
     // 원본 Dice.dll 곡 선택은 맵 ID·분류를 보지 않는다.
     // 초기화(보드 진입)에는 03번, 전투 창에서 빠져나올
     // 때마다 timeGetTime() 홀짝으로 02/03 중 하나를
     // 다시 고른다. 00·01번은 Dice.dll에서 미사용이다.
+    // 커스텀 맵곡 08번은 원본 03번 자리를 대신한다:
+    // 보드 진입에는 08번, 전투 이탈 뒤에는 홀짝으로
+    // 원본 02번과 커스텀 08번 중 하나를 다시 고른다.
+    // 전투 04·승리 05·패배 06 원본 규칙은 그대로다.
     func playBoardBGM() {
-        playBGM(entry: "MIDI/03.mid")
+        playCustomBGM(
+            entry: "MIDI/08.mid", fallback: "MIDI/03.mid")
     }
 
     func playBoardBGMAfterBattle() {
         let odd = Int(Date().timeIntervalSince1970 * 1000) & 1
-        playBGM(entry: odd == 1 ? "MIDI/02.mid" : "MIDI/03.mid")
+        if odd == 1 {
+            playBGM(entry: "MIDI/02.mid")
+        } else {
+            playCustomBGM(
+                entry: "MIDI/08.mid",
+                fallback: "MIDI/03.mid")
+        }
     }
 
     // 전투 중 BGM은 04번이다(사용자 확인). 같은 번호 MP3가
@@ -604,7 +634,7 @@ final class SoundManager: NSObject, ObservableObject {
         }
         // 단일 곡이 상한을 넘으면 캐시에 넣지 않는다.
         // 재생은 호출 쪽 데이터로 그대로 된다(73회차).
-        // 현재 MP3 7곡 최대 1,524,141바이트라 무영향이다.
+        // 현재 MP3 9곡 최대 1,883,368바이트라 무영향이다.
         guard data.count <= 64 * 1024 * 1024 else {
             bgmDataCache[entry] = nil
             bgmCacheOrder.removeAll { $0 == entry }
@@ -755,6 +785,11 @@ final class SoundManager: NSObject, ObservableObject {
             // 페이드인으로 잇는다(193-14, 194-15).
             "MIDI/01.mid": 0,
             "MIDI/05.mid": 0,
+            // 커스텀 07번은 머리 무음 약 0.64초를
+            // 건너뛰고, 08번은 처음부터 페이드인으로
+            // 반복을 잇는다.
+            "MIDI/07.mid": 0.64,
+            "MIDI/08.mid": 0,
         ]
         let newLoopStart: TimeInterval?
         if bgmMP3Entries.contains(entry),
@@ -875,6 +910,7 @@ final class SoundManager: NSObject, ObservableObject {
     // 194-9·15, 195-12, 196-10). 00·01·03·04·05는
     // 곡 끝, 패배곡 06은 트림 지점 65.83초 앞에서
     // 0.8초 페이드로 줄이고 재시작 쪽이 페이드인한다.
+    // 커스텀 07·08번도 같은 방식으로 잇는다.
     // 02는 마지막 타격 감쇠가 자연스러워 제외한다.
     private func scheduleBGMFadeOut(
         player: AVAudioPlayer, entry: String
@@ -882,7 +918,8 @@ final class SoundManager: NSObject, ObservableObject {
         let end: TimeInterval
         switch entry {
         case "MIDI/00.mid", "MIDI/01.mid", "MIDI/03.mid",
-             "MIDI/04.mid", "MIDI/05.mid":
+             "MIDI/04.mid", "MIDI/05.mid", "MIDI/07.mid",
+             "MIDI/08.mid":
             end = player.duration
         case "MIDI/06.mid":
             end = 65.83
@@ -941,7 +978,8 @@ final class SoundManager: NSObject, ObservableObject {
         player.currentTime = loopStart
         if let entry = playingBGMEntry,
            ["MIDI/00.mid", "MIDI/01.mid", "MIDI/03.mid",
-            "MIDI/04.mid", "MIDI/05.mid"].contains(entry) {
+            "MIDI/04.mid", "MIDI/05.mid", "MIDI/07.mid",
+            "MIDI/08.mid"].contains(entry) {
             // 끝 페이드아웃으로 0이 된 볼륨을 도입부에
             // 맞춰 서서히 되돌린다(187-10, 193-14,
             // 194-9·15, 196-10).
