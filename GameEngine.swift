@@ -19242,6 +19242,10 @@ struct GameEngine {
         let from = players[player].position
         players[player].position = graph.start
         players[player].history = [graph.start]
+        // 감옥 칸에서 전투 패배 등으로 시작 지점으로
+        // 돌아오면 감옥 상태도 함께 풀린다. 시작 지점에
+        // 갇힌 채 남으면 안 된다(2026-12-27 실기기 로그).
+        players[player].jailedTurns = 0
         clearSkipKeys(attacker: player)
         clearJustInstalledBomb(player: player, at: graph.start)
         if from != graph.start {
