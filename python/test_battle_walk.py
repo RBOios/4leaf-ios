@@ -1116,12 +1116,17 @@ def test_stage_fits_device_resolution_and_keeper_image():
     # clipped로 그 영역을 자르지 않는다. 나가기는
     # dismiss()에만 맡기지 않고 부모 내비게이션 상태를
     # 직접 비우며, 탭과 실행을 로그에 남긴다.
-    assert ".hitArea(width: 64, height: 60," in topbar
-    assert "hitOffsetX: 5" in topbar
+    # EXIT 실제 탭은 무대 오버레이의 레이아웃 크기
+    # 버튼이 받는다(2026-12-27: hitArea만 키우면
+    # 조상 프레임 밖이 닿지 않아 5번 눌러야 나감).
+    assert ".overlay(alignment: .topLeading)" in app
+    assert "width: 64 * phoneUIScale" in app
+    assert "height: 64 * phoneUIScale" in app
+    assert "(565 - 304) * phoneUIScale" in app
     assert ".frame(width: stageWidth, height: stageTopBarHeight)\n" \
         "        .clipped()" not in topbar
-    assert '"EXIT 탭: 맵 id=' in topbar
-    assert "exitBoard()" in topbar
+    assert '"EXIT 탭: 맵 id=' in app
+    assert "exitBoard()" in app
     assert "private func exitBoard()" in app
     assert '"EXIT 나가기 실행: 맵 id=' in app
     assert "selectedMap = nil" in app
