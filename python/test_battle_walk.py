@@ -1286,7 +1286,21 @@ def test_board_card_effect_not_screen_blended_or_truncated():
     assert "highlightIsStar" in app
     assert app.index("if highlightIsStar {") < app.index(
         "// 플레이어 말 표시")
-    assert "current.id == 1118 ? 0 : 60" in app
+    assert "effectID == 1118" in app
+    assert "|| effectID == 1142) ? 0 : -60" in app
+    # 클로버(1142)는 발밑 원점이다(첫 프레임 밑변
+    # -6, 최대 높이 -177, 자식 1137 지면 링 앵커
+    # -53~+52, 자식 1138 최대 -207). 몸 중심 -60을
+    # 더하면 스마트폰 보드(높이 395.3, 중심 197.65,
+    # 배율 1.25)에서 마지막 프레임조차 위끝이
+    # 197.65+1.25*(-60-161)=-78.6으로 잘린다.
+    # 발밑 원점 + 카메라를 말 위 55px 중심으로
+    # 잡으면 1138 위끝도 197.65+1.25*(55-207)=7.65로
+    # 화면 안에 들어온다(2026-12-27 실기기 지적).
+    assert "center.y - 55" in app
+    assert 197.65 + 1.25 * (-60 - 161) < 0
+    assert 197.65 + 1.25 * (55 - 207) > 0
+    assert 197.65 + 1.25 * (55 + 52) < 395.3
     # 어빌리티 제단(winAbility 프레임 0 앵커
     # (-165,-206)) 원점이 별모양 마법진 중심이다.
     # 발동 멤버 발밑 앵커를 원점에 맞추고, 제단 앞
