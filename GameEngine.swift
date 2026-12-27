@@ -17259,8 +17259,10 @@ struct GameEngine {
         battleStart.battleDefenderUnitID = defenderUnitID
         battleStart.battleKeeperID = keeper?.id
         battleStart.battleKeeperName = keeper?.name
+        // 자리표시용이라 아마게돈 반감까지 반영한
+        // 유효 개수를 싣는다(롤 뒤 개수 변화 방지).
         battleStart.battleKeeperDefenseDice =
-            keeper?.defenseDice ?? 0
+            keeper.map { effectiveKeeperDefenseDice($0) } ?? 0
         battleStart.battleKeeperObjectID = keeper?.resolvedObjectID
         log("전투 시작: \(name(attacker)) vs "
             + (keeper?.name ?? defenderPlayer.map { name($0) } ?? "상대"),
@@ -17491,6 +17493,24 @@ struct GameEngine {
             count = (count + 1) / 2
         }
         return max(0, count)
+    }
+
+    // 롤 전 자리표시 주사위 개수. 아마게돈 반감·등급
+    // 효과·고정 주사위까지 반영한 유효 개수라, 롤을
+    // 눌렀을 때 개수가 갑자기 바뀌지 않는다
+    // (2026-12-27 실기기: 아마게돈 중 제로 공격
+    // 자리표시 4개가 롤 뒤 2개로 변했다). 발키리
+    // 추가분은 상대 개수를 복사하는 규칙이라 여기
+    // 넣지 않고 공개 때 맞춘다.
+    func placeholderBattleDiceCount(player: Int,
+                                    unit: UnitState,
+                                    attacking: Bool) -> Int {
+        let base = attacking
+            ? effectiveAttackDice(player: player, unit: unit)
+            : effectiveDefenseDice(player: player, unit: unit)
+        return fixedDiceCount(unit: unit, attacking: attacking,
+                              current: base,
+                              player: player) ?? base
     }
 
     private mutating func rollBattle(context: inout BattleContext) {

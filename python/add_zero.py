@@ -33,14 +33,19 @@ win은 머리카락이 오른쪽에 있고 몸이 왼쪽/뒤를 향해
 어빌리티/승리(14~16, win은 왼쪽 기준이라 뒤집지
 않음)는 원본 그대로 넣는다.
 
+크기: 원본 프레임 높이 44~55px로 일반 체스맨
+65~85px보다 작아(2026-12-27 실기기 스크린샷에서
+상대보다 확연히 작았다) 전 슬롯을 1.5배로 키운다.
+기본 자세 47px -> 71px로 일반 체스맨 비율이다.
+픽셀 아트라 최근접 이웃으로 확대한다.
+
 앵커: attack은 시트 json cell 129x72, anchor [49,40]
-을 원점으로 삼아 앵커 (-49,-40), 거울상에서는
-(-80,-40)이다. dash는 frames.csv anchor (32,22)를
-원점으로 삼아 (-32,-22), 거울상에서는 (-27,-22)다.
-나머지는 가로 중심, 발밑 +9다. attack·dash 앵커는
-허리 부근 피벗이라 그림 발밑이 원점 +24~+25로,
-발밑 +9인 나머지 슬롯보다 15px쯤 아래에 온다.
-준 anchor 값을 그대로 쓴 결과다.
+의 x만 1.5배로 쓰고, y는 발밑(셀 y=64)이 나머지
+슬롯과 같은 +9에 오게 잡는다(앵커 -74,-87,
+거울상 -120,-87). dash도 anchor (32,22)의 x만
+1.5배로 쓰고 발밑(셀 y=47)을 +9에 맞춘다
+(앵커 -48,-62, 거울상 -41,-62). 나머지는 가로
+중심, 발밑 +9다.
 
 슬롯 구성:
   0~2 대기 뒤/옆/앞 normal 5장 반복(총 24틱)
@@ -49,9 +54,11 @@ win은 머리카락이 오른쪽에 있고 몸이 왼쪽/뒤를 향해
         + 패배 구체 1112 변이 1
   9~11 상태이상 뒤/옆/앞 normal 5장(총 36틱)
         + 저주 코어 1114
-  12 공격 attack 00~31, frames.csv ms를 30fps 틱으로
-     환산(1타 0~6, 2타 7~12, 3타 13~25,
-     sheathe 26~31, 총 56틱)
+  12 공격 attack 00~31, frames.csv ms를 누적
+     30fps 틱으로 환산(1타 0~6, 2타 7~12, 3타
+     13~25, sheathe 26~31, 총 51틱). GIF
+     zero_triple_slash_end.gif 지연 합계 1710ms와
+     같은 속도다(51틱=1700ms)
   13 선행 normal 5장 + 작은 빛 1099 변이 1
   14~16 어빌리티/승리 win 7장(각 4틱, 총 28틱)
   17 dash 5장(각 2틱, 총 10틱) + 소리 318
@@ -64,7 +71,7 @@ win은 머리카락이 오른쪽에 있고 몸이 왼쪽/뒤를 향해
 공격 슬롯 배치는 보이스를 각 타 시작 프레임
 (0·7·13번, 틱 0·7·13)에, 3타 칼 소리는 큰
 초승달 궤적이 실제로 뻗는 16번 프레임 시작
-(틱 19)에 둔다. 소리 레코드 길이는 실제 WAV
+(틱 17)에 둔다. 소리 레코드 길이는 실제 WAV
 길이를 30fps 틱으로 올림한 값이다.
 
 dash: 표준 슬롯 0~16 뒤 슬롯 17에 dash 5장
@@ -120,6 +127,13 @@ GAUGE_CAP = 55
 DURATION_TURNS = 2
 # 이동·대기·패배·승리 발밑 오프셋. 기존 커스텀 기준이다.
 BOTTOM = 9
+# 일반 체스맨 비율로 키우는 배율(위 크기 설명 참고).
+SCALE = 1.5
+
+
+def scaled(value):
+    # 0.5는 올린다(round의 은행가 반올림 방지).
+    return int(value * SCALE + 0.5)
 
 # 소리 ID와 원본 WAV 정체성(크기, 샘플레이트).
 # 전부 PCM 모노 16비트이며 레이트는 파일마다 다르다.
@@ -181,27 +195,38 @@ ATTACK_MS = [30, 30, 20, 20, 30, 30, 40,
              60, 60, 50, 40, 40, 50, 60, 60, 60, 60,
              70, 70, 70,
              60, 50, 50, 50, 50, 300]
-# 30fps 환산. 20ms도 최소 1틱은 유지한다.
-ATTACK_TICKS = [max(1, round(ms * 30 / 1000))
-                for ms in ATTACK_MS]
-ATTACK_START_TICKS = []
-_tick = 0
-for _duration in ATTACK_TICKS:
-    ATTACK_START_TICKS.append(_tick)
-    _tick += _duration
+# 30fps 누적 환산. 프레임마다 따로 반올림하면
+# 50ms가 2틱(66.7ms)으로 늘어 총 56틱(1867ms)이
+# 돼 GIF 총 1710ms보다 약 9% 느려진다. 누적 시각을
+# 반올림해 시작 틱을 정하면 총 51틱(1700ms)으로
+# GIF 속도와 맞는다. 최소 1틱은 유지한다.
+ATTACK_START_TICKS = [0]
+_cum_ms = 0
+for _ms in ATTACK_MS[:-1]:
+    _cum_ms += _ms
+    ATTACK_START_TICKS.append(max(
+        ATTACK_START_TICKS[-1] + 1,
+        round(_cum_ms * 30 / 1000)))
+_total_ticks = max(ATTACK_START_TICKS[-1] + 1,
+                   round(sum(ATTACK_MS) * 30 / 1000))
+ATTACK_TICKS = [
+    (ATTACK_START_TICKS[i + 1]
+     if i + 1 < len(ATTACK_START_TICKS) else _total_ticks)
+    - ATTACK_START_TICKS[i]
+    for i in range(len(ATTACK_MS))]
 assert ATTACK_TICKS == [1, 1, 1, 1, 1, 1, 1,
                         1, 1, 1, 1, 1, 1,
-                        2, 2, 2, 1, 1, 2, 2, 2, 2, 2,
+                        1, 2, 1, 1, 2, 1, 2, 2, 1, 2,
                         2, 2, 2,
-                        2, 2, 2, 2, 2, 9]
-assert _tick == 56
+                        2, 2, 1, 2, 1, 9]
+assert _total_ticks == 51
 # 타 구간 시작 프레임과 틱: 1타 0번, 2타 7번, 3타 13번.
 ATTACK_SEGMENT_STARTS = (0, 7, 13, 26)
 assert [ATTACK_START_TICKS[i]
-        for i in ATTACK_SEGMENT_STARTS] == [0, 7, 13, 37]
+        for i in ATTACK_SEGMENT_STARTS] == [0, 7, 13, 34]
 # 3타 칼 소리는 큰 궤적이 뻗는 16번 프레임 시작이다.
 ATTACK_EFFECT_TICK = ATTACK_START_TICKS[16]
-assert ATTACK_EFFECT_TICK == 19
+assert ATTACK_EFFECT_TICK == 17
 ATTACK_SOUNDS = [
     (ATTACK_START_TICKS[0], SOUND_TICKS[VOICE_12_SOUND],
      VOICE_12_SOUND),
@@ -213,7 +238,7 @@ ATTACK_SOUNDS = [
      ATTACK_EFFECT_SOUND),
 ]
 assert ATTACK_SOUNDS == [(0, 6, 315), (7, 6, 315),
-                         (13, 13, 316), (19, 18, 317)]
+                         (13, 13, 316), (17, 18, 317)]
 
 # dash frames.csv 규격. OBS 슬롯 17에 넣는다.
 DASH_ANCHOR = (32, 22)
@@ -262,7 +287,7 @@ SLOTS = [
      [], [(0, SOUND_TICKS[DASH_SOUND_ID], DASH_SOUND_ID)]),
 ]
 SLOT_TOTALS = [24, 24, 24, 28, 28, 28, 36, 36, 36,
-               36, 36, 36, 56, 24, 28, 28, 28, 10]
+               36, 36, 36, 51, 24, 28, 28, 28, 10]
 assert [sum(tick for _, tick in steps)
         for steps, _, _ in SLOTS] == SLOT_TOTALS
 
@@ -409,13 +434,23 @@ def load_zip(zip_path):
 
 
 def converted_frame(frames, key, mirrored):
-    """프레임을 슬롯 규약 앵커·방향으로 변환한다."""
+    """프레임을 슬롯 규약 앵커·방향으로 변환한다.
+
+    전 슬롯 SCALE배로 키운다. attack·dash는 준
+    anchor의 x만 배율로 쓰고, y는 발밑이 BOTTOM에
+    오게 맞춘다(attack 발밑 셀 y=64, dash y=47).
+    """
     image = frames[key].copy()
     assert image.size == FRAME_SIZES[key], (key, image.size)
+    image = image.resize(
+        (scaled(image.width), scaled(image.height)),
+        Image.NEAREST)
     if key in ATTACK_KEYS:
-        anchor_x, anchor_y = -ATTACK_ANCHOR[0], -ATTACK_ANCHOR[1]
+        anchor_x = -scaled(ATTACK_ANCHOR[0])
+        anchor_y = BOTTOM - scaled(64)
     elif key in DASH_KEYS:
-        anchor_x, anchor_y = -DASH_ANCHOR[0], -DASH_ANCHOR[1]
+        anchor_x = -scaled(DASH_ANCHOR[0])
+        anchor_y = BOTTOM - scaled(47)
     else:
         # 가로 중심, 발밑 +9로 맞춘다.
         anchor_x = -(image.width // 2)
@@ -431,7 +466,7 @@ def build_dash_frames(frames):
 
     원본은 오른쪽
     옆모습이라 왼쪽 규약으로 거울상 변환하고, 앵커는
-    csv anchor (32,22) 기준 (-27,-22)다. 각 프레임
+    1.5배 기준 (-41,-62)다. 각 프레임
     길이는 DASH_TICKS(각 2틱, 총 10틱), 소리는
     DASH_SOUND_ID(318, 35틱)다.
     """
@@ -439,8 +474,8 @@ def build_dash_frames(frames):
     for key in DASH_KEYS:
         image, anchor_x, anchor_y = converted_frame(
             frames, key, mirrored=True)
-        assert image.size == (59, 47), (key, image.size)
-        assert (anchor_x, anchor_y) == (-27, -22), \
+        assert image.size == (89, 71), (key, image.size)
+        assert (anchor_x, anchor_y) == (-41, -62), \
             (key, anchor_x, anchor_y)
         converted.append((key, image, anchor_x, anchor_y))
     return converted
@@ -514,10 +549,17 @@ def build_obs(frames):
         assert (frame.anchor_x, frame.anchor_y) == \
             (anchor_x, anchor_y), (key, mirrored)
         if key in ATTACK_KEYS:
-            # 거울상 앵커는 -(-49)-129=-80이다.
-            assert (anchor_x, anchor_y) == (-80, -40), key
-        elif key not in DASH_KEYS:
+            # 거울상 앵커는 74-194=-120, 발밑 +9다.
+            assert (anchor_x, anchor_y) == (-120, -87), key
+            assert image.size == (194, 108), key
+        elif key in DASH_KEYS:
+            assert (anchor_x, anchor_y) == (-41, -62), key
+            assert image.size == (89, 71), key
+        else:
             assert anchor_y + image.height == BOTTOM, key
+            # 기본 자세 높이가 일반 체스맨 비율이다.
+            if key in NORMAL_KEYS:
+                assert image.height in (71, 72), key
         rgba = decode_frame(frame, sprites[0].palette)
         assert_frame_pixels_equal(rgba, image, key)
     return obs, len(selected), color_count

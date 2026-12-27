@@ -5712,7 +5712,9 @@ struct BattleScreenState {
         defenderUnitID = context.defenderUnitID
         keeperID = context.keeperID
         keeperName = context.keeperName
-        keeperDefenseDice = context.keeperDefenseDice
+        // 자리표시용 유효 개수(아마게돈 반감 반영).
+        keeperDefenseDice = context.effectiveKeeperDefenseDice
+            ?? context.keeperDefenseDice
         keeperObjectID = context.keeperObjectID
         if context.stage == .defenderRoll {
             // 왼쪽(덮친 쪽) 공개가 끝난 상태로 들어온 경우다.
@@ -10934,13 +10936,24 @@ struct BoardView: View {
         _ battle: BattleScreenState, side: Int
     ) -> Int {
         if side == 1, battle.defenderPlayer == nil {
+            // keeperDefenseDice는 아마게돈 반감까지
+            // 반영한 유효 개수다.
             return max(0, battle.keeperDefenseDice)
         }
-        guard let unit = battleUnit(battle, side: side) else {
+        guard let unit = battleUnit(battle, side: side),
+              let engine,
+              let player = side == 0
+                ? battle.attacker : battle.defenderPlayer
+        else {
             return 1
         }
-        return max(0, side == 0
-                   ? unit.attackDiceCount : unit.defenseDiceCount)
+        // 원시 공/방 개수가 아니라 아마게돈 반감·등급
+        // 효과·고정 주사위까지 반영한 유효 개수로
+        // 자리표시를 만든다. 원시 개수로 만들면 롤을
+        // 눌렀을 때 주사위가 갑자기 줄어든다
+        // (2026-12-27 실기기 제로 4개 -> 2개).
+        return max(0, engine.placeholderBattleDiceCount(
+            player: player, unit: unit, attacking: side == 0))
     }
 
     // 왼쪽이 선공, 오른쪽이 후공이다. 덮친 쪽(공격 측)은

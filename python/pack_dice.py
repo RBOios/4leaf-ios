@@ -410,7 +410,7 @@ REQUIRED_IDENTITIES = {
     "IMG/winJail.spr": (25172, 0x16A960D0),
     "OBS/507.obs": (570647, 0xDD1944D0),
     "OBS/512.obs": (93565, 0x705BD314),
-    "OBS/514.obs": (141442, 0x7E943EFB),
+    "OBS/514.obs": (291176, 0x0802DD6B),
     "CardData/chm_514.gif": (4379, 0x3AFFC7B9),
     "CHM2X/chm_514.png": (30667, 0x85A3B4F9),
     "SND/315.snd": (4820, 0xD0AAB8C3),
