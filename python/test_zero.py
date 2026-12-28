@@ -7,7 +7,8 @@ CHR 514/OBS 514/ABL 903, 소드·이동 세모 주사위 2개·
 한다. 공격 슬롯 12는 32프레임 34틱 3타(GIF 속도보다
 1.5배 빠름)이고 보이스 315가 1타·2타
 시작(0·7틱), 316이 3타 시작(13틱), 칼 소리
-317이 16틱에 있어야 한다. 스프라이트는 일반
+317이 1·2타 보이스와 같은 0·7틱과 3타
+16틱에 있어야 한다. 스프라이트는 일반
 체스맨 비율로 1.5배 확대돼 기본 자세 높이가
 71~72px이어야 한다. dash는 슬롯 17
 5프레임 10틱+소리 318이고, 앱은 끊긴 발판 페이드 때
@@ -40,6 +41,20 @@ def main():
     assert "effectiveKeeperDefenseDice" in app
     assert "animations[17]" in app
     assert "playSoundID(318)" in app
+    # 맵 기본 자세: 시작은 오른쪽, 왼쪽 이동 후 왼쪽,
+    # 오른쪽 이동 후 오른쪽. 세로 이동은 마지막 가로
+    # 방향을 유지하고 전투·승리·어빌리티·dash는 제외한다.
+    assert "pawnLastHorizontalIsLeft" in app
+    assert "if abs(moveDX) > abs(moveDY)" in app
+    assert "pawnLastHorizontalIsLeft[key] = moveDX < 0" in app
+    assert "let idleFlip = !isMoving && leader.id == 514" in app
+    assert "(pawnLastHorizontalIsLeft[key] ?? false)" in app
+    assert app.count("pawnLastHorizontalIsLeft = [:]") == 3
+    # 강조·dash 반환은 idleFlip이 아닌 기존 flip을 쓴다.
+    assert "return (step.frame, step.sprite, flip,\n" \
+        "                        animations[17].effects," in app
+    assert "return (step.frame, step.sprite, flip,\n" \
+        "                            animations[slot].effects, at)" in app
     # 전투 롤 빛: 앞방향 최소 50px, 철가면 칼끝 예외.
     assert "-max(abs(step.dx), frontEdge, 50)" in app
     assert "member?.id == 91" in app
@@ -65,7 +80,7 @@ def main():
     items = read_4lpk(pak_path)
     assert len(items) == 1101, len(items)
     digest = hashlib.md5(pak_path.read_bytes()).hexdigest()
-    assert digest == "c03b322ae26a1f5d31bb015f8a8af66e", digest
+    assert digest == "6b121968d91319e967f3b15415415fdf", digest
 
     chr_data = items["CHR/0514.chr"]
     assert chr_data[196:260].split(b"\0")[0].decode("cp949") \
@@ -104,7 +119,8 @@ def main():
                for f in attack)
     sounds = [(r[0], r[1], r[3]) for r in animations[12].records
               if r[2] == 1]
-    assert sounds == [(0, 6, 315), (7, 6, 315),
+    assert sounds == [(0, 6, 315), (0, 18, 317),
+                      (7, 6, 315), (7, 18, 317),
                       (13, 13, 316), (16, 18, 317)], sounds
     dash_sounds = [(r[0], r[1], r[3])
                    for r in animations[17].records if r[2] == 1]

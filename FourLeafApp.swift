@@ -5976,6 +5976,11 @@ struct BoardView: View {
     // 이 방향 모습을 보이고, 평소에는 정면(2)을 바라본다
     // (2026-12-21 사용자 지시).
     @State private var pawnFacings: [PawnKey: Int] = [:]
+    // 제로(CHR 514) 정지 기본 자세용 마지막 가로 방향.
+    // true면 왼쪽, 없거나 false면 오른쪽(게임 시작 기본)이다.
+    // 세로 이동에서는 바꾸지 않아 마지막 가로 방향을 유지한다
+    // (2026-12-28 사용자 지시).
+    @State private var pawnLastHorizontalIsLeft: [PawnKey: Bool] = [:]
     // MVE 노드 방향값(표시 전용, 경로별).
     @State private var nodeDirections: [[Int]] = []
     @State private var activeSegment: MoveSegment?
@@ -9218,6 +9223,7 @@ struct BoardView: View {
         defeatedKeeperIDsDuringPlayback = []
         visibleEventLimit = nil
         displayPositions = [:]
+        pawnLastHorizontalIsLeft = [:]
         engine = GameEngine(
             graph: graph,
             playerKinds: Array(repeating: .human, count: humanCount)
@@ -10538,9 +10544,14 @@ struct BoardView: View {
         // 이동 중에 쓰면 같은 방향인데 모습이 바뀌어 불안정해
         // 보인다. 이 방향은 이동 구간에서만 쓰고, 멈추면
         // 정면을 바라본다.
-        pawnFacings[key] = Self.facing(
-            dx: toCenter.x - fromCenter.x,
-            dy: toCenter.y - fromCenter.y)
+        let moveDX = toCenter.x - fromCenter.x
+        let moveDY = toCenter.y - fromCenter.y
+        pawnFacings[key] = Self.facing(dx: moveDX, dy: moveDY)
+        // 제로 정지 기본 자세는 마지막 가로 방향을 따른다.
+        // 가로 이동일 때만 갱신하고 세로 이동에서는 유지한다.
+        if abs(moveDX) > abs(moveDY) {
+            pawnLastHorizontalIsLeft[key] = moveDX < 0
+        }
         displayPositions[key] = from
         // 원작 이동: 이어진 말판은 연속으로 걷고, 말판이
         // 끊긴 구간에서만 출발 중심에서 사라져 다음 말판
@@ -13311,6 +13322,7 @@ struct BoardView: View {
             return patched
         }
         snapshot = restoringSuccessMasks(snapshot)
+        pawnLastHorizontalIsLeft = [:]
         engine = snapshot.engine
         saveSlot = slot
         lastBudget = snapshot.budget
@@ -13387,6 +13399,7 @@ struct BoardView: View {
         lastPlayerCount = parties.count
         lastRoster = parties[localPlayerID]
         selectedUnit = 0
+        pawnLastHorizontalIsLeft = [:]
         battleAbilityPlayerID = nil
         // 양쪽 엔진이 완전히 같아야 체크섬이 맞으므로 사람 둘 다
         // .human으로 두고, 조작 권한은 localPlayerID로 가른다.
@@ -13513,6 +13526,13 @@ struct BoardView: View {
         case 5: direction = 2; flip = true    // 앞 왼쪽
         default: direction = facing; flip = false
         }
+        // 제로만 정지 기본 자세가 마지막 가로 방향을 따른다.
+        // 기본 자세 그림이 오른쪽을 보므로 왼쪽이면 거울상이다.
+        // 전투·승리·어빌리티 강조와 dash는 기존 flip을 그대로
+        // 써서 이 예외를 적용하지 않는다(2026-12-28 사용자 지시).
+        let idleFlip = !isMoving && leader.id == 514
+            && (pawnLastHorizontalIsLeft[key] ?? false)
+            ? true : flip
         let animations = store.chessmanAnimations(leader)
         // 제로(CHR 514)는 끊긴 발판에서 사라지고 다음
         // 발판에서 나타날 때 dash 슬롯 17을 쓴다
@@ -13570,8 +13590,8 @@ struct BoardView: View {
         guard !animations.isEmpty else {
             // 테이블을 못 읽으면 전체 프레임을 순서대로 순환한다.
             let count = store.chessmanFrameCount(leader)
-            guard count > 0 else { return (0, 0, flip, [], 0) }
-            return ((tick / 3) % count, 0, flip, [], 0)
+            guard count > 0 else { return (0, 0, idleFlip, [], 0) }
+            return ((tick / 3) % count, 0, idleFlip, [], 0)
         }
         // 같은 방향 슬롯만 쓴다. 다른 방향으로 폴백하면
         // 이동 중에 앞/옆/뒤 모습이 갑자기 바뀐다.
@@ -13613,7 +13633,7 @@ struct BoardView: View {
                 let total = max(
                     1, animations[slot].totalTicks, effectEnd)
                 let local = ((atTick % total) + total) % total
-                return (step.frame, step.sprite, flip,
+                return (step.frame, step.sprite, idleFlip,
                         animations[slot].effects, local)
             }
         }
@@ -13622,11 +13642,11 @@ struct BoardView: View {
                 atTick: tick, loop: true) {
                 let total = max(1, animation.totalTicks)
                 let local = ((tick % total) + total) % total
-                return (step.frame, step.sprite, flip,
+                return (step.frame, step.sprite, idleFlip,
                         animation.effects, local)
             }
         }
-        return (0, 0, flip, [], 0)
+        return (0, 0, idleFlip, [], 0)
     }
 
     // 카메라 따라가기는 이동 구간과 같은 진행도로
