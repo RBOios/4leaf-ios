@@ -228,6 +228,11 @@ final class SoundManager: NSObject, ObservableObject {
         bgmMP3Entries = []
         bgmResumeEntry = nil
         bgmResumePosition = 0
+        // pak 교체 뒤에는 이전 pak에서 고른 보드곡을
+        // 버리고 새 pak 후보에서 다시 고른다(234회차).
+        // 옛 선택이 새 pak에 없으면 폴백 없이 무음이
+        // 되던 잔여다.
+        boardBGMEntry = nil
         stopBGM()
         currentBGM = nil
     }
@@ -557,20 +562,43 @@ final class SoundManager: NSObject, ObservableObject {
 
     // MARK: BGM
 
-    // 커스텀 곡이 없는 구 pak에서는 원본 03번으로
-    // 폴백해 무음이 되지 않게 한다. 아카이브가 아직
-    // 없으면 커스텀 곡을 현재 곡으로 기억해 둔다.
-    private func playCustomBGM(
+    private func archiveHasBGM(_ entry: String) -> Bool {
+        guard let archive else { return false }
+        let mp3Entry = entry.replacingOccurrences(
+            of: ".mid", with: ".mp3")
+        return archive.contains(mp3Entry)
+            || archive.contains(entry)
+    }
+
+    // 곡이 없는 pak에서는 원본 03번으로 폴백해 이전
+    // 화면 곡이 계속 흐르지 않게 한다(235회차).
+    // 폴백 곡까지 없으면 이전 곡을 멈춰 무음으로
+    // 두고, 실패 래치에 넣지 않아 pak 교체 뒤 다시
+    // 시도할 수 있게 한다. 아카이브가 아직 없으면
+    // 원래 곡을 현재 곡으로 기억해 둔다.
+    private func playBGMWithFallback(
         entry: String, fallback: String
     ) {
-        guard let archive else {
+        guard archive != nil else {
             playBGM(entry: entry)
             return
         }
-        let mp3Entry = entry.replacingOccurrences(
-            of: ".mid", with: ".mp3")
-        playBGM(entry: archive.contains(mp3Entry)
-            || archive.contains(entry) ? entry : fallback)
+        if archiveHasBGM(entry) {
+            playBGM(entry: entry)
+        } else if archiveHasBGM(fallback) {
+            playBGM(entry: fallback)
+        } else {
+            stopBGM()
+            currentBGM = nil
+        }
+    }
+
+    // 커스텀 곡이 없는 구 pak에서는 원본 03번으로
+    // 폴백해 무음이 되지 않게 한다.
+    private func playCustomBGM(
+        entry: String, fallback: String
+    ) {
+        playBGMWithFallback(entry: entry, fallback: fallback)
     }
 
     // 앱 실행·타이틀/메뉴는 사용자 커스텀 07번이다.
@@ -582,7 +610,8 @@ final class SoundManager: NSObject, ObservableObject {
     // 맵 선택 뒤 셋업·체스맨 선택 화면은 원본 00번이다
     // (2026-12-27 사용자 배정).
     func playSetupBGM() {
-        playBGM(entry: "MIDI/00.mid")
+        playBGMWithFallback(
+            entry: "MIDI/00.mid", fallback: "MIDI/03.mid")
     }
 
     // 보드곡 배정(2026-12-27 사용자 배정, 원본 Dice.dll
@@ -594,13 +623,10 @@ final class SoundManager: NSObject, ObservableObject {
     private var boardBGMEntry: String?
 
     private func playBoardEntry(_ entry: String) {
-        if entry == "MIDI/08.mid" {
-            // 커스텀 곡 없는 구 pak에서는 원본 03번 폴백.
-            playCustomBGM(
-                entry: entry, fallback: "MIDI/03.mid")
-        } else {
-            playBGM(entry: entry)
-        }
+        // 커스텀 08번 없는 구 pak은 물론, 고른 곡이
+        // 없는 pak에서도 원본 03번으로 폴백한다.
+        playBGMWithFallback(
+            entry: entry, fallback: "MIDI/03.mid")
     }
 
     private func chooseBoardBGM() -> String {
@@ -653,16 +679,20 @@ final class SoundManager: NSObject, ObservableObject {
     private static let battleBGMLoopStart: TimeInterval = 1.608
 
     func playBattleBGM() {
-        playBGM(entry: "MIDI/04.mid")
+        playBGMWithFallback(
+            entry: "MIDI/04.mid", fallback: "MIDI/03.mid")
     }
 
     // 결과 창: 승리 05번, 패배 06번(D1 Lose Groove).
     func playWinBGM() {
-        playBGM(entry: "MIDI/05.mid")
+        playBGMWithFallback(
+            entry: "MIDI/05.mid", fallback: "MIDI/03.mid")
     }
 
     func playLoseBGM() {
-        playBGM(entry: "MIDI/06.mid") // D1 Lose Groove
+        // D1 Lose Groove
+        playBGMWithFallback(
+            entry: "MIDI/06.mid", fallback: "MIDI/03.mid")
     }
 
     private func cacheBGM(data: Data, entry: String, isMP3: Bool) {
@@ -692,9 +722,11 @@ final class SoundManager: NSObject, ObservableObject {
         bgmDataCache[entry] = data
         bgmCacheOrder.removeAll { $0 == entry }
         bgmCacheOrder.append(entry)
-        // 개수·바이트 상한. 재생 중 곡은 지우지 않되,
-        // 합이 상한을 넘으면 지금 곡을 캐시에서 뺀다.
-        while bgmCacheOrder.count > 8
+        // 개수·바이트 상한. 현재 pak BGM은 00~08번
+        // 9곡이라 개수 상한도 9곡으로 맞춰 전 곡을
+        // 캐시에 둔다(234회차). 재생 중 곡은 지우지
+        // 않되, 합이 상한을 넘으면 지금 곡을 뺀다.
+        while bgmCacheOrder.count > 9
             || bgmDataCache.values.reduce(0, { $0 + $1.count })
                 > 64 * 1024 * 1024 {
             guard let victim = bgmCacheOrder.first(
@@ -966,11 +998,27 @@ final class SoundManager: NSObject, ObservableObject {
             return
         }
         guard bgmMP3Entries.contains(entry),
-              player.isPlaying, end > 2,
-              player.currentTime < end - 0.4
+              player.isPlaying, end > 2
         else { return }
-        let playerID = ObjectIdentifier(player)
         let fadeStart = end - 0.8
+        // 경계 0.8초 안에서 이어재생하면 예약 없이
+        // 남은 시간만큼 바로 페이드아웃해 경계에서
+        // 볼륨이 갑자기 떨어지지 않게 한다(236회차).
+        // 트림 지점을 이미 지난 패배곡은 트림 예약이
+        // 0.1초 뒤 처음으로 돌리므로 그만큼만 줄인다.
+        if player.currentTime >= fadeStart {
+            let remainingToEnd = end - player.currentTime
+            let fadeDuration = remainingToEnd > 0
+                ? remainingToEnd : 0.1
+            bgmFadeTask?.cancel()
+            bgmFadeTask = nil
+            bgmFadeTarget = 0
+            bgmFadeEndsAt =
+                Date().addingTimeInterval(fadeDuration)
+            player.setVolume(0, fadeDuration: fadeDuration)
+            return
+        }
+        let playerID = ObjectIdentifier(player)
         let remaining = max(0.1, fadeStart - player.currentTime)
         bgmFadeTask?.cancel()
         bgmFadeTask = Task { [weak self] in
@@ -987,10 +1035,15 @@ final class SoundManager: NSObject, ObservableObject {
                     player: current, entry: entry)
                 return
             }
+            // 예약이 늦게 깨면 남은 시간만큼만 줄여
+            // 경계에서 볼륨이 남지 않게 한다(236회차).
+            let remainingToEnd = end - current.currentTime
+            let fadeDuration = remainingToEnd > 0
+                ? min(0.8, remainingToEnd) : 0.1
             self.bgmFadeTarget = 0
             self.bgmFadeEndsAt =
-                Date().addingTimeInterval(0.8)
-            current.setVolume(0, fadeDuration: 0.8)
+                Date().addingTimeInterval(fadeDuration)
+            current.setVolume(0, fadeDuration: fadeDuration)
         }
     }
 
