@@ -220,7 +220,17 @@ def test_swift_sources():
         "플레이어끼리는 같은 체스맨을 중복 선택할 수") == 1
     assert ".navigationDestination(item:" not in app, \
         "iOS 17 전용 navigationDestination(item:) 사용"
-    assert "confirmationDialog" not in app, \
+    # confirmationDialog는 파티 선택 나가기 확인
+    # 한 곳만 허용한다. 이어하기 삭제 확인창으로
+    # 다시 쓰이면 여기서 잡는다(239-2).
+    assert app.count(".confirmationDialog(") == 1, \
+        "confirmationDialog가 파티 나가기 외에 늘어남"
+    dialog = app.split(".confirmationDialog(")[1].split(
+        ".toolbar {")[0]
+    assert "고르던 파티가 사라져. 나갈까?" in dialog
+    assert "exitPartySelection()" in dialog
+    assert "SaveStore.delete" not in dialog
+    assert "슬롯" not in dialog, \
         "이어하기 삭제 확인창이 다시 들어감"
     assert "deletingSlot" not in app, \
         "삭제 확인창 상태가 남아 있음"

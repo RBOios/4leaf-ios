@@ -40,6 +40,7 @@ jobs:
             python/test_tile2x.py \
             python/test_ui2x.py \
             python/test_audit_122_133_engine.py \
+            python/test_audit_122_133_app.py \
             python/test_audit_83_96.py \
             python/test_audit_97_109.py \
             python/test_animation_anchor.py \
@@ -65,6 +66,7 @@ jobs:
             python/test_audit_225_236_engine.py \
             python/test_audit_225_236_app.py \
             python/test_audit_225_236_sound.py \
+            python/test_audit_237_248_app.py \
             python/test_bgm_custom.py; do
             echo "== $t"
             python3 "$t"

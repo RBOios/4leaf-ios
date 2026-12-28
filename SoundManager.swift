@@ -26,7 +26,9 @@ final class SoundManager: NSObject, ObservableObject {
         didSet {
             UserDefaults.standard.set(bgmEnabled, forKey: "musicOn")
             if bgmEnabled {
-                routePausedBGM = false
+                // 240-1: 헤드폰 분리 래치는 BGM을 껐다
+                // 켜도 풀지 않는다. 새 장치가 붙을 때만
+                // 풀리고, 그때 켜져 있으면 이어 재생한다.
                 if let currentBGM { playBGM(entry: currentBGM) }
             } else {
                 stopBGM(preserveResume: true)
@@ -173,10 +175,34 @@ final class SoundManager: NSObject, ObservableObject {
     private var bgmWasPlayingBeforeInterruption = false
     // 중단 중 요청된 BGM은 종료 때 시작한다(104·105회차).
     private var pendingBGMEntry: String?
-    // 헤드폰 분리로 멈춘 BGM 래치(183-14). 새 출력
-    // 장치가 붙거나 사용자가 BGM을 껐다 켜기 전에는
-    // 스피커로 다시 시작하지 않는다.
-    private var routePausedBGM = false
+    // 헤드폰 분리 래치(183-14, 240-1). BGM 재생 중이
+    // 아니던 순간에 분리해도 켜지며, 새 출력 장치가
+    // 붙기 전에는 효과음·BGM 모두 스피커로 다시
+    // 시작하지 않는다.
+    private var routePausedAudio = false
+    // 242-4: 캐시 합계 예산 검사를 ArchiveStore에
+    // 알린다. 효과음·BGM 캐시가 늘어난 뒤 호출된다.
+    var onCacheGrowth: (@MainActor () -> Void)?
+    // 242-4: 합계 예산 회계용 오디오 캐시 바이트.
+    var cacheBytes: Int {
+        effectDataCacheBytes
+            + bgmDataCache.values.reduce(0) { $0 + $1.count }
+    }
+
+    // 242-4: 메모리 경고 때 오디오 캐시를 비운다.
+    // 재생 중 플레이어는 자기 데이터를 들고 있어
+    // BGM·효과음 재생은 끊기지 않고, 다음 재생 때
+    // pak에서 다시 읽는다. 실패 래치와 MP3 여부
+    // 표시는 작고 동작에 필요해 남긴다.
+    func clearCachesForMemoryWarning() {
+        effectDataCache = [:]
+        effectDataCacheOrder = []
+        effectDataCacheBytes = 0
+        effectDurations = [:]
+        effectDurationOrder = []
+        bgmDataCache = [:]
+        bgmCacheOrder = []
+    }
 
     override init() {
         let defaults = UserDefaults.standard
@@ -412,6 +438,7 @@ final class SoundManager: NSObject, ObservableObject {
                 effectDurations.removeValue(forKey: victim)
                 effectDurationOrder.removeAll { $0 == victim }
             }
+            onCacheGrowth?()
         }
         return wav
     }
@@ -433,6 +460,7 @@ final class SoundManager: NSObject, ObservableObject {
         // 중단 중에는 멈춘 플레이어를 정리하거나 새 재생을
         // 시작하지 않는다(89회차).
         guard soundEnabled, !isInterrupted,
+              !routePausedAudio,
               !failedEffectEntries.contains(entry),
               let data = effectData(entry) else { return false }
         guard configureSession() else { return false }
@@ -474,7 +502,8 @@ final class SoundManager: NSObject, ObservableObject {
         // 디코딩하지 않는다(48회차).
         // 중단 중에는 큐를 예약하지 않는다. 종료 뒤 stale
         // 큐가 재생되지 않게 한다(107회차).
-        guard soundEnabled, !isInterrupted else { return }
+        guard soundEnabled, !isInterrupted,
+              !routePausedAudio else { return }
         var deduped: [SoundCue] = []
         for cue in cues where deduped.last != cue {
             deduped.append(cue)
@@ -647,6 +676,22 @@ final class SoundManager: NSObject, ObservableObject {
         return candidates.randomElement() ?? "MIDI/03.mid"
     }
 
+    // 238-1: 이어하기 스냅샷에 남길 현재 보드곡 선택값.
+    var currentBoardBGMEntry: String? { boardBGMEntry }
+
+    // 238-1: 스냅샷에 저장된 보드곡을 복원한다. 후보
+    // 네 곡 밖의 값은 버려 다음 재생 때 새로 고른다.
+    // 재생 자체는 호출 쪽(playBoardBGM 등)이 한다.
+    func restoreBoardBGMEntry(_ entry: String?) {
+        let candidates = [
+            "MIDI/08.mid", "MIDI/01.mid",
+            "MIDI/02.mid", "MIDI/03.mid",
+        ]
+        boardBGMEntry = entry.flatMap {
+            candidates.contains($0) ? $0 : nil
+        }
+    }
+
     // 새 게임 시작: 보드곡을 새로 랜덤으로 고른다.
     func playBoardBGMForNewGame() {
         boardBGMEntry = chooseBoardBGM()
@@ -741,6 +786,7 @@ final class SoundManager: NSObject, ObservableObject {
             bgmDataCache[entry] = nil
             bgmCacheOrder.removeAll { $0 == entry }
         }
+        onCacheGrowth?()
     }
 
     func playBGM(entry: String) {
@@ -748,7 +794,7 @@ final class SoundManager: NSObject, ObservableObject {
         guard bgmEnabled, let archive else { return }
         // 헤드폰 분리로 멈춘 뒤에는 새 장치가 붙기
         // 전까지 스피커로 시작하지 않는다(183-14).
-        if routePausedBGM { return }
+        if routePausedAudio { return }
         if bgmPlayer?.isPlaying == true, playingBGMEntry == entry { return }
         // 중단 중 요청은 pending으로 기록해 종료 때
         // 시작한다(89·104회차).
@@ -808,6 +854,10 @@ final class SoundManager: NSObject, ObservableObject {
                 return
             }
             self.cacheBGM(data: wav, entry: entry, isMP3: false)
+            // 240-1: 렌더링 중 헤드폰이 빠졌으면 캐시만
+            // 하고, 새 장치가 붙을 때 currentBGM으로
+            // 이어 재생한다.
+            if self.routePausedAudio { return }
             // 렌더링 완료가 중단 중이면 캐시만 하고 종료
             // 때 재생한다(105회차).
             if self.isInterrupted {
@@ -1062,6 +1112,7 @@ final class SoundManager: NSObject, ObservableObject {
             return
         }
         guard bgmEnabled, !isInterrupted,
+              !routePausedAudio,
               let player = bgmPlayer,
               ObjectIdentifier(player) == playerID,
               playingBGMEntry != nil,
@@ -1113,14 +1164,21 @@ final class SoundManager: NSObject, ObservableObject {
                 rawValue: raw) else { return }
         switch reason {
         case .oldDeviceUnavailable:
+            // 240-1: BGM 재생 중이 아니어도 래치를 켜고,
+            // 예약 큐 효과음까지 취소해 분리 뒤 스피커로
+            // 울리지 않게 한다. 중단(interruption) 중
+            // 분리돼도 래치는 따로 유지되고, 중단 종료
+            // 때의 playBGM도 래치에 막혀 새 장치 연결
+            // 때 currentBGM으로 이어진다.
+            routePausedAudio = true
+            cancelQueuedCues()
             stopAllEffects()
-            if bgmPlayer?.isPlaying == true {
-                routePausedBGM = true
+            if bgmPlayer != nil {
                 stopBGM(preserveResume: true)
             }
         case .newDeviceAvailable:
-            if routePausedBGM {
-                routePausedBGM = false
+            if routePausedAudio {
+                routePausedAudio = false
                 if bgmEnabled, let currentBGM {
                     playBGM(entry: currentBGM)
                 }

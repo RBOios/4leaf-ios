@@ -14,6 +14,8 @@ targets:
       - path: Multiplayer.swift
       - path: AppIcon.png
         buildPhase: resources
+      - path: Assets.xcassets
+        buildPhase: resources
     dependencies:
       - sdk: MultipeerConnectivity.framework
     settings:
