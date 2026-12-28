@@ -107,9 +107,9 @@ def main():
     assert "footer:" not in cards.split("소지 카드", 1)[1][:200]
     # 어빌리티 행 게이지 퍼센트(202-21).
     assert "gaugePercent(member: member)" in ability
-    # 표 머리 터치 영역·머리글 최소 배율(202-19, 207-20).
+    # 표 머리 터치 영역·머리글 최소 배율(202-19, 207-20, 225-18에서 0.9).
     assert header.count("Rectangle().inset(by: -4)") == 2
-    assert ".minimumScaleFactor(0.85)" in header
+    assert ".minimumScaleFactor(0.9)" in header
     # 표 행 이름·어빌리티·이동 최소 배율(204-20, 206-22, 207-19).
     assert ".minimumScaleFactor(0.8)" in row
     assert row.count(".minimumScaleFactor(0.85)") == 3

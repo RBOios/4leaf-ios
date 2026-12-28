@@ -510,7 +510,7 @@ def test_battle_facing():
                                   "SoundManager.swift")
         if os.path.exists(sound_path):
             sound = open(sound_path, encoding="utf-8").read()
-            assert 'playBGM(entry: "MIDI/04.mid")' in sound
+            assert 'entry: "MIDI/04.mid", fallback: "MIDI/03.mid"' in sound  # 235회차 폴백
             # 셋업곡은 원본 00, 보드곡은 08·01·02·03
             # 네 곡 중 게임 시작 때 랜덤으로 골라 끝날
             # 때까지 유지한다(전투 뒤에도 같은 곡).
@@ -526,8 +526,8 @@ def test_battle_facing():
                            "06.mid", "07.mid"):
                 assert unused not in board, unused
             assert "func playWinBGM" in sound
-            assert 'playBGM(entry: "MIDI/05.mid")' in sound
-            assert 'playBGM(entry: "MIDI/06.mid")' in sound
+            assert 'entry: "MIDI/05.mid", fallback: "MIDI/03.mid"' in sound
+            assert 'entry: "MIDI/06.mid", fallback: "MIDI/03.mid"' in sound
             # BGM MP3/MIDI 모두 끝나면 반복 재생한다.
             assert "player.numberOfLoops = -1" in sound
             # 전투 BGM 04번 MP3는 끝에 가면 1.608초 지점부터

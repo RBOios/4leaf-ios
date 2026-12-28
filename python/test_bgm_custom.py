@@ -47,14 +47,14 @@ def main():
     assert "randomElement" not in after
     assert "chooseBoardBGM" not in after
     # 전투·승리·패배 원본 규칙 유지.
-    assert 'playBGM(entry: "MIDI/04.mid")' in sound
-    assert 'playBGM(entry: "MIDI/05.mid")' in sound
-    assert 'playBGM(entry: "MIDI/06.mid")' in sound
+    assert 'entry: "MIDI/04.mid", fallback: "MIDI/03.mid"' in sound  # 235회차 폴백
+    assert 'entry: "MIDI/05.mid", fallback: "MIDI/03.mid"' in sound
+    assert 'entry: "MIDI/06.mid", fallback: "MIDI/03.mid"' in sound
     # 반복: 07 머리 무음 0.64초, 08 처음부터, 둘 다 페이드.
     assert '"MIDI/07.mid": 0.64' in sound
     assert '"MIDI/08.mid": 0' in sound
     assert sound.count('"MIDI/07.mid"') >= 4
-    assert sound.count('"MIDI/08.mid"') >= 5
+    assert sound.count('"MIDI/08.mid"') >= 4  # 235회차 폴백 헬퍼로 호출 통합
 
     # 전환 시점: 오프라인 셋업(엔진 없음·이어하기 아님·
     # 방 아님)에서는 셋업곡 00, startGame에서 보드곡

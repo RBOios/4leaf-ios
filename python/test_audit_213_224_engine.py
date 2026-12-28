@@ -33,7 +33,7 @@ PATTERNS = [
     # 216 경로 중간 차단 / 217 워프·전진 착지 게이트
     "let bombCells = Set(bombs.filter",
     "let keeperCells = Set(keepers.filter",
-    "let exactStop = landed || steps >= minMove",
+    "let exactStop = landed || canExactStop(steps)",  # 227 턴 합 착지로 교체
     # 218 상대 골 임박 위협 제외 (이동 위협은 제외 안 함)
     "if (charge || battle.contains(ability)),",
     # 219 방어 자기 이동 차감 + Peace 게이트 추격
@@ -41,7 +41,7 @@ PATTERNS = [
     "foeReach - ownFlee",
     "let chaseBudget = foeBehind",
     # 220 감옥 탈출 턴만 절반
-    "turn + 1 == foe.jailedTurns",
+    "turn + 1 == mover.jailedTurns",  # 228 공통 turnReach로 교체
     # 221 위협 closure 하한 제거
     ": max(0, windowReach - flee) + ownCard",
     # 222 이동 카드

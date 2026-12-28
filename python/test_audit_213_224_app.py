@@ -104,15 +104,15 @@ def main():
 
     # 새 글자 크기·최소 배율이 실제 지점에 붙어 있다.
     snippets = [
-        # 체스맨정보: 멤버 10.5/0.8, 이름 12/0.85, 다음 13
-        ".font(.system(size: 10.5, weight: .bold))",
+        # 체스맨정보: 멤버 11.5/0.85(225-17), 이름 12/0.85, 다음 14(226-19)
+        ".font(.system(size: 11.5, weight: .bold))",
         ".font(.system(size: 12, weight: .bold))",
         # 합류·결정중 이름 14.5/0.8 두 곳
         ".font(.system(size: 14.5, weight: .heavy))",
         # 다른 말 만충 14·두 줄·0.9
         'Text("다른 말 게이지 만충 · ABILITY 칸에서 말 바꿔줘")',
-        # 이름 바 12.5 배율·0.8, 틀 84/88 그대로
-        ".font(.system(size: 12.5 * phoneUIScale,",
+        # 이름 바 13 배율·0.85(228-18), 틀 84/88 그대로
+        ".font(.system(size: 13 * phoneUIScale,",
         ".frame(width: 84 * phoneUIScale,",
         ".frame(width: 88 * phoneUIScale,",
         # 미니맵·ABILITY 폴백 15/14, 틀 그대로
@@ -139,8 +139,8 @@ def main():
         # 정렬 방향 13.5, 버튼 52x36 그대로
         'Text(sortIsDescending ? "내림" : "오름")',
         ".frame(width: 52, height: 36)",
-        # 판정 배지 10.5
-        ".font(.system(size: 10.5,",
+        # 판정 배지 11.5(226-16)
+        ".font(.system(size: 11.5,",
     ]
     for snippet in snippets:
         assert snippet in src, f"조각 누락: {snippet}"

@@ -66,7 +66,7 @@ def test_source_and_docs():
     assert "ratio * 1.314" in sound
     assert '"MIDI/02.mid": 156.95' in sound
     assert "scheduleBGMFadeOut" in sound
-    assert "setVolume(0, fadeDuration: 0.8)" in sound
+    assert "setVolume(0, fadeDuration: fadeDuration)" in sound  # 236회차 남은 시간 페이드
     # 187-9 카드, 188-13 칼 효과음 게인
     assert '"3001.snd": 3.0' in sound
     assert '"313.snd": 2.0' in sound
