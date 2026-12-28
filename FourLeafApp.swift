@@ -6658,15 +6658,22 @@ struct BoardView: View {
             }
         }
         // 242-3: 저전력·발열 상태 변경을 받아 갱신
-        // 간격을 다시 맞춘다.
+        // 간격을 다시 맞춘다. 저전력 알림은
+        // ProcessInfo 멤버가 아니라
+        // Notification.Name.NSProcessInfoPowerStateDidChange
+        // 로만 노출된다(빌드 #295). 발열 알림은
+        // ProcessInfo.thermalStateDidChangeNotification이
+        // 맞다. 두 알림 다 메인 큐로 받아 상태를 바꾼다.
         .onReceive(NotificationCenter.default.publisher(
-            for: ProcessInfo
-                .powerStateDidChangeNotification)) { _ in
+            for: Notification.Name
+                .NSProcessInfoPowerStateDidChange)
+            .receive(on: DispatchQueue.main)) { _ in
             powerConstrained = Self.currentPowerConstrained()
         }
         .onReceive(NotificationCenter.default.publisher(
             for: ProcessInfo
-                .thermalStateDidChangeNotification)) { _ in
+                .thermalStateDidChangeNotification)
+            .receive(on: DispatchQueue.main)) { _ in
             powerConstrained = Self.currentPowerConstrained()
         }
         // BATTLE 화면이 열리면 전투 BGM(04번), 닫히면 원래

@@ -109,6 +109,29 @@ if "ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon" not in PROJECT:
 if "- path: AppIcon.png" in PROJECT:
     failed.append("291: 루트 AppIcon.png가 loose resource로 남아 있음")
 
+# 빌드 #295 회귀: 저전력 알림은 ProcessInfo 멤버가 아니다.
+# Notification.Name.NSProcessInfoPowerStateDidChange로만 노출되고,
+# 발열 알림만 ProcessInfo.thermalStateDidChangeNotification이다.
+# 같은 종류(알림 이름 멤버) 전수: AVAudioSession 3종과
+# UIApplication 메모리 경고는 타입 멤버가 맞는 형태다.
+if ".NSProcessInfoPowerStateDidChange" not in APP:
+    failed.append("295: NSProcessInfoPowerStateDidChange 없음")
+if ".powerStateDidChangeNotification" in APP:
+    failed.append("295: 없는 멤버 powerStateDidChangeNotification 잔류")
+for marker in [
+    "ProcessInfo\n                .thermalStateDidChangeNotification",
+    ".didReceiveMemoryWarningNotification",
+]:
+    if marker not in APP:
+        failed.append(f"295: 알림 마커 없음 {marker!r}")
+for marker in [
+    "AVAudioSession.interruptionNotification",
+    ".mediaServicesWereResetNotification",
+    "AVAudioSession.routeChangeNotification",
+]:
+    if marker not in SOUND:
+        failed.append(f"295: 알림 마커 없음 {marker!r}")
+
 # EXIT 한 번 나가기 회귀: 오버레이 124x72, 보조 탭, requestExit 가드
 for marker in [
     ".frame(width: 124 * phoneUIScale,",
