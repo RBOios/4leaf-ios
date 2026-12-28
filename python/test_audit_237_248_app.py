@@ -73,6 +73,42 @@ colorset = ROOT / "Assets.xcassets/LaunchBackground.colorset/Contents.json"
 if not colorset.exists():
     failed.append("244-4: LaunchBackground.colorset 없음")
 
+# 빌드 #291 회귀: Assets.xcassets를 넣으면 actool이 AppIcon.appiconset을 요구한다.
+# 루트 AppIcon.png를 loose resource로 또 넣으면 actool 산출물과 겹칠 수 있어
+# 아이콘은 appiconset 한 곳으로만 공급한다.
+import json as _json
+import struct as _struct
+
+appiconset = ROOT / "Assets.xcassets/AppIcon.appiconset"
+contents_path = appiconset / "Contents.json"
+if not contents_path.exists():
+    failed.append("291: AppIcon.appiconset/Contents.json 없음")
+else:
+    try:
+        contents = _json.loads(contents_path.read_text(encoding="utf-8"))
+        images = contents.get("images") or []
+        entry = next((i for i in images if i.get("size") == "1024x1024"), None)
+        if entry is None or not entry.get("filename"):
+            failed.append(f"291: 1024x1024 아이콘 항목 없음 {images!r}")
+        else:
+            icon_path = appiconset / entry["filename"]
+            if not icon_path.exists():
+                failed.append(f"291: 아이콘 파일 없음 {entry['filename']}")
+            else:
+                header = icon_path.read_bytes()[:24]
+                if header[:8] != b"\x89PNG\r\n\x1a\n":
+                    failed.append("291: 아이콘 파일이 PNG가 아님")
+                else:
+                    width, height = _struct.unpack(">II", header[16:24])
+                    if (width, height) != (1024, 1024):
+                        failed.append(f"291: 아이콘 크기 {width}x{height} != 1024x1024")
+    except Exception as exc:  # noqa: BLE001
+        failed.append(f"291: Contents.json 파싱 실패 {exc}")
+if "ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon" not in PROJECT:
+    failed.append("291: project.yml에 ASSETCATALOG_COMPILER_APPICON_NAME 없음")
+if "- path: AppIcon.png" in PROJECT:
+    failed.append("291: 루트 AppIcon.png가 loose resource로 남아 있음")
+
 # EXIT 한 번 나가기 회귀: 오버레이 124x72, 보조 탭, requestExit 가드
 for marker in [
     ".frame(width: 124 * phoneUIScale,",
