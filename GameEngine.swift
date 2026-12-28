@@ -21481,6 +21481,18 @@ struct GameSaveSnapshot: Codable {
     // 저장 시점까지의 플레이 시간(초). TOTAL TIME 이어하기용.
     // 구버전 저장에는 없어 옵셔널이다.
     var elapsedSeconds: Double? = nil
+    // 238-1: 게임 시작 때 고른 보드곡 항목. 이어하기에서
+    // 같은 곡으로 돌아간다. 구버전 저장에는 없어 옵셔널이고,
+    // 없으면 새로 고른다.
+    var boardBGMEntry: String? = nil
+    // 238-2: 플레이어 순서대로 확정한 아바타 배정(사람이
+    // 고른 얼굴과 컴퓨터 파생 얼굴 모두). 슬롯마다 저장 당시
+    // 얼굴을 유지한다. 구버전 저장은 전역 설정을 따른다.
+    var avatarIndices: [Int]? = nil
+    // 238-2: 컴퓨터 아바타 파생의 기준(내 아바타 번호).
+    // avatarIndices가 없을 때 파생을 저장 당시 기준으로
+    // 재현한다.
+    var avatarBaseIndex: Int? = nil
 
     // 현재 pak 기준으로 이어서 해도 안전한지 검사한다.
     // 문제가 있으면 이유를, 없으면 nil을 돌려준다.
@@ -21527,6 +21539,20 @@ struct GameSaveSnapshot: Codable {
               archiveFingerprint.count <= 128,
               (elapsedSeconds.map {
                   $0.isFinite && $0 >= 0 && $0 <= 100_000_000
+              } ?? true),
+              // 238-1/238-2: 표시 전용 필드도 범위를 본다.
+              // 보드곡은 허용 목록 대조를 복원 쪽에서 하고,
+              // 여기서는 형식만 본다(곡이 바뀌어도 저장
+              // 전체를 버리지 않는다).
+              (boardBGMEntry.map {
+                  $0.count <= 32 && $0.hasPrefix("MIDI/")
+              } ?? true),
+              (avatarIndices.map {
+                  $0.count <= 8
+                      && $0.allSatisfy { (0..<14).contains($0) }
+              } ?? true),
+              (avatarBaseIndex.map {
+                  (0..<14).contains($0)
               } ?? true)
         else { return "저장 정보가 깨졌어" }
         guard engine.events.count <= GameEngine.maxRetainedEvents,

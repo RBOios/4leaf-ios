@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -168,6 +169,8 @@ final class DiceArchive {
     // 항목 이름/크기/CRC로 만든 지문. 이어하기 저장이 지금 pak과
     // 같은 데이터에서 만들어졌는지 확인하는 데 쓴다.
     let fingerprint: String
+    // 248-3: 런처에서 대조할 수 있게 파일 크기도 남긴다.
+    let byteCount: Int
     private let data: Data
     private let entries: [String: ArchiveEntry]
     var entryCount: Int { entries.count }
@@ -243,6 +246,7 @@ final class DiceArchive {
             throw ArchiveError.truncated
         }
         self.data = data
+        self.byteCount = data.count
         self.entries = entries
         self.fileName = fileName
         let summary = entries.keys.sorted().map { name in
@@ -1611,6 +1615,14 @@ final class ArchiveStore: ObservableObject {
     // 북마크 저장 실패는 불러오기 성공 화면의 오류로
     // 남기지 않고 따로 알린다(104회차).
     @Published var bookmarkWarning: String?
+    // 241-3: 앱 안 복사 실패 안내. 불러오기 자체는
+    // 성공했으므로 오류와 따로 보여준다.
+    @Published var pakCopyWarning: String?
+    // 241-4: 북마크 실패로 앱 안 복사본을 열었다는 안내.
+    // 원래 파일로 여는 데 성공하면 지운다.
+    @Published var cachedCopyNotice: String?
+    // 248-2: 불러오는 동안 진행 표시와 진입 차단을 건다.
+    @Published var isLoadingArchive = false
     private var loadGeneration = 0
     private var cardPoolCache: [CardKind]?
 
@@ -1630,6 +1642,118 @@ final class ArchiveStore: ObservableObject {
     private var animationCache: [Int: [SpriteAnimation]] = [:]
     private var animationCacheOrder: [Int] = []
     private var frameCountCache: [Int: Int] = [:]
+    private var memoryWarningObserver: NSObjectProtocol?
+
+    // 242-4: 캐시 합계 예산. 개별 상한(스프라이트
+    // 64MB·UI 64MB+배경 2장·오브젝트 32MB·2배
+    // 32MB·효과음 64MB·BGM 64MB)을 다 합치면
+    // 300MB를 넘으므로, 합계가 예산을 넘으면 가장
+    // 큰 캐시부터 오래된 항목을 축출한다. 2배
+    // NSCache는 현재 사용량을 읽을 수 없어 상한을
+    // 예약 회계로 센다. 현재 pak 실측 자원량은
+    // 예산 아래라 평소 동작은 바뀌지 않는다.
+    private static let cacheBudgetBytes = 192_000_000
+
+    private var backgroundCacheBytes: Int {
+        uiImageCache.reduce(0) { sum, pair in
+            pair.key.hasPrefix("BG/")
+                ? sum + uiImageBytes(pair.value) : sum
+        }
+    }
+
+    private var totalCacheBytes: Int {
+        imageCacheBytes + uiImageCacheBytes
+            + backgroundCacheBytes + objectDataCacheBytes
+            + audio.cacheBytes
+            + UIImage.upscaled2xCacheCostLimit
+    }
+
+    private func evictOldestImageCache() -> Bool {
+        guard imageCacheOrder.count > 1 else { return false }
+        let victim = imageCacheOrder.removeFirst()
+        if let removed = imageCache.removeValue(
+            forKey: victim) {
+            imageCacheBytes -= removed.cacheBytes
+        }
+        return true
+    }
+
+    private func evictOldestUIImageCache() -> Bool {
+        guard uiImageCacheOrder.count > 1 else { return false }
+        let victim = uiImageCacheOrder.first(
+            where: { !$0.hasPrefix("BG/") })
+            ?? uiImageCacheOrder[0]
+        uiImageCacheOrder.removeAll { $0 == victim }
+        if let removed = uiImageCache.removeValue(
+            forKey: victim),
+           !victim.hasPrefix("BG/") {
+            uiImageCacheBytes -= uiImageBytes(removed)
+        }
+        return true
+    }
+
+    private func evictOldestObjectCache() -> Bool {
+        guard objectDataCacheOrder.count > 1 else {
+            return false
+        }
+        let victim = objectDataCacheOrder.removeFirst()
+        if let removed = objectDataCache.removeValue(
+            forKey: victim) {
+            objectDataCacheBytes -= removed.count
+        }
+        return true
+    }
+
+    private func enforceCacheBudget() {
+        while totalCacheBytes > Self.cacheBudgetBytes {
+            let sizes = [
+                (imageCacheBytes, 0),
+                (uiImageCacheBytes + backgroundCacheBytes, 1),
+                (objectDataCacheBytes, 2),
+            ].sorted { $0.0 > $1.0 }
+            var evicted = false
+            for (_, kind) in sizes {
+                let didEvict = kind == 0
+                    ? evictOldestImageCache()
+                    : kind == 1
+                        ? evictOldestUIImageCache()
+                        : evictOldestObjectCache()
+                if didEvict {
+                    evicted = true
+                    break
+                }
+            }
+            if !evicted { break }
+        }
+    }
+
+    // 242-4: 메모리 경고 때 자원 캐시를 비운다.
+    // 화면에 이미 그려진 이미지는 뷰가 참조를 들고
+    // 있어 깨지지 않고 다음 그리기 때 pak에서 다시
+    // 디코딩하며, 재생 중 BGM·효과음은 플레이어가
+    // 데이터를 들고 있어 끊기지 않는다. 실패 키
+    // 집합은 재디코딩 반복을 막으므로 남긴다.
+    private func handleMemoryWarning() {
+        imageCache = [:]
+        imageCacheOrder = []
+        imageCacheBytes = 0
+        uiImageCache = [:]
+        uiImageCacheOrder = []
+        uiImageCacheBytes = 0
+        objectDataCache = [:]
+        objectDataCacheOrder = []
+        objectDataCacheBytes = 0
+        animationCache = [:]
+        animationCacheOrder = []
+        frameCountCache = [:]
+        cardPoolCache = nil
+        chessmenCache = nil
+        chessmanByIDCache = [:]
+        chessmanByNameCache = [:]
+        abilityNameCache = nil
+        UIImage.clearUpscaled2xCache()
+        audio.clearCachesForMemoryWarning()
+    }
 
     // 실패 키 집합 상한(96회차). pak 교체 때만 비우면
     // 조작 pak에서 항목 수만큼 늘어날 수 있다.
@@ -1673,13 +1797,67 @@ final class ArchiveStore: ObservableObject {
         // 게임을 켜면 설정에서 누르지 않아도 로그 파일이
         // 먼저 생기고, 이후 기록이 같은 파일에 쌓인다.
         GameLogStore.startSession()
+        // 241-1: 지난 실행이 임시 복사 단계에서 죽어 남은
+        // 고아 staging 파일을 시작 때 정리한다.
+        Self.removeOrphanStagingCopies()
+        // 241-2: 옛 버전이 남긴 앱 안 복사본도 백업에서 뺀다.
+        if let cached = Self.cachedPakURL(),
+           FileManager.default.fileExists(atPath: cached.path) {
+            Self.excludeFromBackup(cached)
+        }
+        // 242-4: 오디오 캐시가 늘면 합계 예산을 검사하고,
+        // 메모리 경고 때 전 캐시를 비운다.
+        audio.onCacheGrowth = { [weak self] in
+            self?.enforceCacheBudget()
+        }
+        memoryWarningObserver = NotificationCenter.default
+            .addObserver(
+                forName: UIApplication
+                    .didReceiveMemoryWarningNotification,
+                object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    self?.handleMemoryWarning()
+                }
+            }
         restoreBookmark()
     }
 
-    func load(url: URL, fallbackToCachedCopy: Bool = false) {
+    // 241-1: Application Support 안 dice.pak.staging-*
+    // 임시 복사본을 전부 지운다. 본 복사본(dice.pak)은
+    // 건드리지 않는다.
+    private nonisolated static func removeOrphanStagingCopies() {
+        guard let cached = cachedPakURL() else { return }
+        let directory = cached.deletingLastPathComponent()
+        guard let files = try? FileManager.default
+            .contentsOfDirectory(
+                at: directory, includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles])
+        else { return }
+        for file in files
+        where file.lastPathComponent
+            .hasPrefix("dice.pak.staging-") {
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
+    // 241-2: 다시 만들 수 있는 파일은 iCloud 백업에서
+    // 뺀다. 세이브에는 쓰지 않는다.
+    nonisolated static func excludeFromBackup(_ url: URL) {
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var mutableURL = url
+        try? mutableURL.setResourceValues(values)
+    }
+
+    func load(url: URL, fallbackToCachedCopy: Bool = false,
+              fromCachedCopyFallback: Bool = false) {
         // 무거운 읽기·압축 해제·CRC 검증은 메인 액터
         // 밖에서 하고 결과 적용만 메인에서 한다(100회차).
         // 세대 카운터로 오래된 불러오기 결과를 버린다.
+        // 248-2: 세대 검사를 통과한 결과에서만 진행
+        // 표시를 내린다. 오래된 결과는 최신 불러오기가
+        // 아직 도는 중이라 표시를 건드리지 않는다.
+        isLoadingArchive = true
         loadGeneration += 1
         let generation = loadGeneration
         Task.detached(priority: .userInitiated) {
@@ -1701,6 +1879,10 @@ final class ArchiveStore: ObservableObject {
                 }
                 switch result {
                 case .success(let loaded):
+                    self.isLoadingArchive = false
+                    // 241-3: 임시 복사 단계 실패는 화면에도
+                    // 알린다. 교체까지 성공하면 지운다.
+                    var copyWarning = loaded.copyWarning
                     // 세대 검사를 통과한 뒤에만 임시
                     // 복사본을 앱 안 복사본으로 바꾼다.
                     if let staged = loaded.stagedCopyURL,
@@ -1716,17 +1898,28 @@ final class ArchiveStore: ObservableObject {
                                     .moveItem(at: staged,
                                               to: cached)
                             }
+                            // 241-2: 앱 안 복사본은 백업 제외.
+                            Self.excludeFromBackup(cached)
+                            copyWarning = nil
                         } catch {
                             try? FileManager.default
                                 .removeItem(at: staged)
+                            copyWarning =
+                                "dice.pak을 앱 안에 복사하지 못했어. "
+                                + "지금 게임은 되지만, 원래 파일이 "
+                                + "사라지면 다음 실행 때 다시 "
+                                + "불러와야 해."
                             GameLogStore.record(
                                 "dice.pak 앱 안 복사 실패: "
                                     + error.localizedDescription)
                         }
                     }
+                    self.pakCopyWarning = copyWarning
                     self.applyLoadedArchive(
                         loaded.archive, maps: loaded.maps,
-                        url: url, bookmark: loaded.bookmark)
+                        url: url, bookmark: loaded.bookmark,
+                        fromCachedCopyFallback:
+                            fromCachedCopyFallback)
                 case .failure(let error):
                     // 북마크 복원이 실패하면 앱 안에 남긴
                     // 복사본으로 자동 불러오기를 이어간다.
@@ -1738,9 +1931,14 @@ final class ArchiveStore: ObservableObject {
                         GameLogStore.record(
                             "dice.pak 북마크 파일 불러오기 실패, "
                                 + "앱 안 복사본으로 복원")
-                        self.load(url: cached)
+                        // 241-4/248-2: 복사본 불러오기가
+                        // 이어지므로 진행 표시는 유지하고,
+                        // 성공하면 복사본으로 열었다고 알린다.
+                        self.load(url: cached,
+                                  fromCachedCopyFallback: true)
                         return
                     }
+                    self.isLoadingArchive = false
                     self.errorMessage =
                         (error as? LocalizedError)?
                             .errorDescription
@@ -1766,7 +1964,8 @@ final class ArchiveStore: ObservableObject {
     private nonisolated static func loadArchive(
         url: URL
     ) throws -> (archive: DiceArchive, maps: [MapInfo],
-                 bookmark: Data?, stagedCopyURL: URL?) {
+                 bookmark: Data?, stagedCopyURL: URL?,
+                 copyWarning: String?) {
         let accessed = url.startAccessingSecurityScopedResource()
         defer {
             if accessed {
@@ -1903,24 +2102,42 @@ final class ArchiveStore: ObservableObject {
         // 오래된 불러오기가 늦게 끝나도 현재 적용본의
         // 복사본을 덮지 않는다(182회차 9번).
         var stagedCopyURL: URL?
-        if let cached = cachedPakURL(), cached != url {
-            do {
-                try FileManager.default.createDirectory(
-                    at: cached.deletingLastPathComponent(),
-                    withIntermediateDirectories: true)
-                let staged = cached
-                    .deletingLastPathComponent()
-                    .appendingPathComponent(
-                        "dice.pak.staging-\(UUID().uuidString)")
-                try data.write(to: staged, options: .atomic)
-                stagedCopyURL = staged
-            } catch {
-                GameLogStore.record(
-                    "dice.pak 앱 안 복사 실패: "
-                        + error.localizedDescription)
+        var copyWarning: String?
+        if let cached = cachedPakURL() {
+            if cached != url {
+                do {
+                    try FileManager.default.createDirectory(
+                        at: cached.deletingLastPathComponent(),
+                        withIntermediateDirectories: true)
+                    let staged = cached
+                        .deletingLastPathComponent()
+                        .appendingPathComponent(
+                            "dice.pak.staging-\(UUID().uuidString)")
+                    try data.write(to: staged, options: .atomic)
+                    stagedCopyURL = staged
+                } catch {
+                    // 241-3: 로그만이 아니라 화면 안내로도
+                    // 돌려준다.
+                    copyWarning =
+                        "dice.pak을 앱 안에 복사하지 못했어. "
+                        + "지금 게임은 되지만, 원래 파일이 "
+                        + "사라지면 다음 실행 때 다시 "
+                        + "불러와야 해."
+                    GameLogStore.record(
+                        "dice.pak 앱 안 복사 실패: "
+                            + error.localizedDescription)
+                }
             }
+        } else {
+            copyWarning =
+                "dice.pak을 앱 안에 복사하지 못했어. "
+                + "지금 게임은 되지만, 원래 파일이 "
+                + "사라지면 다음 실행 때 다시 불러와야 해."
+            GameLogStore.record(
+                "dice.pak 앱 안 복사 실패: 복사 위치 없음")
         }
-        return (archive, maps, bookmark, stagedCopyURL)
+        return (archive, maps, bookmark, stagedCopyURL,
+                copyWarning)
     }
 
     // 불러오기 내용 검증(122회차 16번). 앱이 읽는
@@ -2594,7 +2811,8 @@ final class ArchiveStore: ObservableObject {
 
     private func applyLoadedArchive(
         _ archive: DiceArchive, maps: [MapInfo], url: URL,
-        bookmark: Data?
+        bookmark: Data?,
+        fromCachedCopyFallback: Bool = false
     ) {
         // 검증 통과 뒤에야 옛 캐시를 비우고 교체한다.
         self.imageCache = [:]
@@ -2629,6 +2847,13 @@ final class ArchiveStore: ObservableObject {
         // 없을 때만 접근을 다시 켜서 만들어 본다.
         // 앱 안 복사본으로 연 경우에는 원래 파일
         // 북마크를 복사본 북마크로 덮지 않는다.
+        // 241-4: 북마크 실패로 복사본을 열었으면 그 사실을
+        // 남기고, 원래 파일로 여는 데 성공하면 지운다.
+        cachedCopyNotice = fromCachedCopyFallback
+            ? "원래 dice.pak을 찾지 못해 앱 안에 있던 "
+                + "복사본으로 열었어. 최신 파일이면 "
+                + "다시 불러와줘."
+            : nil
         if url == Self.cachedPakURL() {
             bookmarkWarning = nil
         } else if let bookmark {
@@ -2963,6 +3188,7 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
                 objectDataCacheBytes -= removed.count
             }
         }
+        enforceCacheBudget()
         return data
     }
 
@@ -2994,6 +3220,7 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
                 imageCacheBytes -= removed.cacheBytes
             }
         }
+        enforceCacheBudget()
     }
 
     // CHR ID -> CardData/chm_N.gif 번호. DBInfo.pak의
@@ -3165,6 +3392,7 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
                 uiImageCacheBytes -= uiImageBytes(removed)
             }
         }
+        enforceCacheBudget()
     }
 
     // 체스맨 초상: 사용자가 2x 업스케일링한 PNG(CHM2X)를
@@ -3717,10 +3945,13 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
         guard let bookmark = UserDefaults.standard.data(
             forKey: bookmarkKey) else {
             // 북마크가 없어도 앱 안 복사본이 있으면 연다.
+            // 241-4: 복사본으로 열었다는 안내는 성공 뒤
+            // 화면에 남긴다.
             if let cached = Self.cachedPakURL(),
                FileManager.default.fileExists(
                    atPath: cached.path) {
-                load(url: cached)
+                load(url: cached,
+                     fromCachedCopyFallback: true)
             }
             return
         }
@@ -3736,7 +3967,8 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
                 GameLogStore.record(
                     "dice.pak 북마크 복원 실패, "
                         + "앱 안 복사본으로 복원")
-                load(url: cached)
+                load(url: cached,
+                     fromCachedCopyFallback: true)
                 return
             }
             errorMessage = "이전에 불러온 dice.pak을 찾지 못했어. 파일이 이동·삭제됐으면 다시 불러와줘."
@@ -3980,6 +4212,15 @@ extension UIImage {
         cache.countLimit = 128
         return cache
     }()
+
+    // 242-4: 합계 예산 회계용 상한과 메모리 경고 비움.
+    static var upscaled2xCacheCostLimit: Int {
+        upscaled2xCache.totalCostLimit
+    }
+
+    static func clearUpscaled2xCache() {
+        upscaled2xCache.removeAllObjects()
+    }
 
     // enabled를 넘기면 그리기 경로에서 매 아이템마다
     // UserDefaults를 다시 읽지 않는다(46회차).
@@ -4817,16 +5058,22 @@ enum GameLogStore {
         return url
     }
 
+    // 243-3: 진단 로그 타임스탬프와 스냅샷 기록 시각을
+    // 같은 기준으로 맞춘다. 기기 지역 시간에 UTC 오프셋을
+    // 붙여 어느 시간대인지 바로 읽힌다.
     private static func timestamp(_ date: Date = Date()) -> String {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime,
                                    .withFractionalSeconds]
+        formatter.timeZone = .current
         return formatter.string(from: date)
     }
 
     private static func ensureSessionLocked() throws -> URL {
         if let sessionURL,
            FileManager.default.fileExists(atPath: sessionURL.path) {
+            // 241-2: 진단 로그는 백업에서 뺀다.
+            ArchiveStore.excludeFromBackup(sessionURL)
             return sessionURL
         }
         guard let documents = FileManager.default.urls(
@@ -4855,6 +5102,8 @@ enum GameLogStore {
         let data = Data(header.utf8)
         // 같은 이름으로 덮어써 이전 실행 로그를 남기지 않는다.
         try data.write(to: url, options: [.atomic])
+        // 241-2: 진단 로그는 백업에서 뺀다(세이브는 제외).
+        ArchiveStore.excludeFromBackup(url)
         sessionURL = url
         sessionSize = data.count
         return url
@@ -4899,6 +5148,8 @@ enum GameLogStore {
             combined = Data(combined.suffix(maxBytes))
         }
         try combined.write(to: url, options: [.atomic])
+        // 원자 교체 뒤에도 백업 제외를 다시 건다(241-2).
+        ArchiveStore.excludeFromBackup(url)
         sessionSize = combined.count
     }
 
@@ -5005,7 +5256,7 @@ enum GameLogStore {
         let build = Bundle.main.infoDictionary?[
             "CFBundleVersion"] as? String ?? "?"
         lines.append("4LEAF iOS 진단 로그 스냅샷")
-        lines.append("기록: \(now.formatted(date: .numeric, time: .standard))")
+        lines.append("기록: \(timestamp(now))")
         lines.append("앱: \(version) (\(build))")
         lines.append("기기: \(UIDevice.current.model) "
             + "\(UIDevice.current.systemName) "
@@ -5136,6 +5387,66 @@ struct ActivityView: UIViewControllerRepresentable {
         context: Context) {}
 }
 
+// MARK: - 오프라인 셋업 프리셋 (245-1)
+//
+// 마지막 오프라인 파티·소환 제한·전체 인원·사람 수·
+// 저장 슬롯을 UserDefaults에 남긴다. 맵 목록으로
+// 나갔다 돌아와도, 앱을 다시 켜도 셋업이 유지된다.
+// 파티는 체스맨 ID 목록으로만 저장하고, 읽을 때
+// 범위·중복을 검증해 깨진 값은 버린다.
+enum OfflineSetupPreset {
+    struct Preset: Codable {
+        var rosterIDs: [[Int]]
+        var budget: Int
+        var playerCount: Int
+        var humanCount: Int
+        var slot: Int
+    }
+
+    private static let key = "offlineSetupPreset"
+
+    static func load() -> Preset? {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              data.count <= 65_536,
+              let preset = try? JSONDecoder().decode(
+                  Preset.self, from: data)
+        else { return nil }
+        // 범위 검증: 하나라도 벗어나면 프리셋 전체를
+        // 버리고 기본값으로 시작한다.
+        guard PartyRules.budgets.contains(preset.budget),
+              (2...8).contains(preset.playerCount),
+              (1...8).contains(preset.humanCount),
+              preset.humanCount <= preset.playerCount,
+              (1...SaveStore.slotCount).contains(preset.slot),
+              preset.rosterIDs.count <= 8,
+              preset.rosterIDs.allSatisfy({ ids in
+                  ids.count <= PartyRules.maxRoster
+                      && ids.allSatisfy { (1...100_000).contains($0) }
+                      && Set(ids).count == ids.count
+              })
+        else { return nil }
+        return preset
+    }
+
+    static func save(rosterIDs: [[Int]], budget: Int,
+                     playerCount: Int, humanCount: Int,
+                     slot: Int) {
+        let preset = Preset(
+            rosterIDs: Array(rosterIDs.prefix(8)).map {
+                Array($0.prefix(PartyRules.maxRoster))
+            },
+            budget: PartyRules.budgets.contains(budget)
+                ? budget : PartyRules.defaultBudget,
+            playerCount: min(8, max(2, playerCount)),
+            humanCount: min(8, max(1, humanCount)),
+            slot: min(SaveStore.slotCount, max(1, slot)))
+        guard let data = try? JSONEncoder().encode(preset),
+              data.count <= 65_536
+        else { return }
+        UserDefaults.standard.set(data, forKey: key)
+    }
+}
+
 // MARK: - 맵 목록
 
 struct ContentView: View {
@@ -5165,14 +5476,26 @@ struct ContentView: View {
                         .clipped()
                         .listRowInsets(EdgeInsets())
                         if let archive = store.archive {
-                            Text("\(archive.fileName) · 항목 \(archive.entryCount)개 · 맵 \(store.maps.count)개")
+                            // 248-3: 지문과 크기를 함께 보여줘
+                            // 어떤 pak인지 대조할 수 있게 한다.
+                            Text("\(archive.fileName) · 항목 \(archive.entryCount)개 · 맵 \(store.maps.count)개 · 지문 \(archive.fingerprint) · \(archive.byteCount)바이트 (\(ByteCountFormatter.string(fromByteCount: Int64(archive.byteCount), countStyle: .file)))")
                                 // 불러온 pak 정보를 키운다(218회차 16번).
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
+                        // 248-2: 불러오는 동안 진행을 보여준다.
+                        if store.isLoadingArchive {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                Text("dice.pak 불러오는 중…")
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                         Button("dice.pak 불러오기") {
                             showingImporter = true
                         }
+                        .disabled(store.isLoadingArchive)
                         Button("설정") { showingSettings = true }
                         if let errorMessage = store.errorMessage {
                             Text(errorMessage)
@@ -5187,6 +5510,20 @@ struct ContentView: View {
                                 .font(.subheadline.bold())
                                 .foregroundStyle(.orange)
                         }
+                        // 241-3: 앱 안 복사 실패 안내.
+                        if let pakCopyWarning
+                            = store.pakCopyWarning {
+                            Text(pakCopyWarning)
+                                .font(.subheadline.bold())
+                                .foregroundStyle(.orange)
+                        }
+                        // 241-4: 복사본으로 열었다는 안내.
+                        if let cachedCopyNotice
+                            = store.cachedCopyNotice {
+                            Text(cachedCopyNotice)
+                                .font(.subheadline.bold())
+                                .foregroundStyle(.orange)
+                        }
                     }
                     if store.archive != nil {
                         Section {
@@ -5196,6 +5533,8 @@ struct ContentView: View {
                                 Label("방 대전 (같은 와이파이)",
                                       systemImage: "person.2.fill")
                             }
+                            // 248-2: 불러오는 동안 방 진입 차단.
+                            .disabled(store.isLoadingArchive)
                         }
                         Section("이어하기") {
                             ForEach(1...SaveStore.slotCount, id: \.self) { slot in
@@ -5257,9 +5596,16 @@ struct ContentView: View {
                 }
             }
             .sheet(isPresented: $showingSettings) {
-                SettingsView(audio: store.audio, makeLogFile: {
-                    try GameLogStore.currentLogFile()
-                })
+                // 247-2: 맵 목록에서는 지금 고른 분류의
+                // 첫 맵을 배경 미리보기 기준으로 넘긴다.
+                // 전체 분류면 기준 맵이 없다.
+                SettingsView(
+                    audio: store.audio,
+                    currentMap: mapCategory == -1
+                        ? nil : visibleMaps.first,
+                    makeLogFile: {
+                        try GameLogStore.currentLogFile()
+                    })
             }
             .fileImporter(isPresented: $showingImporter,
                           allowedContentTypes: [.data]) { result in
@@ -5270,12 +5616,22 @@ struct ContentView: View {
                     showingLoading = false
                     store.load(url: url)
                 case .failure(let error):
-                    store.errorMessage =
-                        "dice.pak 선택 실패: "
-                        + error.localizedDescription
-                    GameLogStore.record(
-                        "dice.pak 선택 실패: "
-                            + error.localizedDescription)
+                    // 248-1: 선택 취소는 실패가 아니다.
+                    // 오류 문구를 남기지 않는다.
+                    let nsError = error as NSError
+                    if (error as? CocoaError)?.code
+                        == .userCancelled
+                        || nsError.code == NSUserCancelledError {
+                        GameLogStore.record(
+                            "dice.pak 선택 취소")
+                    } else {
+                        store.errorMessage =
+                            "dice.pak 선택 실패: "
+                            + error.localizedDescription
+                        GameLogStore.record(
+                            "dice.pak 선택 실패: "
+                                + error.localizedDescription)
+                    }
                 }
             }
             .onAppear { saveRefresh += 1 }
@@ -5412,6 +5768,8 @@ struct ContentView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        // 248-2: 불러오는 동안 맵 선택 차단.
+        .disabled(store.isLoadingArchive)
         .accessibilityLabel(
             "\(categoryName) \(info.name) " + description)
     }
@@ -5444,8 +5802,13 @@ struct ContentView: View {
                         Text("슬롯 \(slot) · \(info.name)")
                             // 슬롯 제목을 키운다(220회차 19번).
                             .font(.headline)
-                        Text("\(snapshot.engine.players.count)명 · 사람 \(snapshot.engine.players.filter { $0.kind == .human }.count)명 · 소환 \(snapshot.budget) · \(snapshot.engine.turn)턴\(snapshot.elapsedSeconds.map { " · 플레이 \(Int($0) / 60)분" } ?? "") · \(snapshot.savedAt.formatted(date: .abbreviated, time: .shortened))")
+                        Text("\(snapshot.engine.players.count)명 · 사람 \(snapshot.engine.players.filter { $0.kind == .human }.count)명 · 소환 \(snapshot.budget) · \(snapshot.engine.turn)턴\(snapshot.elapsedSeconds.map { " · 플레이 \(Self.playTimeText($0))" } ?? "")")
                             // 이어하기 요약을 키운다(218회차 20번).
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        // 243-2: 저장 시각은 초까지, 상대
+                        // 시간과 함께 보여준다.
+                        Text("저장 \(Self.savedAtText(snapshot.savedAt))")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                         if let errorMessage = summary.errorMessage {
@@ -5461,6 +5824,8 @@ struct ContentView: View {
                 // List 행에 버튼이 둘일 때는 둘 다
                 // borderless여야 탭이 섞이지 않는다.
                 .buttonStyle(.borderless)
+                // 248-2: 불러오는 동안 이어하기 차단.
+                .disabled(store.isLoadingArchive)
                 deleteButton(slot: slot)
             }
         } else if let errorMessage = summary.errorMessage {
@@ -5477,6 +5842,43 @@ struct ContentView: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
         }
+    }
+
+    // 243-1: 59초 이하는 초, 1시간 이상은 시간+분으로
+    // 환산한다. 그 사이는 기존대로 분이다.
+    private static func playTimeText(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds.isFinite ? seconds : 0))
+        if total < 60 { return "\(total)초" }
+        if total < 3600 { return "\(total / 60)분" }
+        return "\(total / 3600)시간 \(total % 3600 / 60)분"
+    }
+
+    // 243-2: 저장 시각(초 포함)과 상대 시간. 미래
+    // 시각이면 그 사실을 그대로 적는다.
+    private static func savedAtText(_ date: Date) -> String {
+        let stamp = date.formatted(
+            .dateTime.year().month().day()
+                .hour().minute().second())
+        let diff = Date().timeIntervalSince(date)
+        if diff < 0 {
+            let ahead = Int(-diff)
+            let amount = ahead < 60
+                ? "\(ahead)초"
+                : (ahead < 3600
+                    ? "\(ahead / 60)분"
+                    : (ahead < 86_400
+                        ? "\(ahead / 3600)시간"
+                        : "\(ahead / 86_400)일"))
+            return "\(stamp) · 미래 시각이야 (\(amount) 뒤)"
+        }
+        if diff < 60 { return "\(stamp) · 방금" }
+        if diff < 3600 {
+            return "\(stamp) · \(Int(diff) / 60)분 전"
+        }
+        if diff < 86_400 {
+            return "\(stamp) · \(Int(diff) / 3600)시간 전"
+        }
+        return "\(stamp) · \(Int(diff) / 86_400)일 전"
     }
 
     private func deleteButton(slot: Int) -> some View {
@@ -5539,8 +5941,13 @@ struct MoveSegment {
     var bigFade: Bool = false
     // 목적 칸. 나타남 구간 오프셋/미니맵 점 기준이다.
     var toRef: NodeRef? = nil
-    let fromOffset: CGSize
-    let toOffset: CGSize
+    // 구간 중 핀치로 배율이 바뀌면 목표 오프셋을 새
+    // 배율로 다시 계산하므로 var다(246-1).
+    var fromOffset: CGSize
+    var toOffset: CGSize
+    // 카메라가 목적지를 따라가는 구간인지. 따라가지
+    // 않는 구간은 핀치해도 목적지로 끌려가지 않는다.
+    var followsTarget: Bool = true
 
     private static func smooth(_ t: CGFloat) -> CGFloat {
         let t = min(1, max(0, t))
@@ -5929,6 +6336,18 @@ struct BoardView: View {
         return engine.players[winner].kind == .human
     }
     private var isRoomGame: Bool { roomSetup != nil }
+    // 239-1: 자동 잠금 해제는 실제 게임 보드에서만 켠다.
+    // 셋업 미리보기(엔진 없음)·파티 선택·결과(승자 확정)·
+    // 불러오기 오류 화면에서는 끈다.
+    private var shouldDisableIdleTimer: Bool {
+        engine != nil && loadError == nil
+            && engine?.winner == nil
+            && !showingPartySelection
+    }
+    private func updateIdleTimerDisabled() {
+        UIApplication.shared.isIdleTimerDisabled =
+            shouldDisableIdleTimer
+    }
     // 방에서 지금 결정할 수 있는 상태인지 (연결 + 호스트 응답 대기 아님)
     private var canDecide: Bool {
         entryInputUnlocked
@@ -5981,6 +6400,9 @@ struct BoardView: View {
     // 세로 이동에서는 바꾸지 않아 마지막 가로 방향을 유지한다
     // (2026-12-28 사용자 지시).
     @State private var pawnLastHorizontalIsLeft: [PawnKey: Bool] = [:]
+    // 237-3: 합류로 이미 방향을 이전한 후보 말 키.
+    // 연달은 합류에서 같은 후보를 다시 이전하지 않는다.
+    @State private var transferredJoinCandidateKeys: Set<PawnKey> = []
     // MVE 노드 방향값(표시 전용, 경로별).
     @State private var nodeDirections: [[Int]] = []
     @State private var activeSegment: MoveSegment?
@@ -5997,6 +6419,43 @@ struct BoardView: View {
     @State private var selectedBattleCardIndex: Int?
     @State private var inspectedPlayerID: Int?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    // 242-3: 저전력 모드·발열(serious/critical)에서는
+    // 보드·전투 갱신 간격을 늘려 배터리 소모를 줄인다.
+    // 상태 변경 알림으로 갱신하고 복귀 때도 다시 본다.
+    @State private var powerConstrained =
+        BoardView.currentPowerConstrained()
+
+    private static func currentPowerConstrained() -> Bool {
+        let info = ProcessInfo.processInfo
+        return info.isLowPowerModeEnabled
+            || info.thermalState == .serious
+            || info.thermalState == .critical
+    }
+
+    // 동작 줄이기가 우선하고, 그다음 저전력·발열이면
+    // 30fps를 15fps로 낮춘다(보드 캔버스·결과 오버레이).
+    private var boardFrameInterval: Double {
+        reduceMotion ? 1.0
+            : (powerConstrained ? 1.0 / 15.0 : 1.0 / 30.0)
+    }
+
+    // 동작 줄이기 기존 처리가 없던 보드 연출은
+    // 저전력·발열 때만 30fps를 15fps로 낮춘다.
+    private var boardAnimationInterval: Double {
+        powerConstrained ? 1.0 / 15.0 : 1.0 / 30.0
+    }
+
+    // 전투·이동 주사위 60fps를 저전력·발열 때
+    // 30fps로 낮춘다. 틱은 날짜 기준이라 연출
+    // 속도는 그대로다.
+    private var fastFrameInterval: Double {
+        powerConstrained ? 1.0 / 30.0 : 1.0 / 60.0
+    }
+    // 244-1: 미니맵을 색상만으로 구분하지 않게 한다.
+    @Environment(\.accessibilityDifferentiateWithoutColor)
+    private var differentiateWithoutColor
+    @Environment(\.colorSchemeContrast)
+    private var colorSchemeContrast
     // 전투가 끝나는 행동에서 캡처한 최종 합계/결과 문구.
     // 결과 표시 단계에서 화면에 반영한다.
     @State private var pendingBattleTotals: (Int, Int)?
@@ -6023,6 +6482,17 @@ struct BoardView: View {
     @State private var entryInputUnlocked = true
     // TOTAL TIME 기준 게임 시작 시각.
     @State private var gameStartedAt: Date?
+    // 238-3: 비활성화된 시각. 복귀 때 이 구간만큼
+    // 시작 시각을 밀어 백그라운드 시간을 플레이
+    // 시간에서 뺀다.
+    @State private var inactiveSince: Date?
+    // 238-2: 이 게임(슬롯)에 확정된 아바타 배정.
+    // 이어하기에서는 스냅샷 값, 새 게임에서는 시작
+    // 시점 배정을 들고 있어 전역 설정이 바뀌어도
+    // 저장 당시 얼굴이 유지된다. nil이면 전역 설정
+    // 폴백(구버전 저장)이다.
+    @State private var snapshotAvatarIndices: [Int]?
+    @State private var snapshotAvatarBaseIndex: Int?
     @State private var saveError: String?
     @State private var showingSettings = false
     @State private var isAnimating = false
@@ -6047,6 +6517,28 @@ struct BoardView: View {
     @State private var fitScale: CGFloat = 1
     @State private var followSuspended = false
     @State private var overviewMode = false
+    // 242-1/242-2: 정지 그림이 된 뒤 TimelineView를 멈춘다.
+    @State private var cardHandEntrySettled = false
+    @State private var winOverlayTickSettled = false
+    // 246-1: 이동·강조 구간 중 사용자가 팬한 양. 구간
+    // 보간값에 더해 보여주고 구간 끝 오프셋에도 남긴다.
+    @State private var segmentCameraUserDelta: CGSize = .zero
+    // 246-2: focusCamera/전체 보기 애니메이션의 시작·목표값.
+    // 애니메이션 중 제스처가 시작되면 목표값이 아니라
+    // 지금 표시되는 보간값에서 시작한다.
+    @State private var cameraAnimationStartedAt: Date?
+    @State private var cameraAnimationFromOffset: CGSize = .zero
+    @State private var cameraAnimationToOffset: CGSize = .zero
+    @State private var cameraAnimationFromScale: CGFloat = 1
+    @State private var cameraAnimationToScale: CGFloat = 1
+    // 246-3: 제스처 취소 시 GestureState가 풀리는 것으로
+    // 잔류 상태를 정리한다.
+    @State private var cameraDragInProgress = false
+    @State private var cameraPinchInProgress = false
+    @State private var minimapDragInProgress = false
+    @GestureState private var cameraDragGestureActive = false
+    @GestureState private var cameraPinchGestureActive = false
+    @GestureState private var minimapGestureActive = false
     @State private var lastCameraTurnKey = ""
     // 원작 사진 배율: 타일 145px가 무대에서 약 180px로 보인다.
     private let defaultCameraScale: CGFloat = 1.25
@@ -6126,7 +6618,7 @@ struct BoardView: View {
             stageContent
         }
         .onAppear {
-            UIApplication.shared.isIdleTimerDisabled = true
+            updateIdleTimerDisabled()
             GameLogStore.record(
                 "보드 진입: 맵 id=\(info.id) "
                     + "category=\(info.category) name=\(info.name) "
@@ -6165,6 +6657,18 @@ struct BoardView: View {
                 store.audio.playBoardBGM()
             }
         }
+        // 242-3: 저전력·발열 상태 변경을 받아 갱신
+        // 간격을 다시 맞춘다.
+        .onReceive(NotificationCenter.default.publisher(
+            for: ProcessInfo
+                .powerStateDidChangeNotification)) { _ in
+            powerConstrained = Self.currentPowerConstrained()
+        }
+        .onReceive(NotificationCenter.default.publisher(
+            for: ProcessInfo
+                .thermalStateDidChangeNotification)) { _ in
+            powerConstrained = Self.currentPowerConstrained()
+        }
         // BATTLE 화면이 열리면 전투 BGM(04번), 닫히면 원래
         // 보드 BGM으로 돌아간다. 화면은 도착 시점에만 열리므로
         // 걸어가는 도중에는 바뀌지 않는다.
@@ -6188,8 +6692,28 @@ struct BoardView: View {
             // 시 복원한다(49회차). onAppear는 재호출되지
             // 않는다.
             if phase == .active {
-                UIApplication.shared.isIdleTimerDisabled = true
+                // 242-3: 백그라운드에서 놓친 저전력·발열
+                // 변경을 복귀 때 다시 본다.
+                powerConstrained =
+                    Self.currentPowerConstrained()
+                // 238-3: 비활성 구간을 TOTAL TIME에서
+                // 제외한다. 시작 시각을 그만큼 뒤로 민다.
+                if let since = inactiveSince {
+                    inactiveSince = nil
+                    if let started = gameStartedAt {
+                        gameStartedAt = started
+                            .addingTimeInterval(
+                                max(0, Date()
+                                    .timeIntervalSince(since)))
+                    }
+                }
+                updateIdleTimerDisabled()
             } else {
+                // 238-3: 처음 비활성화된 시각만 기록한다
+                // (inactive->background 전이에서 덮지 않음).
+                if inactiveSince == nil {
+                    inactiveSince = Date()
+                }
                 // 마지막 행동 이후 플레이 시간도 자동저장에
                 // 반영한다(65회차). 방 게임은 persistSave가
                 // 스스로 건너뛴다.
@@ -6226,6 +6750,18 @@ struct BoardView: View {
                 GameLogStore.record(
                     "보드 오류: 맵 id=\(info.id) \(error)")
             }
+            updateIdleTimerDisabled()
+        }
+        // 239-1: 파티 선택을 열고 닫거나 게임이 시작·종료돼
+        // 결과 화면이 되면 자동 잠금 해제를 다시 맞춘다.
+        .onChange(of: showingPartySelection) { _ in
+            updateIdleTimerDisabled()
+        }
+        .onChange(of: engine == nil) { _ in
+            updateIdleTimerDisabled()
+        }
+        .onChange(of: engine?.winner) { _ in
+            updateIdleTimerDisabled()
         }
         .onChange(of: selectedUnit) { _ in
             // 내 차례에 다른 말을 고르면 그 말을 중심으로 본다.
@@ -6271,10 +6807,16 @@ struct BoardView: View {
                              unit: selectedUnit) { action in
                     apply(action)
                 }
+                // 244-2: 중간 높이로 띄워 보드를 보며 고른다.
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
             }
         }
         .sheet(isPresented: $showingSettings) {
-            SettingsView(audio: store.audio, makeLogFile: {
+            // 247-2: 보드에서는 현재 맵을 배경 미리보기
+            // 기준으로 넘긴다.
+            SettingsView(audio: store.audio, currentMap: info,
+                         makeLogFile: {
                 try GameLogStore.appendSnapshot(
                     info: info, engine: engine,
                     archive: store.archive,
@@ -6286,6 +6828,8 @@ struct BoardView: View {
                         ? "연출 재생 중 생성 (엔진은 행동 적용 후 상태)"
                         : nil)
             })
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showingAbilities) {
             if let engine {
@@ -6298,6 +6842,8 @@ struct BoardView: View {
                             .activeUnitIndex) { action in
                     apply(action)
                 }
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
             }
         }
     }
@@ -6338,6 +6884,7 @@ struct BoardView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .hoverEffect(.highlight)
             .accessibilityLabel("나가기")
             .simultaneousGesture(
                 DragGesture(minimumDistance: 0)
@@ -6461,6 +7008,7 @@ struct BoardView: View {
                                  layoutWidth: 23, layoutHeight: 24)
                 }
                 .buttonStyle(.plain)
+                .hoverEffect(.highlight)
                 .accessibilityLabel("설정")
                 Button { toggleOverview() } label: {
                     DiceResourceImage(
@@ -6471,6 +7019,7 @@ struct BoardView: View {
                                  layoutWidth: 26, layoutHeight: 24)
                 }
                 .buttonStyle(.plain)
+                .hoverEffect(.highlight)
                 .accessibilityLabel(
                     overviewMode ? "말 보기" : "전체 보기")
                 Spacer()
@@ -6545,7 +7094,7 @@ struct BoardView: View {
                 // 갈리며 한 프레임이 튀어 깜빡여 보이므로
                 // 60fps로 고정한다.
                 TimelineView(.animation(
-                    minimumInterval: reduceMotion ? 1.0 : 1.0 / 30.0)) { timeline in
+                    minimumInterval: boardFrameInterval)) { timeline in
                     boardCanvas(mapData, now: timeline.date)
                 }
             } else if let loadError {
@@ -6657,7 +7206,8 @@ struct BoardView: View {
            engine.players[player].units.indices.contains(unit) {
             let current = graph.node(engine.players[player].units[unit].position)
             let bounds = boardBounds(mapData)
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+            TimelineView(.animation(
+                minimumInterval: boardAnimationInterval)) { timeline in
                 let tick = Int(timeline.date.timeIntervalSinceReferenceDate * 30) % 24
                 ZStack {
                     ForEach(Array(options.enumerated()), id: \.offset) { index, option in
@@ -6849,7 +7399,8 @@ struct BoardView: View {
     @ViewBuilder
     private func eventWindowOverlay() -> some View {
         if let highlight, let label = bannerText {
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+            TimelineView(.animation(
+                minimumInterval: boardAnimationInterval)) { timeline in
                 let tick = Int(timeline.date.timeIntervalSince(highlight.start)
                     / max(0.1, playbackSpeed) * 30)
                 ZStack {
@@ -7573,7 +8124,19 @@ struct BoardView: View {
            indices[playerID] >= 0 {
             return min(indices[playerID], count - 1)
         }
-        let mine = min(max(0, localAvatarIndex), count - 1)
+        // 238-2: 슬롯 스냅샷에 확정 배정이 있으면 전역
+        // 설정보다 먼저 쓴다. 슬롯을 바꿔도 저장 당시
+        // 얼굴이 유지된다.
+        if !isRoomGame,
+           let indices = snapshotAvatarIndices,
+           indices.indices.contains(playerID) {
+            return min(max(0, indices[playerID]), count - 1)
+        }
+        // 238-2: 확정 배정이 없어도 파생 기준이 저장돼
+        // 있으면 컴퓨터 얼굴을 그 기준으로 재현한다.
+        let mine = min(
+            max(0, snapshotAvatarBaseIndex ?? localAvatarIndex),
+            count - 1)
         if !isRoomGame {
             // 사람마다 파티 선택에서 고른 아바타를 쓴다
             // (41회차). 저장값이 없는 사람/컴퓨터는 기존
@@ -7798,54 +8361,89 @@ struct BoardView: View {
     private func cardHandStrip(_ engine: GameEngine) -> some View {
         let cards = engine.players[localPlayerID].cards
         if !cards.isEmpty {
-            TimelineView(.animation(
-                minimumInterval: 1.0 / 30.0)) { timeline in
-                // 보드 진입: 손패는 약 2초에 최종 위치에
-                // 불투명하게 한 번에 나타난다(video4).
-                // 미끄러짐·페이드는 없다.
-                let entryElapsed = boardEntryStartedAt.map {
-                    timeline.date.timeIntervalSince($0)
-                } ?? 99
-                let entryProgress: Double =
-                    entryElapsed >= 2.0 ? 1 : 0
-                VStack(spacing: 0) {
-                    ForEach(Array(cards.prefix(5).enumerated()),
-                            id: \.offset) { index, card in
-                        Button {
-                            if !isAnimating, entryInputUnlocked {
-                                showingCards = true
-                            }
-                        } label: {
-                            if let frame = store.cardFrame(id: card.id, frame: 1) {
-                                Image(uiImage: frame.image)
-                                    .resizable()
-                                    .interpolation(
-                                        frame.decodedPixelScale > 1
-                                            ? .high : .none)
-                                    .frame(width: 57, height: 70)
-                                    .offset(y: CGFloat(index) * -20)
-                            } else {
-                                RoundedRectangle(cornerRadius: 4)
-                                    .fill(.white)
-                                    .frame(width: 57, height: 70)
-                                    .offset(y: CGFloat(index) * -20)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .allowsHitTesting(entryProgress > 0)
-                        .accessibilityHidden(entryProgress == 0)
-                        .accessibilityLabel("카드 \(card.name)")
-                        .accessibilityHint("카드 목록을 연다")
+            Group {
+                if cardHandEntrySettled {
+                    // 242-1: 진입 2초 뒤에는 정지 그림이라
+                    // 30fps TimelineView를 돌리지 않는다.
+                    cardHandContent(engine, entryProgress: 1)
+                } else {
+                    TimelineView(.animation(
+                        minimumInterval: boardAnimationInterval)) { timeline in
+                        // 보드 진입: 손패는 약 2초에 최종
+                        // 위치에 불투명하게 한 번에 나타난다
+                        // (video4). 미끄러짐·페이드는 없다.
+                        let entryElapsed =
+                            boardEntryStartedAt.map {
+                                timeline.date
+                                    .timeIntervalSince($0)
+                            } ?? 99
+                        cardHandContent(
+                            engine,
+                            entryProgress: entryElapsed >= 2.0
+                                ? 1 : 0)
                     }
                 }
-                .scaleEffect(phoneUIScale, anchor: .topLeading)
-                .frame(maxWidth: .infinity, maxHeight: .infinity,
-                       alignment: .topLeading)
-                .padding(.leading, 96 * phoneUIScale + 6)
-                .padding(.top, 14 * phoneUIScale)
-                .opacity(entryProgress)
+            }
+            .task(id: boardEntryStartedAt) {
+                guard let started = boardEntryStartedAt else {
+                    cardHandEntrySettled = true
+                    return
+                }
+                let remaining = 2.0
+                    - Date().timeIntervalSince(started)
+                if remaining > 0 {
+                    cardHandEntrySettled = false
+                    try? await Task.sleep(nanoseconds:
+                        UInt64(remaining * 1_000_000_000))
+                    if Task.isCancelled { return }
+                }
+                cardHandEntrySettled = true
             }
         }
+    }
+
+    @ViewBuilder
+    private func cardHandContent(
+        _ engine: GameEngine, entryProgress: Double
+    ) -> some View {
+        let cards = engine.players[localPlayerID].cards
+        VStack(spacing: 0) {
+            ForEach(Array(cards.prefix(5).enumerated()),
+                    id: \.offset) { index, card in
+                Button {
+                    if !isAnimating, entryInputUnlocked {
+                        showingCards = true
+                    }
+                } label: {
+                    if let frame = store.cardFrame(id: card.id, frame: 1) {
+                        Image(uiImage: frame.image)
+                            .resizable()
+                            .interpolation(
+                                frame.decodedPixelScale > 1
+                                    ? .high : .none)
+                            .frame(width: 57, height: 70)
+                            .offset(y: CGFloat(index) * -20)
+                    } else {
+                        RoundedRectangle(cornerRadius: 4)
+                            .fill(.white)
+                            .frame(width: 57, height: 70)
+                            .offset(y: CGFloat(index) * -20)
+                    }
+                }
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .allowsHitTesting(entryProgress > 0)
+                .accessibilityHidden(entryProgress == 0)
+                .accessibilityLabel("카드 \(card.name)")
+                .accessibilityHint("카드 목록을 연다")
+            }
+        }
+        .scaleEffect(phoneUIScale, anchor: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity,
+               alignment: .topLeading)
+        .padding(.leading, 96 * phoneUIScale + 6)
+        .padding(.top, 14 * phoneUIScale)
+        .opacity(entryProgress)
     }
 
     // 맵 ROLL 버튼 (OBS 1177 파란 주사위). 사진처럼 오른쪽
@@ -7875,6 +8473,7 @@ struct BoardView: View {
                     RollButtonImage(kind: .map, animated: canRoll)
                 }
                 .buttonStyle(UndimmedButtonStyle())
+                .hoverEffect(.highlight)
                 .allowsHitTesting(canRoll)
                 .accessibilityLabel("주사위 굴리기")
                 .accessibilityHint(canRoll
@@ -7905,8 +8504,58 @@ struct BoardView: View {
             + (overviewMode ? ", 전체 보기" : ", 말 보기")
     }
 
+    // 246-4: 미니맵 탭/드래그 위치로 카메라를 옮긴다.
+    // 캔버스와 같은 inset/tileScale/origin 역산이다.
+    private func moveCameraFromMinimap(
+        location: CGPoint, height: CGFloat) {
+        guard let mapData else { return }
+        let inset = CGRect(x: 8, y: 30, width: 172 - 16,
+                           height: height - 38)
+        let tileScale = min(
+            inset.width / CGFloat(max(1, mapData.width - 1)),
+            inset.height / CGFloat(max(1, mapData.height - 1)))
+        guard tileScale > 0 else { return }
+        let originX = inset.midX - tileScale
+            * CGFloat(max(0, mapData.width - 1)) / 2
+        let originY = inset.midY - tileScale
+            * CGFloat(max(0, mapData.height - 1)) / 2
+        let gridX = min(
+            max((location.x - originX) / tileScale, 0),
+            CGFloat(max(0, mapData.width - 1)))
+        let gridY = min(
+            max((location.y - originY) / tileScale, 0),
+            CGFloat(max(0, mapData.height - 1)))
+        let center = CGPoint(
+            x: (gridX - gridY) * 104,
+            y: (gridX + gridY) * 40.5)
+        minimapDragInProgress = true
+        hasAdjustedView = true
+        followSuspended = true
+        let displayedScale = displayedCameraScale(now: Date())
+        cameraAnimationStartedAt = nil
+        scale = overviewMode
+            ? max(fitScale, defaultCameraScale) : displayedScale
+        overviewMode = false
+        scaleStart = scale
+        let desired = cameraOffset(
+            for: center, scaleValue: scale)
+        offset = desired
+        dragStart = desired
+        // 구간 연출 중이면 팬 델타로 들고 간다(246-1).
+        if let interpolated =
+            segmentInterpolatedOffset(now: Date()) {
+            segmentCameraUserDelta = CGSize(
+                width: desired.width - interpolated.width,
+                height: desired.height - interpolated.height)
+        }
+    }
+
     @ViewBuilder
     private func minimapView(height: CGFloat) -> some View {
+        // 244-1: 색상 없이 구분/대비 증가 시 모양·글자로
+        // 타일 종류를 가르고 시야 틀도 타일과 구분한다.
+        let minimapDifferentiate = differentiateWithoutColor
+            || colorSchemeContrast == .increased
         ZStack {
             DiceResourceImage(entry: "IMG/minimap.bmp")
                 .frame(width: 172, height: height)
@@ -7969,10 +8618,145 @@ struct BoardView: View {
                                 default: return Color(red: 0.55, green: 0.75, blue: 0.45)
                                 }
                             }()
-                            context.fill(
-                                Path(CGRect(x: c.x - 2, y: c.y - 2,
-                                            width: 4, height: 4)),
-                                with: .color(color.opacity(0.95)))
+                            if minimapDifferentiate {
+                                let marker: String = {
+                                    switch kind {
+                                    case .start: return "S"
+                                    case .goal: return "G"
+                                    case .jail, .curse, .doa,
+                                         .arena: return "!"
+                                    case .warp1, .warp3,
+                                         .warp4: return "W"
+                                    case .ability: return "A"
+                                    case .soulPool, .blessing,
+                                         .clover: return "+"
+                                    case .box: return "B"
+                                    case .randomOnce,
+                                         .randomEvery: return "?"
+                                    case .cup: return "C"
+                                    case .sword: return "X"
+                                    case .wand: return "M"
+                                    case .disk: return "D"
+                                    default: return ""
+                                    }
+                                }()
+                                let r: CGFloat = 3.5
+                                let path: Path = {
+                                    switch kind {
+                                    case .start, .warp1, .warp3,
+                                         .warp4:
+                                        return Path(ellipseIn: CGRect(
+                                            x: c.x - r, y: c.y - r,
+                                            width: r * 2,
+                                            height: r * 2))
+                                    case .goal:
+                                        var path = Path()
+                                        path.move(to: CGPoint(
+                                            x: c.x, y: c.y - r))
+                                        path.addLine(to: CGPoint(
+                                            x: c.x + r, y: c.y))
+                                        path.addLine(to: CGPoint(
+                                            x: c.x, y: c.y + r))
+                                        path.addLine(to: CGPoint(
+                                            x: c.x - r, y: c.y))
+                                        path.closeSubpath()
+                                        return path
+                                    case .jail, .curse, .doa,
+                                         .arena:
+                                        var path = Path()
+                                        path.move(to: CGPoint(
+                                            x: c.x, y: c.y - r))
+                                        path.addLine(to: CGPoint(
+                                            x: c.x + r,
+                                            y: c.y + r))
+                                        path.addLine(to: CGPoint(
+                                            x: c.x - r,
+                                            y: c.y + r))
+                                        path.closeSubpath()
+                                        return path
+                                    case .soulPool, .blessing,
+                                         .clover:
+                                        let a = r / 3
+                                        var path = Path()
+                                        path.move(to: CGPoint(
+                                            x: c.x - a, y: c.y - r))
+                                        path.addLine(to: CGPoint(
+                                            x: c.x + a, y: c.y - r))
+                                        path.addLine(to: CGPoint(
+                                            x: c.x + a, y: c.y - a))
+                                        path.addLine(to: CGPoint(
+                                            x: c.x + r, y: c.y - a))
+                                        path.addLine(to: CGPoint(
+                                            x: c.x + r, y: c.y + a))
+                                        path.addLine(to: CGPoint(
+                                            x: c.x + a, y: c.y + a))
+                                        path.addLine(to: CGPoint(
+                                            x: c.x + a, y: c.y + r))
+                                        path.addLine(to: CGPoint(
+                                            x: c.x - a, y: c.y + r))
+                                        path.addLine(to: CGPoint(
+                                            x: c.x - a, y: c.y + a))
+                                        path.addLine(to: CGPoint(
+                                            x: c.x - r, y: c.y + a))
+                                        path.addLine(to: CGPoint(
+                                            x: c.x - r, y: c.y - a))
+                                        path.addLine(to: CGPoint(
+                                            x: c.x - a, y: c.y - a))
+                                        path.closeSubpath()
+                                        return path
+                                    case .cup, .sword, .wand,
+                                         .disk:
+                                        var path = Path()
+                                        for index in 0..<5 {
+                                            let angle = -Double.pi / 2
+                                                + Double(index)
+                                                * 2 * Double.pi / 5
+                                            let point = CGPoint(
+                                                x: c.x + r * CGFloat(
+                                                    cos(angle)),
+                                                y: c.y + r * CGFloat(
+                                                    sin(angle)))
+                                            if index == 0 {
+                                                path.move(to: point)
+                                            } else {
+                                                path.addLine(
+                                                    to: point)
+                                            }
+                                        }
+                                        path.closeSubpath()
+                                        return path
+                                    default:
+                                        return Path(CGRect(
+                                            x: c.x - r, y: c.y - r,
+                                            width: r * 2,
+                                            height: r * 2))
+                                    }
+                                }()
+                                context.fill(
+                                    path,
+                                    with: .color(
+                                        color.opacity(0.95)))
+                                context.stroke(
+                                    path, with: .color(.black),
+                                    lineWidth: 1)
+                                if !marker.isEmpty,
+                                   tileScale >= 6.5 {
+                                    context.draw(
+                                        Text(marker)
+                                            .font(.system(
+                                                size: 6,
+                                                weight: .heavy))
+                                            .foregroundColor(.black),
+                                        at: c)
+                                }
+                            } else {
+                                context.fill(
+                                    Path(CGRect(
+                                        x: c.x - 2, y: c.y - 2,
+                                        width: 4, height: 4)),
+                                    with: .color(
+                                        color.opacity(0.95)))
+                            }
                         }
                     }
                     // 현재 카메라 시야: 원본처럼 축에 평행한
@@ -7982,21 +8766,39 @@ struct BoardView: View {
                         // 보간된 카메라 위치를 써서 시야
                         // 틀이 점프하지 않게 한다.
                         let liveOffset = liveCameraOffset(now: Date())
+                        let liveScale = max(
+                            displayedCameraScale(now: Date()),
+                            0.01)
                         let center = CGPoint(
-                            x: bounds.midX - liveOffset.width / max(scale, 0.01),
-                            y: bounds.midY - liveOffset.height / max(scale, 0.01))
+                            x: bounds.midX - liveOffset.width / liveScale,
+                            y: bounds.midY - liveOffset.height / liveScale)
                         func gridPoint(_ p: CGPoint) -> CGPoint {
                             let a = p.x / 104
                             let b = p.y / 40.5
                             return point(x: (a + b) / 2, y: (b - a) / 2)
                         }
                         let c = gridPoint(center)
-                        let w = max(28, viewSize.width / max(scale, 0.01) / 12)
-                        let h = max(22, viewSize.height / max(scale, 0.01) / 12)
-                        context.stroke(
-                            Path(CGRect(x: c.x - w / 2, y: c.y - h / 2,
-                                        width: w, height: h)),
-                            with: .color(.red), lineWidth: 1.5)
+                        let w = max(28, viewSize.width / liveScale / 12)
+                        let h = max(22, viewSize.height / liveScale / 12)
+                        let framePath = Path(CGRect(
+                            x: c.x - w / 2, y: c.y - h / 2,
+                            width: w, height: h))
+                        if minimapDifferentiate {
+                            // 빨강 타일 위에서도 섞이지 않게
+                            // 검은 외곽+흰 점선으로 그린다.
+                            context.stroke(
+                                framePath, with: .color(.black),
+                                lineWidth: 4)
+                            context.stroke(
+                                framePath, with: .color(.white),
+                                style: StrokeStyle(
+                                    lineWidth: 2.5,
+                                    dash: [6, 3]))
+                        } else {
+                            context.stroke(
+                                framePath, with: .color(.red),
+                                lineWidth: 1.5)
+                        }
                     }
                     if let engine = presentationEngine {
                         for player in engine.players {
@@ -8039,11 +8841,41 @@ struct BoardView: View {
                                         with: .color(.white),
                                         lineWidth: 1.5)
                                 }
+                                if minimapDifferentiate {
+                                    context.draw(
+                                        Text("\(player.id + 1)")
+                                            .font(.system(
+                                                size: 7,
+                                                weight: .heavy))
+                                            .foregroundColor(.black),
+                                        at: c)
+                                }
                             }
                         }
                     }
                 }
+                .contentShape(Rectangle())
+                .hoverEffect(.highlight)
+                // 246-4: 미니맵 탭/드래그로 카메라 이동.
+                // 위쪽 탭 버튼은 오버레이라 그대로 눌린다.
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .updating($minimapGestureActive) {
+                            _, state, _ in
+                            state = true
+                        }
+                        .onChanged { value in
+                            moveCameraFromMinimap(
+                                location: value.location,
+                                height: height)
+                        }
+                        .onEnded { _ in
+                            finishMinimapDragGesture()
+                        })
             }
+        }
+        .onChange(of: minimapGestureActive) { active in
+            if !active { finishMinimapDragGesture() }
         }
         .overlay(alignment: .top) {
             HStack(spacing: 0) {
@@ -8063,6 +8895,7 @@ struct BoardView: View {
                                  layoutWidth: 75, layoutHeight: 20)
                 }
                 .buttonStyle(.plain)
+                .hoverEffect(.highlight)
                 .accessibilityLabel("미니맵")
                 .accessibilityHint(showingChessmanInfo
                     ? "미니맵으로 돌아간다"
@@ -8078,6 +8911,7 @@ struct BoardView: View {
                                  layoutWidth: 75, layoutHeight: 20)
                 }
                 .buttonStyle(.plain)
+                .hoverEffect(.highlight)
                 .accessibilityLabel("체스맨정보")
                 .accessibilityAddTraits(
                     showingChessmanInfo ? .isSelected : [])
@@ -8124,6 +8958,7 @@ struct BoardView: View {
                                  hitOffsetX: -6)
                 }
                 .buttonStyle(.plain)
+                .hoverEffect(.highlight)
                 .accessibilityLabel(overviewMode ? "말 보기" : "전체 보기")
                 Button {
                     followSuspended = false
@@ -8136,6 +8971,7 @@ struct BoardView: View {
                                  hitOffsetX: -6)
                 }
                 .buttonStyle(.plain)
+                .hoverEffect(.highlight)
                 .accessibilityLabel("현재 말로 돌아가기")
             }
             .offset(x: 1, y: 24)
@@ -8371,6 +9207,7 @@ struct BoardView: View {
                         .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .hoverEffect(.highlight)
                         // .disabled를 쓰면 연출 중 라벨이
                         // 흐려져 아바타 불이 꺼져 보인다.
                         // 입력만 막고 그림은 그대로 둔다.
@@ -8443,6 +9280,7 @@ struct BoardView: View {
                         // 이름을 보여주지 않는다(사용자 지시).
                         }
                         .buttonStyle(.plain)
+                        .hoverEffect(.highlight)
                         .allowsHitTesting(
                             !(isAnimating
                               || !entryInputUnlocked))
@@ -8470,7 +9308,11 @@ struct BoardView: View {
     // 조각(앵커 합성)을 쓴다.
     @ViewBuilder
     private func winOverlay(winner: Int) -> some View {
-        TimelineView(.animation(minimumInterval: reduceMotion ? 1.0 : 1.0 / 30.0)) { timeline in
+        // 242-2: 틱이 160에서 멈춘 뒤에는 정지 그림이라
+        // TimelineView 갱신을 중단한다(paused).
+        TimelineView(.animation(
+            minimumInterval: boardFrameInterval,
+            paused: reduceMotion || winOverlayTickSettled)) { timeline in
             // 등장 시점부터 161틱을 처음부터 재생한다.
             // 절대 시각 위상으로 시작하면 마지막 프레임
             // 근처에서 멈춘 그림이 된다.
@@ -8668,6 +9510,7 @@ struct BoardView: View {
             .onAppear {
                 if winOverlayWinner != winner {
                     winOverlayWinner = winner
+                    winOverlayTickSettled = false
                     winOverlayStartedAt = Date()
                     // OBS 1169 소리 이벤트(2157 GOAL,
                     // 2166 스폰)를 틱에 맞춰 재생한다.
@@ -8694,6 +9537,19 @@ struct BoardView: View {
                     }
                 }
             }
+        }
+        .task(id: winOverlayStartedAt) {
+            guard let started = winOverlayStartedAt else {
+                return
+            }
+            let remaining = 161.0 / 30.0
+                - Date().timeIntervalSince(started)
+            if remaining > 0 {
+                try? await Task.sleep(nanoseconds:
+                    UInt64(remaining * 1_000_000_000))
+                if Task.isCancelled { return }
+            }
+            winOverlayTickSettled = true
         }
     }
 
@@ -8725,9 +9581,23 @@ struct BoardView: View {
             budget: lastBudget,
             archiveFingerprint: store.archive?.fingerprint ?? "",
             engine: engine)
+        // 238-3: 비활성 중 저장(inactive->background
+        // 전이 포함)도 비활성화 시점까지만 센다.
         snapshot.elapsedSeconds = gameStartedAt.map {
-            max(0, Date().timeIntervalSince($0))
+            max(0, (inactiveSince ?? Date())
+                .timeIntervalSince($0))
         }
+        // 238-1: 고른 보드곡을 슬롯에 함께 저장한다.
+        snapshot.boardBGMEntry =
+            store.audio.currentBoardBGMEntry
+        // 238-2: 사람+컴퓨터 확정 배정과 파생 기준을
+        // 슬롯에 함께 저장한다.
+        snapshot.avatarIndices = engine.players.map {
+            avatarIndex(for: $0.id)
+        }
+        snapshot.avatarBaseIndex = min(
+            max(0, snapshotAvatarBaseIndex ?? localAvatarIndex),
+            ArchiveStore.avatarEntries.count - 1)
         // 기존 본 파일이 검증 실패 상태면 백업을
         // 덮지 않는다(128회차 4번).
         var rotateBackup = true
@@ -8803,9 +9673,24 @@ struct BoardView: View {
         // BATTLE 화면이 재생한다. 주사위는 개별로 하나씩
         // 튀어 나와 ROLL 위에 멈추고, 이동이 끝날 때까지
         // 그 자리에 남는다(video4).
-        TimelineView(.animation(
-            minimumInterval: 1.0 / 60.0)) { timeline in
-            let rollingProgress = min(1, timeline.date
+        // 242-2: settled 뒤에는 정지 그림이라 60fps
+        // TimelineView를 돌리지 않는다.
+        if overlay.settled {
+            diceOverlayContent(overlay, date: overlay.startedAt)
+        } else {
+            TimelineView(.animation(
+                minimumInterval: fastFrameInterval)) { timeline in
+                diceOverlayContent(
+                    overlay, date: timeline.date)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func diceOverlayContent(
+        _ overlay: DiceOverlayState, date: Date
+    ) -> some View {
+            let rollingProgress = min(1, date
                 .timeIntervalSince(overlay.startedAt)
                 / max(0.1, 1.4 * playbackSpeed))
             ZStack {
@@ -8863,7 +9748,6 @@ struct BoardView: View {
                         .position(x: baseX, y: baseY)
                 }
             }
-        }
     }
 
     // 합계 숫자: 원본 OBS 1167 큰 숫자 #0~#9.
@@ -9015,6 +9899,14 @@ struct BoardView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .gesture(dragGesture)
         .simultaneousGesture(magnificationGesture)
+        // 246-3: 시스템 중단으로 onEnded 없이 취소되면
+        // GestureState가 풀리는 시점에 정리한다.
+        .onChange(of: cameraDragGestureActive) { active in
+            if !active { finishCameraDragGesture() }
+        }
+        .onChange(of: cameraPinchGestureActive) { active in
+            if !active { finishCameraPinchGesture() }
+        }
         // 보드 탭 건너뛰기는 두지 않는다. ROLL 버튼 탭이 캔버스
         // 탭으로 함께 인식되면 이동/빛/주사위 연출이 시작하자마자
         // 건너뛰어져 체스맨이 이동하지 않는 것처럼 보인다.
@@ -9138,6 +10030,8 @@ struct BoardView: View {
     // 구간 입력은 약 2.9초까지 막는다(video4).
     private func markBoardEntry(skipEntry: Bool = false,
                                 elapsedSeconds: Double? = nil) {
+        // 238-3: 새 진입에서는 비활성 구간 기록을 비운다.
+        inactiveSince = nil
         let started = Date()
         // 이어하기는 진입 연출을 재생하지 않고, TOTAL TIME은
         // 저장 전 경과 시간을 이어받는다.
@@ -9146,6 +10040,7 @@ struct BoardView: View {
         gameStartedAt = started.addingTimeInterval(
             -(elapsedSeconds ?? 0))
         entryInputUnlocked = skipEntry
+        cardHandEntrySettled = skipEntry
         if skipEntry { return }
         Task { @MainActor in
             try? await Task.sleep(
@@ -9211,6 +10106,8 @@ struct BoardView: View {
         isAnimating = false
         skipRequested = false
         activeSegment = nil
+        segmentCameraUserDelta = .zero
+        cameraAnimationStartedAt = nil
         highlight = nil
         diceOverlay = nil
         bannerText = nil
@@ -9224,6 +10121,7 @@ struct BoardView: View {
         visibleEventLimit = nil
         displayPositions = [:]
         pawnLastHorizontalIsLeft = [:]
+        transferredJoinCandidateKeys = []
         engine = GameEngine(
             graph: graph,
             playerKinds: Array(repeating: .human, count: humanCount)
@@ -9242,6 +10140,19 @@ struct BoardView: View {
             mapKeepers: mapData.map {
                 mapMonsterKeepers(graph: graph, data: $0)
             } ?? [])
+        // 238-2: 새 게임 배정을 지금 전역 설정 기준으로
+        // 확정한다. 이전 게임 확정값이 새 파티 선택을
+        // 덮지 않게 먼저 비운다.
+        snapshotAvatarIndices = nil
+        snapshotAvatarBaseIndex = localAvatarIndex
+        snapshotAvatarIndices = (0..<lastPlayerCount).map {
+            avatarIndex(for: $0)
+        }
+        // 245-1: 마지막 오프라인 셋업으로 남긴다.
+        OfflineSetupPreset.save(
+            rosterIDs: rosters.map { $0.map(\.id) },
+            budget: budget, playerCount: lastPlayerCount,
+            humanCount: humanCount, slot: saveSlot)
         syncDisplayPositions()
         markBoardEntry()
         // 셋업곡 00번에서 게임 시작 시점에 보드곡 네 곡
@@ -9492,6 +10403,7 @@ struct BoardView: View {
                 pendingGuestAction = false
                 playbackTask?.cancel()
                 isAnimating = false
+                foldSegmentCameraUserDelta()
                 activeSegment = nil
                 highlight = nil
                 diceOverlay = nil
@@ -9568,26 +10480,133 @@ struct BoardView: View {
         let entryDelay = boardEntryStartedAt.map {
             max(0, 2.0 - Date().timeIntervalSince($0))
         } ?? 0
+        // 240-2: EXIT로 세대가 바뀌거나 새 게임이 시작되면
+        // 예약된 배너·소리가 메뉴/새 게임에서 울리지 않게
+        // 세대 검사를 함께 한다.
+        let generation = playbackGeneration
         Task { @MainActor in
             if entryDelay > 0 {
                 try? await Task.sleep(nanoseconds:
                     UInt64(entryDelay * 1_000_000_000))
             }
-            guard announcedTurnKey == key else { return }
+            guard generation == playbackGeneration,
+                  announcedTurnKey == key else { return }
             turnBannerPlayer = player
             turnBannerUnitID = unitID
             turnBannerStartedAt = Date()
             if player == localPlayerID {
                 // 소리 2144는 시작 틱 2다.
                 try? await Task.sleep(nanoseconds: 66_000_000)
+                guard generation == playbackGeneration,
+                      announcedTurnKey == key else { return }
                 store.audio.playSoundID(2144)
             }
             let started = turnBannerStartedAt
             try? await Task.sleep(nanoseconds: 850_000_000)
-            if turnBannerStartedAt == started {
+            if generation == playbackGeneration,
+               turnBannerStartedAt == started {
                 turnBannerPlayer = nil
             }
         }
+    }
+
+    // 237-1: 제로 정지 기본 자세의 마지막 가로 방향은
+    // 가로로 실제로 걸은 이동에서만 갱신한다. 워프·시작
+    // 귀환의 출발-도착 변위와 끊긴 발판 페이드(사라졌다
+    // 나타남)는 걷지 않았으므로 방향을 바꾸지 않는다.
+    private func recordWalkedHorizontalDirection(
+        _ presentation: PresentationEvent) {
+        guard presentation.kind == .move
+                || presentation.kind == .retreat,
+              let graph, let unitID = presentation.unitID,
+              let from = presentation.from,
+              let to = presentation.to
+        else { return }
+        let fromNode = graph.node(from)
+        let toNode = graph.node(to)
+        if fromNode.x == toNode.x, fromNode.y == toNode.y {
+            return
+        }
+        let fromCenter = MapData.center(
+            x: fromNode.x, y: fromNode.y)
+        let toCenter = MapData.center(x: toNode.x, y: toNode.y)
+        let moveDX = toCenter.x - fromCenter.x
+        let moveDY = toCenter.y - fromCenter.y
+        // 끊긴 발판 구간은 페이드라 가로로 걷지 않는다.
+        // 구체로 걸어 들어가고 나오는 구간만 예외다.
+        let stepDistance = Double(hypot(moveDX, moveDY))
+        func directionValue(_ ref: NodeRef) -> Int? {
+            guard nodeDirections.indices.contains(ref.route),
+                  nodeDirections[ref.route].indices
+                      .contains(ref.index)
+            else { return nil }
+            return nodeDirections[ref.route][ref.index]
+        }
+        let sphereEntry = presentation.kind == .move
+            && toNode.linkType == 12
+            && toNode.tile == .dummy
+            && hasTeleportSphere(toNode)
+        let sphereExit = presentation.kind == .retreat
+            && fromNode.linkType == 12
+            && fromNode.tile == .dummy
+            && hasTeleportSphere(fromNode)
+        let isGap: Bool
+        switch presentation.kind {
+        case .move:
+            isGap = !sphereEntry
+                && (stepDistance > 150
+                    || directionValue(to) == 12)
+        case .retreat:
+            isGap = !sphereExit
+                && (stepDistance > 150
+                    || directionValue(from) == 12)
+        default:
+            isGap = false
+        }
+        guard !isGap else { return }
+        if abs(moveDX) > abs(moveDY) {
+            let key = PawnKey(
+                player: presentation.player, unitID: unitID)
+            pawnLastHorizontalIsLeft[key] = moveDX < 0
+        }
+    }
+
+    // 237-3: 합류 후보 쪽 제로의 마지막 가로 방향을
+    // 합류 뒤 살아남는 활성 말 키로 이어준다. 후보
+    // 제로가 한 번도 가로로 걷지 않았으면 기본 오른쪽
+    // (false)으로 이어 활성 말의 이동 방향에 끌려가지
+    // 않게 한다.
+    private func transferPawnLastHorizontalAfterJoin(
+        _ presentation: PresentationEvent,
+        snapshot: GameEngine?) {
+        guard presentation.kind == .join,
+              let activeUnitID = presentation.unitID,
+              let snapshot, let engine,
+              snapshot.players.indices
+                  .contains(presentation.player),
+              engine.players.indices
+                  .contains(presentation.player)
+        else { return }
+        let finalUnitIDs = Set(
+            engine.players[presentation.player].units.map(\.id))
+        guard let candidate = snapshot
+            .players[presentation.player].units.first(where: {
+                !finalUnitIDs.contains($0.id)
+                    && $0.members.contains { $0.id == 514 }
+                    && !transferredJoinCandidateKeys.contains(
+                        PawnKey(player: presentation.player,
+                                unitID: $0.id))
+            })
+        else { return }
+        let candidateKey = PawnKey(
+            player: presentation.player, unitID: candidate.id)
+        transferredJoinCandidateKeys.insert(candidateKey)
+        pawnLastHorizontalIsLeft[
+            PawnKey(player: presentation.player,
+                    unitID: activeUnitID)] =
+            pawnLastHorizontalIsLeft[candidateKey] ?? false
+        pawnLastHorizontalIsLeft.removeValue(
+            forKey: candidateKey)
     }
 
     private func syncDisplayPositions() {
@@ -9679,6 +10698,13 @@ struct BoardView: View {
     @MainActor
     private func playSteps(_ rawEvents: [GameEvent]) async {
         let events = coalescingDummyMoves(rawEvents)
+        // 237-2: 건너뛰면 재생 전 방향 상태에서 전체
+        // 이벤트를 순서대로 다시 적용해 최종 이동 방향과
+        // 맞춘다.
+        let horizontalBeforePlayback = pawnLastHorizontalIsLeft
+        let transferredBeforePlayback =
+            transferredJoinCandidateKeys
+        let snapshotBeforePlayback = presentationSnapshot
         // 한 행동 안에서 전투가 연달아 이어질 수 있다.
         // 예: 리치와 14대14 동점 재대결로 이긴 뒤 랜덤
         // 타일 4칸 전진 중 아지다하카와 다시 전투가
@@ -9802,7 +10828,21 @@ struct BoardView: View {
            !isAwaitingBattle(engine) {
             await showBattleResultThenClose()
         }
+        if skipRequested || Task.isCancelled {
+            pawnLastHorizontalIsLeft = horizontalBeforePlayback
+            transferredJoinCandidateKeys =
+                transferredBeforePlayback
+            for event in events {
+                guard let presentation = event.presentation
+                else { continue }
+                recordWalkedHorizontalDirection(presentation)
+                transferPawnLastHorizontalAfterJoin(
+                    presentation,
+                    snapshot: snapshotBeforePlayback)
+            }
+        }
         // 건너뛰기/취소/완료 모두 최종 엔진 상태로 맞춘다.
+        foldSegmentCameraUserDelta()
         activeSegment = nil
         nextMoveStart = nil
         highlight = nil
@@ -10548,10 +11588,9 @@ struct BoardView: View {
         let moveDY = toCenter.y - fromCenter.y
         pawnFacings[key] = Self.facing(dx: moveDX, dy: moveDY)
         // 제로 정지 기본 자세는 마지막 가로 방향을 따른다.
-        // 가로 이동일 때만 갱신하고 세로 이동에서는 유지한다.
-        if abs(moveDX) > abs(moveDY) {
-            pawnLastHorizontalIsLeft[key] = moveDX < 0
-        }
+        // 가로로 걸은 이동에서만 갱신하고 세로 이동·워프·
+        // 시작 귀환·끊긴 발판 페이드에서는 유지한다(237-1).
+        recordWalkedHorizontalDirection(presentation)
         displayPositions[key] = from
         // 원작 이동: 이어진 말판은 연속으로 걷고, 말판이
         // 끊긴 구간에서만 출발 중심에서 사라져 다음 말판
@@ -10636,7 +11675,8 @@ struct BoardView: View {
                 : 0.42
             bigFade = false
         }
-        let targetOffset = followTarget(for: toCenter) ?? offset
+        let followOffset = followTarget(for: toCenter)
+        let targetOffset = followOffset ?? offset
         // 연속 칸 이동은 이전 구간 종료 시각에 바로 이어
         // 시작한다. 구간 사이 빈틈에서 투명도가 튀지 않는다.
         // 다만 끊긴 구간은 페이드인이 끝나 완전히
@@ -10650,11 +11690,13 @@ struct BoardView: View {
                 MoveSegment.gapFadeInHold * playbackSpeed)
             : end
         nextMoveStart = holdEnd
+        segmentCameraUserDelta = .zero
         activeSegment = MoveSegment(
             key: key, from: fromCenter, to: toCenter,
             start: start, duration: duration * playbackSpeed,
             fade: isGap, bigFade: bigFade, toRef: to,
-            fromOffset: offset, toOffset: targetOffset)
+            fromOffset: offset, toOffset: targetOffset,
+            followsTarget: followOffset != nil)
         if isGap,
            let shown = presentationEngine ?? engine,
            shown.players.indices.contains(presentation.player),
@@ -10695,14 +11737,16 @@ struct BoardView: View {
         displayPositions[key] = to
         // 굴린 주사위는 전투 진입까지 ROLL 위에 남는다.
         // 전투 화면이 열릴 때 지운다.
-        offset = targetOffset
-        dragStart = targetOffset
+        // 246-1: 구간 중 팬한 양을 끝 오프셋에 남긴다.
+        foldSegmentCameraUserDelta()
         if isGap {
             // activeSegment를 유지한 채 기다리면 진행도 1,
             // 불투명도 1인 채 다음 발판 중심에서 제자리
             // 발 동작을 계속한다. 이 정지가 끝나기
             // 전에는 다음 이동 구간을 재생하지 않는다.
             await waitUntil(holdEnd)
+            // 정지 구간 중 팬한 양도 접어 넣는다(246-1).
+            foldSegmentCameraUserDelta()
         }
         activeSegment = nil
     }
@@ -10870,6 +11914,9 @@ struct BoardView: View {
         if presentation.kind == .join,
            let snapshot = presentationSnapshot,
            let engine {
+            // 237-3: 후보 제로 방향을 활성 말 키로 잇는다.
+            transferPawnLastHorizontalAfterJoin(
+                presentation, snapshot: snapshot)
             presentationSnapshot = snapshot
                 .presentationSnapshotAfterJoin(final: engine)
         }
@@ -10895,10 +11942,10 @@ struct BoardView: View {
                 from: center, to: center, start: Date(),
                 duration: 0.35 * playbackSpeed,
                 fromOffset: offset, toOffset: target)
+            segmentCameraUserDelta = .zero
             activeSegment = segment
             await wait(0.35)
-            offset = target
-            dragStart = target
+            foldSegmentCameraUserDelta()
             activeSegment = nil
         }
         let duration: Double = {
@@ -11531,7 +12578,8 @@ struct BoardView: View {
     private func battleScreenView(_ battle: BattleScreenState,
                                   engine: GameEngine,
                                   boardSize: CGSize) -> some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0)) {
+        TimelineView(.animation(
+            minimumInterval: fastFrameInterval)) {
             timeline in
             let now = timeline.date
             let entryElapsed = now.timeIntervalSince(
@@ -12896,6 +13944,7 @@ struct BoardView: View {
                         .offset(y: CGFloat(index) * -20)
                     }
                     .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
                     .disabled(!usable)
                     .accessibilityLabel(
                         "\(card.name), \(card.effectDescription), \(usable ? "사용 가능" : "지금 사용 불가")")
@@ -12939,6 +13988,7 @@ struct BoardView: View {
                 .scaleEffect(phoneUIScale)
         }
         .buttonStyle(UndimmedButtonStyle())
+        .hoverEffect(.highlight)
         .allowsHitTesting(canRoll)
         .accessibilityLabel("전투 주사위 굴리기")
         .accessibilityHint(canRoll
@@ -12976,19 +14026,35 @@ struct BoardView: View {
     private func focusCamera(on center: CGPoint,
                              resetScale: Bool,
                              animated: Bool) {
-        if resetScale {
-            scale = max(fitScale, defaultCameraScale)
-            scaleStart = scale
-        }
-        let target = cameraOffset(for: center, scaleValue: scale)
+        // 246-2: 애니메이션 시작값은 목표값이 아니라
+        // 지금 표시되는 보간값이다. 제스처가 중간에
+        // 시작돼도 이 값에서 이어받는다.
+        let now = Date()
+        let fromOffset = displayedCameraOffset(now: now)
+        let fromScale = displayedCameraScale(now: now)
+        let finalScale = resetScale
+            ? max(fitScale, defaultCameraScale)
+            : (cameraAnimationStartedAt != nil
+                ? cameraAnimationToScale : scale)
+        let target = cameraOffset(
+            for: center, scaleValue: finalScale)
         if animated {
+            cameraAnimationStartedAt = now
+            cameraAnimationFromOffset = fromOffset
+            cameraAnimationToOffset = target
+            cameraAnimationFromScale = fromScale
+            cameraAnimationToScale = finalScale
             withAnimation(.easeInOut(duration: 0.35)) {
                 offset = target
+                scale = finalScale
             }
         } else {
+            cameraAnimationStartedAt = nil
             offset = target
+            scale = finalScale
         }
-        dragStart = target
+        dragStart = fromOffset
+        scaleStart = fromScale
     }
 
     // 지금 결정/차례의 말 중심 좌표.
@@ -13044,12 +14110,21 @@ struct BoardView: View {
         guard let mapData else { return }
         overviewMode = true
         followSuspended = true
+        // 246-2: 전체 보기 애니메이션도 표시값에서 시작한다.
+        let now = Date()
+        let fromOffset = displayedCameraOffset(now: now)
+        let fromScale = displayedCameraScale(now: now)
+        cameraAnimationStartedAt = now
+        cameraAnimationFromOffset = fromOffset
+        cameraAnimationToOffset = .zero
+        cameraAnimationFromScale = fromScale
+        cameraAnimationToScale = fitScale
         withAnimation(.easeInOut(duration: 0.35)) {
             scale = fitScale
             offset = .zero
         }
-        scaleStart = fitScale
-        dragStart = .zero
+        scaleStart = fromScale
+        dragStart = fromOffset
         _ = mapData
     }
 
@@ -13143,9 +14218,78 @@ struct BoardView: View {
         }
     }
 
+    // 246-2/246-3: 제스처 시작 시 표시값으로 시작값을
+    // 맞추고, 종료·취소 어느 쪽이든 같은 정리 경로를 탄다.
+    private func beginCameraDragIfNeeded() {
+        guard !cameraDragInProgress else { return }
+        cameraDragInProgress = true
+        let now = Date()
+        let displayedOffset = displayedCameraOffset(now: now)
+        let displayedScale = displayedCameraScale(now: now)
+        cameraAnimationStartedAt = nil
+        offset = displayedOffset
+        scale = displayedScale
+        dragStart = displayedOffset
+        if !cameraPinchInProgress {
+            scaleStart = displayedScale
+        }
+    }
+
+    private func beginCameraPinchIfNeeded() {
+        guard !cameraPinchInProgress else { return }
+        cameraPinchInProgress = true
+        let now = Date()
+        let displayedOffset = displayedCameraOffset(now: now)
+        let displayedScale = displayedCameraScale(now: now)
+        cameraAnimationStartedAt = nil
+        offset = displayedOffset
+        scale = displayedScale
+        scaleStart = displayedScale
+        if !cameraDragInProgress {
+            dragStart = displayedOffset
+        }
+    }
+
+    private func endCameraGestureIfIdle() {
+        if !cameraDragInProgress, !cameraPinchInProgress,
+           !minimapDragInProgress {
+            // 둘러보기가 끝나면 고정만 다시 켠다. 화면은
+            // 그대로 두고 다음 이동/차례부터 말을 따라간다.
+            followSuspended = false
+        }
+    }
+
+    private func finishCameraDragGesture() {
+        guard cameraDragInProgress else { return }
+        cameraDragInProgress = false
+        dragStart = displayedCameraOffset(now: Date())
+        endCameraGestureIfIdle()
+    }
+
+    private func finishCameraPinchGesture() {
+        guard cameraPinchInProgress else { return }
+        cameraPinchInProgress = false
+        scaleStart = displayedCameraScale(now: Date())
+        if !cameraDragInProgress {
+            dragStart = displayedCameraOffset(now: Date())
+        }
+        endCameraGestureIfIdle()
+    }
+
+    private func finishMinimapDragGesture() {
+        guard minimapDragInProgress else { return }
+        minimapDragInProgress = false
+        dragStart = displayedCameraOffset(now: Date())
+        endCameraGestureIfIdle()
+    }
+
     private var dragGesture: some Gesture {
         DragGesture()
+            .updating($cameraDragGestureActive) { _, state, _ in
+                state = true
+            }
             .onChanged { value in
+                beginCameraDragIfNeeded()
                 hasAdjustedView = true
                 followSuspended = true
                 overviewMode = false
@@ -13162,28 +14306,64 @@ struct BoardView: View {
                                       limitY)
                 }
                 offset = next
+                // 246-1: 구간 중 팬은 보간값과의 차이로
+                // 들고 있어 화면에 바로 반영되고 구간 끝
+                // 오프셋에도 남는다.
+                if let interpolated =
+                    segmentInterpolatedOffset(now: Date()) {
+                    segmentCameraUserDelta = CGSize(
+                        width: next.width - interpolated.width,
+                        height: next.height - interpolated.height)
+                }
             }
             .onEnded { _ in
-                dragStart = offset
-                // 둘러보기가 끝나면 고정만 다시 켠다.
-                // 화면은 그대로 두고 다음 이동/차례부터
-                // 말을 따라간다.
-                followSuspended = false
+                finishCameraDragGesture()
             }
     }
 
     private var magnificationGesture: some Gesture {
         MagnificationGesture()
+            .updating($cameraPinchGestureActive) { _, state, _ in
+                state = true
+            }
             .onChanged { value in
+                beginCameraPinchIfNeeded()
                 hasAdjustedView = true
                 followSuspended = true
                 overviewMode = false
-                scale = min(max(scaleStart * value,
-                                min(fitScale, 0.2)), 3)
+                let newScale = min(max(scaleStart * value,
+                                       min(fitScale, 0.2)), 3)
+                // 246-1: 구간 중 핀치하면 목표 오프셋을
+                // 새 배율로 다시 계산한다. 지금 표시 위치는
+                // 시작 오프셋을 역산해 그대로 유지한다.
+                if var segment = activeSegment,
+                   segment.followsTarget, newScale != scale {
+                    let now = Date()
+                    let eased = segment.cameraProgress(
+                        progress: segment.progress(at: now))
+                    let oldInterpolated =
+                        segmentInterpolatedOffset(now: now)
+                        ?? offset
+                    let newTarget = cameraOffset(
+                        for: segment.to, scaleValue: newScale)
+                    if eased < 0.999 {
+                        segment.fromOffset = CGSize(
+                            width: (oldInterpolated.width
+                                - newTarget.width * eased)
+                                / (1 - eased),
+                            height: (oldInterpolated.height
+                                - newTarget.height * eased)
+                                / (1 - eased))
+                    } else {
+                        segment.fromOffset = oldInterpolated
+                    }
+                    segment.toOffset = newTarget
+                    activeSegment = segment
+                }
+                scale = newScale
             }
             .onEnded { _ in
-                scaleStart = scale
-                followSuspended = false
+                finishCameraPinchGesture()
             }
     }
 
@@ -13323,6 +14503,19 @@ struct BoardView: View {
         }
         snapshot = restoringSuccessMasks(snapshot)
         pawnLastHorizontalIsLeft = [:]
+        transferredJoinCandidateKeys = []
+        // 238-1: 저장 당시 보드곡을 복원한다. 구버전
+        // 저장은 nil이라 다음 재생 때 새로 고른다.
+        // 보드 진입 BGM 분기는 load 뒤에 돌므로 여기서
+        // 넣으면 그 재생부터 적용된다.
+        store.audio.restoreBoardBGMEntry(
+            snapshot.boardBGMEntry)
+        // 238-2: 슬롯 확정 배정을 복원한다. 구버전
+        // 저장은 nil이라 전역 설정 폴백이다.
+        snapshotAvatarIndices = snapshot.avatarIndices.map {
+            Array($0.prefix(snapshot.engine.players.count))
+        }
+        snapshotAvatarBaseIndex = snapshot.avatarBaseIndex
         engine = snapshot.engine
         saveSlot = slot
         lastBudget = snapshot.budget
@@ -13332,6 +14525,13 @@ struct BoardView: View {
         lastHumanRosters = snapshot.engine.players
             .filter { $0.kind == .human }.map(\.roster)
         lastRoster = lastHumanRosters.first ?? []
+        // 245-1: 이어한 셋업도 마지막 프리셋으로 남겨
+        // 파티 바꾸기에서 같은 구성이 열린다.
+        OfflineSetupPreset.save(
+            rosterIDs: lastHumanRosters.map { $0.map(\.id) },
+            budget: lastBudget,
+            playerCount: lastPlayerCount,
+            humanCount: lastHumanCount, slot: slot)
         lastHumanPlayerID = snapshot.engine.currentPlayer.flatMap {
             snapshot.engine.players.indices.contains($0)
                 && snapshot.engine.players[$0].kind == .human
@@ -13400,6 +14600,7 @@ struct BoardView: View {
         lastRoster = parties[localPlayerID]
         selectedUnit = 0
         pawnLastHorizontalIsLeft = [:]
+        transferredJoinCandidateKeys = []
         battleAbilityPlayerID = nil
         // 양쪽 엔진이 완전히 같아야 체크섬이 맞으므로 사람 둘 다
         // .human으로 두고, 조작 권한은 localPlayerID로 가른다.
@@ -13474,6 +14675,11 @@ struct BoardView: View {
         scaleStart = scale
         overviewMode = false
         followSuspended = false
+        segmentCameraUserDelta = .zero
+        cameraAnimationStartedAt = nil
+        cameraDragInProgress = false
+        cameraPinchInProgress = false
+        minimapDragInProgress = false
         hasAdjustedView = false
         lastCameraTurnKey = ""
         if let graph {
@@ -13651,8 +14857,10 @@ struct BoardView: View {
 
     // 카메라 따라가기는 이동 구간과 같은 진행도로
     // 보간한다. 미니맵 시야 틀도 같은 값을 쓴다.
-    private func liveCameraOffset(now: Date) -> CGSize {
-        guard let segment = activeSegment else { return offset }
+    // 구간 보간값만(사용자 팬 델타 제외).
+    private func segmentInterpolatedOffset(
+        now: Date) -> CGSize? {
+        guard let segment = activeSegment else { return nil }
         let raw = segment.progress(at: now)
         let eased = segment.cameraProgress(progress: raw)
         return CGSize(
@@ -13662,6 +14870,68 @@ struct BoardView: View {
             height: segment.fromOffset.height
                 + (segment.toOffset.height
                    - segment.fromOffset.height) * eased)
+    }
+
+    private func liveCameraOffset(now: Date) -> CGSize {
+        guard let interpolated =
+            segmentInterpolatedOffset(now: now)
+        else { return displayedCameraOffset(now: now) }
+        // 246-1: 구간 중 사용자 팬을 보간값에 더한다.
+        return CGSize(
+            width: interpolated.width
+                + segmentCameraUserDelta.width,
+            height: interpolated.height
+                + segmentCameraUserDelta.height)
+    }
+
+    // 구간이 끝날 때 팬 델타를 최종 오프셋에 접어 넣는다.
+    private func foldSegmentCameraUserDelta() {
+        guard let segment = activeSegment else {
+            segmentCameraUserDelta = .zero
+            return
+        }
+        offset = CGSize(
+            width: segment.toOffset.width
+                + segmentCameraUserDelta.width,
+            height: segment.toOffset.height
+                + segmentCameraUserDelta.height)
+        dragStart = offset
+        segmentCameraUserDelta = .zero
+    }
+
+    // 246-2: 지금 화면에 표시되는 카메라 오프셋/배율.
+    // 구간 보간, focus/전체 보기 애니메이션 보간 순이다.
+    private func displayedCameraOffset(now: Date) -> CGSize {
+        if activeSegment != nil {
+            return liveCameraOffset(now: now)
+        }
+        guard let started = cameraAnimationStartedAt
+        else { return offset }
+        let progress = min(
+            1, max(0, now.timeIntervalSince(started) / 0.35))
+        guard progress < 1 else { return offset }
+        let eased = CGFloat(
+            progress * progress * (3 - 2 * progress))
+        return CGSize(
+            width: cameraAnimationFromOffset.width
+                + (cameraAnimationToOffset.width
+                   - cameraAnimationFromOffset.width) * eased,
+            height: cameraAnimationFromOffset.height
+                + (cameraAnimationToOffset.height
+                   - cameraAnimationFromOffset.height) * eased)
+    }
+
+    private func displayedCameraScale(now: Date) -> CGFloat {
+        guard let started = cameraAnimationStartedAt
+        else { return scale }
+        let progress = min(
+            1, max(0, now.timeIntervalSince(started) / 0.35))
+        guard progress < 1 else { return scale }
+        let eased = CGFloat(
+            progress * progress * (3 - 2 * progress))
+        return cameraAnimationFromScale
+            + (cameraAnimationToScale
+               - cameraAnimationFromScale) * eased
     }
 
     private func draw(_ data: MapData, in context: inout GraphicsContext,
@@ -13675,7 +14945,9 @@ struct BoardView: View {
         // 화면에 보이는 보드 영역. 밖의 타일/오브젝트/말은
         // 그리지 않는다. 전체 맵을 60fps로 다시 그리면
         // 프레임이 떨어져 이동이 깜빡여 보인다.
-        let safeScale = max(scale, 0.01)
+        // 246-2: 애니메이션 중에는 표시 배율로 그린다.
+        let displayedScale = displayedCameraScale(now: now)
+        let safeScale = max(displayedScale, 0.01)
         let visibleRect = CGRect(
             x: boardCenter.x
                 - (size.width / 2 + effectiveOffset.width)
@@ -13687,7 +14959,7 @@ struct BoardView: View {
             .insetBy(dx: -200, dy: -200)
         context.translateBy(x: size.width / 2 + effectiveOffset.width,
                             y: centerY + effectiveOffset.height)
-        context.scaleBy(x: scale, y: scale)
+        context.scaleBy(x: displayedScale, y: displayedScale)
         context.translateBy(x: -boardCenter.x, y: -boardCenter.y)
 
         // 지형 배경: 새 배경(BG/*.jpg)이 배정되면 비율을
@@ -14507,6 +15779,9 @@ struct BoardView: View {
 // 그 위에 조절을 얹는다.
 struct SettingsView: View {
     @ObservedObject var audio: SoundManager
+    // 247-2: 배경 자동 미리보기 기준 맵. 보드는 현재
+    // 맵, 맵 목록은 고른 분류의 대표 맵을 넘긴다.
+    var currentMap: MapInfo? = nil
     @AppStorage(Upscale2xSetting.key)
     private var upscale2xEnabled = true
     @AppStorage(BoardBackgroundSetting.key)
@@ -14560,33 +15835,49 @@ struct SettingsView: View {
                             .tag(BoardBackgroundSetting.cave)
                     }
                     .pickerStyle(.menu)
-                    // 배경 미리보기(188회차 16번). 자동은
-                    // 분류별 배정이라 대표 그림과 설명으로 보인다.
+                    // 배경 미리보기(188회차 16번). 247-2:
+                    // 자동은 현재 맵 분류·번호 기준 실제
+                    // 배경으로 보인다. 247-3: 업스케일링
+                    // 토글값을 미리보기 그림에 반영한다.
                     if let entry = BoardBackgroundSetting.entry(
-                        choice: boardBackground, category: 0,
-                        mapID: 0) {
+                        choice: boardBackground,
+                        category: currentMap?.category ?? 0,
+                        mapID: currentMap?.id ?? 0) {
                         // 미리보기를 키우고 선택 이름을
                         // 읽어준다(209회차 20번).
-                        DiceResourceImage(entry: entry)
+                        DiceResourceImage(
+                            entry: entry, upscale2x: true)
                             .scaledToFill()
                             .frame(height: 96)
                             .clipped()
                             .accessibilityLabel(
-                                "맵 배경 미리보기, 선택: \(boardBackgroundName)")
-                        Text("선택: \(boardBackgroundName)")
+                                "맵 배경 미리보기, 선택: \(boardBackgroundName), 업스케일링 \(upscale2xEnabled ? "켜짐" : "꺼짐")")
+                        Text("선택: \(boardBackgroundName) · 업스케일링 \(upscale2xEnabled ? "켜짐" : "꺼짐")")
                             // 배경 선택 이름을 키운다(219회차 16번).
                             .font(.subheadline.bold())
                             .foregroundStyle(.white)
                     } else {
-                        Text("원본 마을 타일 배경")
+                        DiceResourceImage(
+                            entry: "IMG/bgtile.bmp",
+                            upscale2x: true)
+                            .scaledToFill()
+                            .frame(height: 96)
+                            .clipped()
+                            .accessibilityLabel(
+                                "맵 배경 미리보기, 원본 마을, 업스케일링 \(upscale2xEnabled ? "켜짐" : "꺼짐")")
+                        Text("원본 마을 타일 배경 · 업스케일링 \(upscale2xEnabled ? "켜짐" : "꺼짐")")
                             // 배경 안내를 키운다(220회차 16번).
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
                     if boardBackground == BoardBackgroundSetting.auto {
                         // 자동 배경 설명을 키운다
-                        // (208회차 22번).
-                        Text("자동은 맵 분류·번호마다 마을·숲·절벽·얼음·동굴 중 하나가 깔려")
+                        // (208회차 22번). 247-2: 기준 맵을
+                        // 적어 미리보기가 어느 맵 것인지
+                        // 알 수 있게 한다.
+                        Text(currentMap.map {
+                            "자동은 맵 분류·번호마다 마을·숲·절벽·얼음·동굴 중 하나가 깔려. 미리보기는 \($0.name) 기준이야."
+                        } ?? "자동은 맵 분류·번호마다 마을·숲·절벽·얼음·동굴 중 하나가 깔려. 맵에 들어가면 그 맵 기준 배경이 보여.")
                             .font(.caption)
                             .foregroundStyle(.white.opacity(0.9))
                             .multilineTextAlignment(.center)
@@ -14615,12 +15906,37 @@ struct SettingsView: View {
                             .minimumScaleFactor(0.85)
                             .frame(width: 92, alignment: .leading)
                         Slider(value: $audio.soundVolume,
-                               in: 0...10, step: 1)
+                               in: 0...10, step: 1,
+                               onEditingChanged: { editing in
+                            // 247-1: 편집을 마치면 미리
+                            // 듣기 효과음을 낸다. 꺼짐·
+                            // 볼륨 0이면 무음을 존중한다.
+                            if !editing, audio.soundEnabled,
+                               audio.soundVolume > 0 {
+                                audio.play(.dice)
+                            }
+                        })
                             .disabled(!audio.soundEnabled)
                             .opacity(audio.soundEnabled ? 1 : 0.4)
                             .accessibilityLabel("효과음 볼륨")
                             .accessibilityValue("\(Int(min(10, max(0, audio.soundVolume.isFinite ? audio.soundVolume : 0)))) / 10")
                     }
+                    // 247-4: 기본값을 적어두고 한 번에
+                    // 되돌릴 수 있게 한다.
+                    Text("기본값: 업스케일링 켜짐 · 맵 배경 자동 · BGM 켜짐 볼륨 5 · 효과음 켜짐 볼륨 8")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.9))
+                        .multilineTextAlignment(.center)
+                    Button("기본값으로 되돌리기") {
+                        upscale2xEnabled = true
+                        boardBackground =
+                            BoardBackgroundSetting.auto
+                        audio.bgmEnabled = true
+                        audio.musicVolume = 5
+                        audio.soundEnabled = true
+                        audio.soundVolume = 8
+                    }
+                    .buttonStyle(.bordered)
                     if let makeLogFile {
                         Button("로그 파일 공유") {
                             do {
@@ -14709,9 +16025,11 @@ struct CardHandView: View {
     let unit: Int
     let onAction: (GameAction) -> Bool
 
-    @State private var wingSteps = 6
-    @State private var fourSteps = 2
-    @State private var fourForward = true
+    // 245-3: 이동 칸수·방향은 시트를 닫았다 열어도
+    // 유지한다.
+    @AppStorage("cardWingSteps") private var wingSteps = 6
+    @AppStorage("cardFourSteps") private var fourSteps = 2
+    @AppStorage("cardFourForward") private var fourForward = true
     @State private var failureMessage: String?
 
     // 후방 가능 칸수(50회차). 초과 선택을 막는다.
@@ -14868,6 +16186,11 @@ struct CardHandView: View {
             }
             .navigationTitle("카드")
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                // 245-3: 저장값 범위 검증.
+                wingSteps = min(12, max(1, wingSteps))
+                fourSteps = min(4, max(1, fourSteps))
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("닫기") { dismiss() }
@@ -14878,7 +16201,7 @@ struct CardHandView: View {
 
     private func parameter(for card: CardKind) -> Int {
         switch card.effect {
-        case .wing: return wingSteps
+        case .wing: return min(12, max(1, wingSteps))
         case .fourStep:
             return fourForward
                 ? effectiveFourSteps
@@ -14895,7 +16218,9 @@ struct AbilityView: View {
     let unit: Int
     let onAction: (GameAction) -> Bool
 
-    @State private var warpSteps = 3
+    // 245-3: 자유 이동 칸수는 시트를 닫았다 열어도
+    // 유지한다. 음수는 후방이다.
+    @AppStorage("abilityWarpSteps") private var warpSteps = 3
     @State private var failureMessage: String?
 
     private var backwardAvailable: Int {
@@ -15059,6 +16384,12 @@ struct AbilityView: View {
             }
             .navigationTitle("어빌리티")
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                // 245-3: 저장값 범위 검증. 0은 전방
+                // 기본값으로 되돌린다.
+                warpSteps = min(6, max(-6, warpSteps))
+                if warpSteps == 0 { warpSteps = 3 }
+            }
             .toolbar(content: {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("닫기") { dismiss() }
@@ -15579,6 +16910,9 @@ struct PartySelectionView: View {
     // (190회차 20번), OUT 확인(199회차 21번),
     // 검색 키보드 닫기(199회차 18번).
     @State private var onlySelectable = false
+    // 245-1: 프리셋 복원이 끝난 뒤에만 변경을 다시
+    // 저장한다(복원 도중 빈 파티로 덮지 않게).
+    @State private var presetRestoreDone = false
     @State private var pickBlockReason = ""
     @State private var roomInfoNotice = ""
     @State private var showingExitConfirm = false
@@ -15620,15 +16954,34 @@ struct PartySelectionView: View {
         self.initialSlot = initialSlot
         self.roomMode = roomMode
         self.onStart = onStart
-        _budget = State(initialValue: initialBudget)
+        // 245-1: 오프라인이면 마지막 셋업 프리셋이
+        // 초기값보다 먼저다. 방 모드는 호스트 설정을
+        // 그대로 쓴다. 파티 복원은 카탈로그가 필요해
+        // onAppear에서 한다.
+        let preset = roomMode ? nil : OfflineSetupPreset.load()
+        _budget = State(initialValue:
+            preset?.budget ?? initialBudget)
         let humans = roomMode
-            ? 1 : min(8, max(1, initialHumanCount))
+            ? 1 : min(8, max(1,
+                preset?.humanCount ?? initialHumanCount))
         _humanCount = State(initialValue: humans)
         _playerCount = State(initialValue:
-            min(8, max(2, humans, initialPlayerCount)))
+            min(8, max(2, humans,
+                preset?.playerCount ?? initialPlayerCount)))
         _slot = State(initialValue: min(SaveStore.slotCount,
-                                        max(1, initialSlot)))
+            max(1, preset?.slot ?? initialSlot)))
         _selected = State(initialValue: initialRoster)
+        // 245-2: 정렬·역방향·고를 수 있는 것만 보기는
+        // 지난 선택을 이어받는다. 검색어는 지속하지 않는다.
+        let defaults = UserDefaults.standard
+        _sort = State(initialValue: SortOrder(
+            rawValue: defaults.string(
+                forKey: "chessmanSortOrder") ?? "")
+            ?? .summonPoint)
+        _sortReversed = State(initialValue:
+            defaults.bool(forKey: "chessmanSortReversed"))
+        _onlySelectable = State(initialValue:
+            defaults.bool(forKey: "chessmanOnlySelectable"))
         let rawAvatars = (UserDefaults.standard.string(
             forKey: "humanAvatarIndices") ?? "")
             .split(separator: ",").compactMap { Int($0) }
@@ -15908,6 +17261,39 @@ struct PartySelectionView: View {
                 avatarSnapshot = (avatarIndex, humanAvatars,
                                   humanAvatarIndicesRaw)
             }
+            restoreOfflinePresetRosters()
+        }
+        // 245-1: 셋업 변경을 프리셋에 바로 남긴다.
+        // 맵 목록으로 나갔다 와도, 재시작해도 유지된다.
+        .onChange(of: budget) { _ in persistOfflinePreset() }
+        .onChange(of: playerCount) { _ in
+            persistOfflinePreset()
+        }
+        .onChange(of: humanCount) { _ in
+            persistOfflinePreset()
+        }
+        .onChange(of: slot) { _ in persistOfflinePreset() }
+        .onChange(of: selected) { _ in
+            persistOfflinePreset()
+        }
+        .onChange(of: humanRosters) { _ in
+            persistOfflinePreset()
+        }
+        .onChange(of: draftRosters) { _ in
+            persistOfflinePreset()
+        }
+        // 245-2: 정렬·역방향·필터 지속.
+        .onChange(of: sort) { value in
+            UserDefaults.standard.set(
+                value.rawValue, forKey: "chessmanSortOrder")
+        }
+        .onChange(of: sortReversed) { value in
+            UserDefaults.standard.set(
+                value, forKey: "chessmanSortReversed")
+        }
+        .onChange(of: onlySelectable) { value in
+            UserDefaults.standard.set(
+                value, forKey: "chessmanOnlySelectable")
         }
         .confirmationDialog(
             "고르던 파티가 사라져. 나갈까?",
@@ -15924,6 +17310,60 @@ struct PartySelectionView: View {
                 Button("키보드 닫기") { searchFocused = false }
             }
         }
+    }
+
+    // 245-1: 프리셋 파티 ID를 지금 카탈로그로 되살린다.
+    // pak이 바뀌어 없는 체스맨은 그 멤버만 뺀다.
+    private func restoreOfflinePresetRosters() {
+        guard !presetRestoreDone else { return }
+        presetRestoreDone = true
+        guard !roomMode,
+              let preset = OfflineSetupPreset.load(),
+              !preset.rosterIDs.isEmpty
+        else { return }
+        let byID = Dictionary(
+            store.chessmen().map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first })
+        let rosters = preset.rosterIDs.map { ids in
+            ids.compactMap { byID[$0] }
+        }
+        guard rosters.contains(where: { !$0.isEmpty })
+        else { return }
+        selected = rosters.first ?? []
+        // 뒷사람 파티는 draft로 넣어 차례가 오면 열린다.
+        draftRosters = Dictionary(
+            uniqueKeysWithValues: rosters.enumerated()
+                .dropFirst()
+                .filter { $0.offset < humanCount }
+                .map { ($0.offset, $0.element) })
+    }
+
+    // 245-1: 지금 셋업 전체를 프리셋으로 저장한다.
+    // 앞사람 확정 파티 + 지금 고르는 파티 + 뒷사람
+    // draft를 사람 순서대로 모은다. 아직 안 고른
+    // 뒷사람은 프리셋에 있던 파티를 지우지 않는다.
+    private func persistOfflinePreset() {
+        guard !roomMode, presetRestoreDone else { return }
+        let saved = OfflineSetupPreset.load()?.rosterIDs ?? []
+        var rosterIDs: [[Int]] = []
+        for human in 0..<humanCount {
+            if human < humanRosters.count {
+                rosterIDs.append(
+                    humanRosters[human].map(\.id))
+            } else if human == selectingHuman {
+                rosterIDs.append(selected.map(\.id))
+            } else if let draft = draftRosters[human] {
+                rosterIDs.append(draft.map(\.id))
+            } else if saved.indices.contains(human) {
+                rosterIDs.append(saved[human])
+            } else {
+                rosterIDs.append([])
+            }
+        }
+        OfflineSetupPreset.save(
+            rosterIDs: rosterIDs, budget: budget,
+            playerCount: playerCount,
+            humanCount: humanCount, slot: slot)
     }
 
     private func exitPartySelection() {
@@ -16473,6 +17913,17 @@ struct PartySelectionView: View {
                             .joined(separator: ",")
                     }
                     partyStarted = true
+                    // 245-1: 시작한 셋업을 마지막 프리셋으로.
+                    if !roomMode {
+                        OfflineSetupPreset.save(
+                            rosterIDs: rosters.map {
+                                $0.map(\.id)
+                            },
+                            budget: effectiveBudget,
+                            playerCount: playerCount,
+                            humanCount: humanCount,
+                            slot: slot)
+                    }
                     onStart(rosters,
                             effectiveBudget, playerCount,
                             humanCount, slot)
