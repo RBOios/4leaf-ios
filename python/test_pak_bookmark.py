@@ -29,7 +29,7 @@ def test_pak_bookmark() -> None:
         "private nonisolated static func validateEntryContent(")[0]
     assert "startAccessingSecurityScopedResource()" in load_archive
     assert "url.bookmarkData(" in load_archive
-    assert "return (archive, maps, bookmark, stagedCopyURL)" \
+    assert "return (archive, maps, bookmark, stagedCopyURL," \
         in load_archive
     # 검증 통과한 파일은 임시 복사본에 쓰고, 세대 검사를
     # 통과한 적용 단계에서만 앱 안 복사본으로 바꾼다.
@@ -57,7 +57,8 @@ def test_pak_bookmark() -> None:
     restore = src.split("private func restoreBookmark() {")[1]
     restore = restore.split("// 플레이어별 구분 색")[0]
     assert "cachedPakURL()" in restore
-    assert "load(url: cached)" in restore
+    assert "load(url: cached," in restore
+    assert "fromCachedCopyFallback: true" in restore
     assert "fallbackToCachedCopy: true" in restore
     assert "fallbackToCachedCopy: Bool = false" in src
 

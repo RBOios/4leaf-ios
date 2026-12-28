@@ -101,7 +101,14 @@ def main():
     assert "playingBGMEntry = entry" in sound
     assert "currentBGM = playingBGMEntry" in sound
     assert "재생 시작 실패는 일시적일 수 있어 영구 차단하지" in sound
-    assert 'playBGM(entry: "MIDI/04.mid")' in sound
+    # 전투곡은 폴백 래퍼 playBattleBGM()이 04번을
+    # 직접 부르고 없으면 03번으로 폴백한다(239-2).
+    assert "func playBattleBGM()" in sound
+    battle_bgm = sound.split("func playBattleBGM()")[1].split(
+        "func playWinBGM()")[0]
+    assert "playBGMWithFallback(" in battle_bgm
+    assert 'entry: "MIDI/04.mid", fallback: "MIDI/03.mid"' \
+        in battle_bgm
     assert "battleBGMLoopStart: TimeInterval = 1.608" in sound
 
     # pack_dice 검증 강화(기능 확인).
@@ -174,16 +181,16 @@ def main():
     assert "effect.kind == .fixedAttack" in engine
     assert "effect.kind == .fixedDefense" in engine
 
-    # dice.pak 현재본: 1,037항목·MD5. 못 찾으면 실패한다.
+    # dice.pak 현재본: 1,101항목·MD5. 못 찾으면 실패한다.
     pak_candidates = [HERE.parent / "dice.pak",
                       HERE.parents[1] / "dice.pak"]
     pak_path = next((c for c in pak_candidates if c.exists()), None)
     assert pak_path is not None, f"dice.pak 없음: {pak_candidates}"
     items = read_4lpk(pak_path)
-    assert len(items) == 1037, len(items)
-    assert pak_path.stat().st_size == 30_257_984
+    assert len(items) == 1101, len(items)
+    assert pak_path.stat().st_size == 42_990_617
     digest = hashlib.md5(pak_path.read_bytes()).hexdigest()
-    assert digest == "7ed84b34118a522c28fc5868e8ab8af3", digest
+    assert digest == "6b121968d91319e967f3b15415415fdf", digest
     print("test_audit_52_64: 전부 통과")
 
 
