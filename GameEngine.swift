@@ -21493,6 +21493,12 @@ struct GameSaveSnapshot: Codable {
     // avatarIndices가 없을 때 파생을 저장 당시 기준으로
     // 재현한다.
     var avatarBaseIndex: Int? = nil
+    // 249-1: 제로(CHR 514) 정지 기본 자세의 마지막
+    // 가로 방향. 키는 "플레이어:말ID", true면 왼쪽이다.
+    // 구버전 저장에는 없어 옵셔널이고, 없으면 게임 시작
+    // 기본인 오른쪽으로 둔다. 표시 전용이라 깨진 키는
+    // 복원 쪽에서 걸러내고 저장 전체를 버리지 않는다.
+    var zeroLastHorizontalIsLeft: [String: Bool]? = nil
 
     // 현재 pak 기준으로 이어서 해도 안전한지 검사한다.
     // 문제가 있으면 이유를, 없으면 nil을 돌려준다.
@@ -21553,6 +21559,11 @@ struct GameSaveSnapshot: Codable {
               } ?? true),
               (avatarBaseIndex.map {
                   (0..<14).contains($0)
+              } ?? true),
+              // 249-1: 방향 표는 개수만 본다. 키 형식과
+              // 실재 여부는 복원 쪽에서 걸러낸다.
+              (zeroLastHorizontalIsLeft.map {
+                  $0.count <= 64
               } ?? true)
         else { return "저장 정보가 깨졌어" }
         guard engine.events.count <= GameEngine.maxRetainedEvents,
