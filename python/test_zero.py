@@ -136,9 +136,14 @@ def main():
         assert win_sounds == [(20, 41, 319)], (slot, win_sounds)
     assert not [r for r in animations[15].records
                 if r[2] == 1]
-    # dash 출발 44~48 / 도착 46~48 구분이 앱에 있다.
+    # dash 출발 44~48 한 번 / 도착 46~48 반복 구분이
+    # 앱에 있다. 도착 진행도는 정지 구간까지 실제
+    # 경과 시간으로 이어져 1을 넘고 틱 4~9를 순환한다.
     assert "dashArrival" in app
-    assert "dashTick = 4 + min(5, Int(progress * 6))" in app
+    assert "dashTick = 4 + Int(max(0, dashProgress) * 6) % 6" \
+        in app
+    assert "let arrivalElapsed = max(" in app
+    assert "dashTick = min(9, Int(progress * 10))" in app
     assert "store.audio.playSoundID(319)" in app
 
     portrait = Image.open(io.BytesIO(items["CardData/chm_514.gif"]))
