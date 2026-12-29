@@ -68,6 +68,7 @@ jobs:
             python/test_audit_225_236_sound.py \
             python/test_audit_237_248_app.py \
             python/test_audit_249_app.py \
+            python/test_room_badges_icons.py \
             python/test_bgm_custom.py; do
             echo "== $t"
             python3 "$t"
