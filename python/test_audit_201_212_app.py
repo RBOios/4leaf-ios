@@ -48,8 +48,8 @@ def main():
 
     markers = [
         # 202 파티 선택·카드·어빌리티·표
-        '.accessibilityLabel("전체 인원")',
-        '.accessibilityLabel("사람 수")',
+        'label: "전체 인원")',  # 작은 컨트롤 교체(2026-12-29)
+        'label: "사람 수")',
         "하단 안내는 세 줄까지", "✓ 가능만",
         "Rectangle().inset(by: -6)",
         "실패 메시지는 위쪽 한 곳에만",

@@ -3708,6 +3708,7 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
                  greenChromaKey: Bool = false,
                  redChromaKey: Bool = false,
                  purpleChromaKey: Bool = false,
+                 chromaKey: DiceChromaKey? = nil,
                  preferUI2x: Bool = false) -> UIImage? {
         var effectiveEntry = entry
         var pixelScale: CGFloat = 1
@@ -3724,6 +3725,7 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
         if greenChromaKey { key += "#green" }
         if redChromaKey { key += "#red" }
         if purpleChromaKey { key += "#purple" }
+        if let chromaKey { key += "#\(chromaKey)" }
         if let cached = uiImageCache[key] {
             uiImageCacheOrder.removeAll { $0 == key }
             uiImageCacheOrder.append(key)
@@ -3793,6 +3795,16 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
         }
         if purpleChromaKey {
             guard let keyed = Self.keyingOutPurple(image) else {
+                markFailedUIImage(key)
+                return nil
+            }
+            image = keyed
+        }
+        if chromaKey == .waitRoomBadge
+            || chromaKey == .statsIcon {
+            guard let keyed = Self.keyingOutRoomBackground(
+                image, badge: chromaKey == .waitRoomBadge)
+            else {
                 markFailedUIImage(key)
                 return nil
             }
@@ -3907,6 +3919,51 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
         return UIImage(cgImage: result,
                            scale: image.scale,
                            orientation: image.imageOrientation)
+    }
+
+    // 방 화면 원본 그림에서 배경만 투명하게 만든다.
+    // 배지(D1WaitRoom.gif): 행 배경은 R·G가 60 미만인
+    // 어두운 남색이라, 파랑(2P)·청록(6P) 외곽선과
+    // 구분된다. 아이콘(stats.bmp): 칸 배경은 R≈G이고
+    // B만 40 넘게 높은 보라-파랑이라 흰 아이콘·회색
+    // 그림자와 구분된다.
+    private static func keyingOutRoomBackground(
+        _ image: UIImage, badge: Bool
+    ) -> UIImage? {
+        guard let cg = image.cgImage else { return nil }
+        let width = cg.width
+        let height = cg.height
+        guard width > 0, height > 0 else { return nil }
+        var pixels = [UInt8](repeating: 0,
+                             count: width * height * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let context = CGContext(
+            data: &pixels, width: width, height: height,
+            bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        context.draw(cg, in: CGRect(x: 0, y: 0, width: width,
+                                    height: height))
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            let r = Int(pixels[i])
+            let g = Int(pixels[i + 1])
+            let b = Int(pixels[i + 2])
+            let isBackground = badge
+                ? (r < 60 && g < 60 && b > 80 && b < 160
+                   && b > r + 50)
+                : (b > r + 40 && abs(r - g) < 15)
+            if isBackground {
+                pixels[i] = 0
+                pixels[i + 1] = 0
+                pixels[i + 2] = 0
+                pixels[i + 3] = 0
+            }
+        }
+        guard let result = context.makeImage() else { return nil }
+        return UIImage(cgImage: result,
+                       scale: image.scale,
+                       orientation: image.imageOrientation)
     }
 
     private func spriteFrame(entry: String) -> SpriteFrame? {
@@ -4139,6 +4196,12 @@ enum DiceChromaKey {
     case green
     case red
     case purple
+    // D1WaitRoom.gif에 찍힌 1P~8P 색 배지의 어두운
+    // 남색 행 배경만 지운다.
+    case waitRoomBadge
+    // stats.bmp 능력치 아이콘 칸의 보라-파랑 배경만
+    // 지우고 흰 아이콘과 회색 그림자는 남긴다.
+    case statsIcon
 }
 
 // 2배 업스케일링 보정(2026-12-21 사용자 지시).
@@ -4304,6 +4367,7 @@ struct DiceResourceImage: View {
                     || chroma == .red,
                 purpleChromaKey: purpleChromaKey
                     || chroma == .purple,
+                chromaKey: chroma,
                 preferUI2x: true) {
                 // UI2X 2배 PNG를 읽었으면 고품질 보간으로
                 // 그린다. 토글이 꺼져 있으면 원본 도트다.
@@ -16722,6 +16786,135 @@ struct RoomTopBar: View {
     }
 }
 
+
+// PLAYER 행 1P~8P 배지. 원본 대기실 완성 화면
+// Gif/D1WaitRoom.gif(800x540)에 찍힌 색 배지를
+// 행마다 잘라 쓴다. 배지는 x112~134, 행 y는
+// 57+28*slot부터 14px 높이라 여유를 둔
+// (108, 54+28*slot, 30x20) 칸을 자르고 어두운
+// 남색 행 배경만 투명하게 만든다. 자원이 없으면
+// 기존 avatar.spr 배지로 폴백한다.
+struct PlayerBadgeImage: View {
+    @EnvironmentObject private var store: ArchiveStore
+    let slot: Int
+
+    static func cropRect(slot: Int) -> CGRect {
+        CGRect(x: 108, y: 54 + 28 * slot,
+               width: 30, height: 20)
+    }
+
+    var body: some View {
+        if store.uiImage(entry: "Gif/D1WaitRoom.gif",
+                         crop: Self.cropRect(slot: slot),
+                         chromaKey: .waitRoomBadge) != nil {
+            DiceResourceImage(
+                entry: "Gif/D1WaitRoom.gif",
+                chroma: .waitRoomBadge,
+                crop: Self.cropRect(slot: slot),
+                upscale2x: true)
+                .scaledToFit()
+        } else {
+            DiceResourceImage(entry: "IMG/avatar.spr",
+                              frame: slot, upscale2x: true)
+                .scaledToFit()
+        }
+    }
+}
+
+// ROOM INFO 작은 스테퍼. 시스템 Stepper는 행 높이
+// 24보다 흰 박스가 커서 위아래 행을 덮었다
+// (2026-12-29 실기기 사진). 알약과 같은 높이 24의
+// -/+ 버튼 두 개로 직접 그린다.
+struct RoomStepper: View {
+    @Binding var value: Int
+    let range: ClosedRange<Int>
+    let label: String
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        HStack(spacing: 4) {
+            stepButton(systemName: "minus",
+                       enabled: value > range.lowerBound) {
+                value = max(range.lowerBound, value - 1)
+            }
+            .accessibilityLabel("\(label) 줄이기")
+            stepButton(systemName: "plus",
+                       enabled: value < range.upperBound) {
+                value = min(range.upperBound, value + 1)
+            }
+            .accessibilityLabel("\(label) 늘리기")
+        }
+        .frame(height: 24)
+        .opacity(isEnabled ? 1 : 0.45)
+    }
+
+    private func stepButton(
+        systemName: String, enabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 13, weight: .heavy))
+                .foregroundStyle(.white)
+                .frame(width: 44, height: 24)
+                .background(RoundedRectangle(cornerRadius: 6)
+                    .fill(DiceTheme.panelDark.opacity(0.85)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.4)
+    }
+}
+
+// ROOM INFO 작은 세그먼트 선택. 시스템 segmented
+// Picker의 흰 박스가 행 높이 24보다 커서 겹쳤다
+// (2026-12-29 실기기 사진). 알약과 같은 높이 24로
+// 직접 그린다.
+struct RoomSegmented<Value: Hashable>: View {
+    @Binding var selection: Value
+    let options: [(value: Value, label: String)]
+    let width: CGFloat
+    let label: String
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(Array(options.enumerated()),
+                    id: \.offset) { _, option in
+                Button {
+                    selection = option.value
+                } label: {
+                    Text(option.label)
+                        .font(.system(size: 13.5,
+                                      weight: .bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity,
+                               maxHeight: .infinity)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(selection == option.value
+                                      ? DiceTheme.pink
+                                          .opacity(0.75)
+                                      : DiceTheme.panelDark
+                                          .opacity(0.85)))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(
+                    "\(label) \(option.label)")
+                .accessibilityAddTraits(
+                    selection == option.value
+                        ? .isSelected : [])
+            }
+        }
+        .frame(width: width, height: 24)
+        .opacity(isEnabled ? 1 : 0.45)
+    }
+}
+
 struct RoomPanel<Content: View>: View {
     let title: String
     @ViewBuilder var content: () -> Content
@@ -16921,6 +17114,7 @@ struct ChessmanTableRow: View {
 }
 
 struct ChessmanTableHeader: View {
+    @EnvironmentObject private var headerStore: ArchiveStore
     var layout: ChessmanTableLayout = ChessmanTableLayout()
     // 파티 선택에서만 열 제목을 눌러 정렬한다(189회차 22번).
     var activeSort: PartySelectionView.SortOrder? = nil
@@ -16935,13 +17129,21 @@ struct ChessmanTableHeader: View {
                    sort: .summonPoint)
             header("어빌리티", width: layout.columnWidths[2],
                    sort: .ability)
-            headerIcon("figure.walk", label: "이동",
+            // 이동·공격·방어·지력 아이콘은 원본
+            // stats.bmp(164x125) 첫 행 칸을 잘라 쓴다.
+            // 칸은 x28부터 27px 간격, y4~32다.
+            headerIcon(cropX: 28, fallback: "figure.walk",
+                       label: "이동",
                        width: layout.columnWidths[3], sort: .move)
-            headerIcon("sword", label: "공격",
+            headerIcon(cropX: 56, fallback: "sword",
+                       label: "공격",
                        width: layout.columnWidths[4], sort: .attack)
-            headerIcon("shield", label: "방어",
+            headerIcon(cropX: 83, fallback: "shield",
+                       label: "방어",
                        width: layout.columnWidths[5], sort: .defense)
-            headerIcon("brain.head.profile", label: "지력",
+            headerIcon(cropX: 110,
+                       fallback: "brain.head.profile",
+                       label: "지력",
                        width: layout.columnWidths[6],
                        sort: .intellect)
             header("속성", width: layout.columnWidths[7],
@@ -16988,21 +17190,44 @@ struct ChessmanTableHeader: View {
     }
 
     @ViewBuilder
-    private func headerIcon(_ icon: String, label: String,
+    private func headerIcon(cropX: CGFloat, fallback: String,
+                            label: String,
                             width: CGFloat,
                             sort: PartySelectionView.SortOrder)
         -> some View {
         // 아이콘 머리도 터치 영역만 넓힌다
         // (202회차 19번).
         // 표 머리 아이콘을 키운다(225회차 19번).
-        let image = Image(systemName: icon)
-            .font(.system(size: 14.5 * layout.rowHeight / 25,
-                          weight: .bold))
-            .foregroundStyle(activeSort == sort
-                ? Color(red: 1, green: 0.62, blue: 0.85)
-                : .white.opacity(0.85))
-            .frame(width: width, height: layout.headerHeight)
-            .contentShape(Rectangle().inset(by: -4))
+        // 원본 stats.bmp 아이콘을 쓰고, 정렬 중이면
+        // 분홍 바탕으로 표시한다. 자원이 없으면
+        // 기존 SF 심볼로 폴백한다.
+        let crop = CGRect(x: cropX, y: 4,
+                          width: 27, height: 28)
+        let image = Group {
+            if headerStore.uiImage(
+                entry: "IMG/stats.bmp", crop: crop,
+                chromaKey: .statsIcon) != nil {
+                DiceResourceImage(
+                    entry: "IMG/stats.bmp",
+                    chroma: .statsIcon, crop: crop,
+                    upscale2x: true)
+                    .scaledToFit()
+            } else {
+                Image(systemName: fallback)
+                    .font(.system(size: 14.5 * layout.rowHeight / 25,
+                                  weight: .bold))
+                    .foregroundStyle(activeSort == sort
+                        ? Color(red: 1, green: 0.62,
+                                blue: 0.85)
+                        : .white.opacity(0.85))
+            }
+        }
+        .frame(width: width, height: layout.headerHeight)
+        .background(RoundedRectangle(cornerRadius: 5)
+            .fill(activeSort == sort
+                  ? DiceTheme.pink.opacity(0.4)
+                  : Color.clear))
+        .contentShape(Rectangle().inset(by: -4))
         if let onSort {
             Button { onSort(sort) } label: { image }
                 .buttonStyle(.plain)
@@ -17625,9 +17850,8 @@ struct PartySelectionView: View {
         HStack(spacing: 4) {
             HStack(spacing: 4) {
                 ZStack {
-                    DiceResourceImage(entry: "IMG/avatar.spr",
-                                      frame: slot, upscale2x: true)
-                        .scaledToFit()
+                    // 원본 대기실 색 배지(D1WaitRoom.gif).
+                    PlayerBadgeImage(slot: slot)
                     if store.uiFrame(entry: "IMG/avatar.spr",
                                      frame: slot) == nil {
                         Text("\(slot + 1)P")
@@ -17720,13 +17944,10 @@ struct PartySelectionView: View {
                 infoRow(label: "인원") {
                     pill("전체 \(playerCount)명", width: 82)
                     if !roomMode {
-                        // Stepper 이름을 읽어준다(202회차 16번).
-                        Stepper("", value: $playerCount, in: 2...8)
-                            .labelsHidden()
-                            // 전체 인원 스테퍼를 키운다(227회차 18번).
-                            .accessibilityLabel("전체 인원")
+                        RoomStepper(value: $playerCount,
+                                    range: 2...8,
+                                    label: "전체 인원")
                             .accessibilityValue("\(playerCount)명")
-                            .controlSize(.small)
                             .disabled(selectingHuman > 0)
                             .onChange(of: playerCount) { count in
                                 if humanCount > count {
@@ -17741,12 +17962,10 @@ struct PartySelectionView: View {
                     infoRow(label: "사람") {
                         pill("사람 \(humanCount) · CPU \(playerCount - humanCount)",
                              width: 118)
-                        Stepper("", value: $humanCount, in: 1...8)
-                            .labelsHidden()
-                            // 사람 수 스테퍼를 키운다(227회차 19번).
-                            .accessibilityLabel("사람 수")
+                        RoomStepper(value: $humanCount,
+                                    range: 1...8,
+                                    label: "사람 수")
                             .accessibilityValue("\(humanCount)명")
-                            .controlSize(.small)
                             .disabled(selectingHuman > 0)
                             .onChange(of: humanCount) { count in
                                 if playerCount < count {
@@ -17763,15 +17982,13 @@ struct PartySelectionView: View {
                 infoRow(label: "스타일") {
                     pill("NORM.", width: 82)
                     if !roomMode {
-                        Picker("소환 제한", selection: $budget) {
-                            ForEach(PartyRules.budgets, id: \.self) {
-                                Text("\($0)").tag($0)
-                            }
-                        }
-                        .pickerStyle(.segmented)
+                        RoomSegmented(
+                            selection: $budget,
+                            options: PartyRules.budgets.map {
+                                (value: $0, label: "\($0)")
+                            },
+                            width: 118, label: "소환 제한")
                         .frame(width: 118)
-                        // 소환 제한 선택을 키운다(222회차 21번).
-                        .controlSize(.small)
                         // 소환 제한은 방 설정이라 선택 도중
                         // 바꾸지 못한다(41회차).
                         .disabled(selectingHuman > 0)
@@ -17788,16 +18005,15 @@ struct PartySelectionView: View {
                             Text("슬롯")
                                 .font(.system(size: 14.5, weight: .bold))
                                 .frame(width: 34, alignment: .leading)
-                            Picker("저장 슬롯", selection: $slot) {
-                                ForEach(1...SaveStore.slotCount,
-                                        id: \.self) {
-                                    Text("\($0)").tag($0)
-                                }
-                            }
-                            .pickerStyle(.segmented)
+                            RoomSegmented(
+                                selection: $slot,
+                                options: (1...SaveStore.slotCount)
+                                    .map {
+                                        (value: $0,
+                                         label: "\($0)")
+                                    },
+                                width: 88, label: "저장 슬롯")
                             .frame(width: 88)
-                            // 저장 슬롯 선택을 키운다(222회차 22번).
-                            .controlSize(.small)
                             .disabled(selectingHuman > 0)
                             .onChange(of: slot) { _ in
                                 roomInfoNotice = ""

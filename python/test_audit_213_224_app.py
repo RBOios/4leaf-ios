@@ -89,8 +89,8 @@ def main():
         "아바타 대체 글자를 키운다(222회차 18번)",
         "ROOM INFO 행 라벨을 키운다(222회차 19번)",
         "ROOM INFO 알약 글자를 키우고 덜 줄인다(222회차 20번)",
-        "소환 제한 선택을 키운다(222회차 21번)",
-        "저장 슬롯 선택을 키운다(222회차 22번)",
+        "RoomSegmented(",  # 작은 컨트롤 교체(2026-12-29)
+        "label: \"저장 슬롯\")",
         # 223 패널·이름 바·폴백·가능만·START 이유
         "패널 상태 글자를 키우고 덜 줄인다(223회차 16번)",
         "223회차 17번",
@@ -146,7 +146,8 @@ def main():
         assert snippet in src, f"조각 누락: {snippet}"
     # 합류·결정중 이름 + ROOM INFO 라벨 + 기존 1곳.
     assert src.count(".font(.system(size: 14.5, weight: .heavy))") == 4
-    assert src.count(".controlSize(.small)") >= 2
+    # ROOM INFO 작은 컨트롤 교체(2026-12-29)로 small은 1곳만 남는다.
+    assert src.count(".controlSize(.small)") >= 1
 
     # caption으로 남은 대상 지점이 없다(카드·어빌리티 안내 등).
     for gone in (

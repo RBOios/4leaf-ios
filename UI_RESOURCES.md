@@ -37,7 +37,7 @@ SPR 프레임 확인은 `tools/sprite_decode.py`로 디코딩해 눈으로 대�
 | `winResult.spr` | 452x88 | 결과 헤더(PLAYER/CL/COMPLETE/GP/WIN RATE) | 승리 오버레이 상단 |
 | `selector.spr` | 92x72 x7 | 어빌리티 칸(S/P/달 아이콘, ABILITY 글자) | 하단 오른쪽 어빌리티 칸 |
 | `abilityBar.bmp` | 92x64 | ABILITY 바 상태 4종 | 하단 오른쪽 ABILITY 게이지 바 |
-| `stats.bmp` | 164x125 | 능력치 표 틀 | 체스맨 정보 능력치 표 |
+| `stats.bmp` | 164x125 | 능력치 표 틀, 첫 행 이동·공격·방어·지력·게이지 아이콘 | 체스맨 정보 능력치 표, CHESSMAN INFO 머리 아이콘(잘라 씀) |
 | `menu.bmp`/`menu.spr` | - | 상단 메뉴 바/아이콘 | 보드 상단 메뉴 바 |
 | `groupButton.bmp` | 224x28 | 확대/이동 아이콘 버튼 | (미사용) |
 | `title.BMP` | 800x600 | 주사위의잔영 타이틀(Now Loading) | 로딩 화면 |
@@ -48,7 +48,7 @@ SPR 프레임 확인은 `tools/sprite_decode.py`로 디코딩해 눈으로 대�
 | 엔트리 | 크기 | 내용 | 앱 사용처 |
 |---|---|---|---|
 | `Gif/D1Lobby.gif` | 800x540 | 로비 완성 화면(ROOM SELECT/ROOM INFO/CREATE/JOIN/CHAT 표가 찍혀 있음) | 배경으로 쓰지 않음(잔상, 171회차 정정) |
-| `Gif/D1WaitRoom.gif` | 800x540 | 대기실 완성 화면(PLAYER/CHESSMAN INFO/ROOM INFO/START/CHAT 표가 찍혀 있음) | 배경으로 쓰지 않음(잔상, 빌드 #81) |
+| `Gif/D1WaitRoom.gif` | 800x540 | 대기실 완성 화면(PLAYER/CHESSMAN INFO/ROOM INFO/START/CHAT 표가 찍혀 있음) | 배경으로 쓰지 않음(잔상, 빌드 #81). PLAYER 1P~8P 색 배지만 잘라 씀 |
 | `Gif/D1BtnStart.gif` | 760x36 | START 버튼 상태 4개(190씩) | 로비 START 버튼(잘라 씀) |
 | `Gif/D1BtnReady.gif` | 760x36 | READY 버튼 상태 4개 | 방 대기실 준비 버튼(상태 0 어두움/1 분홍 테두리/2 준비 완료) |
 | `Gif/D1CmbBtn.gif` | 64x17 | 콤보박스 화살표 상태 셀 4개(16px씩) | 방 로비 MAP Picker 화살표 첫 셀 |

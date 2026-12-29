@@ -498,7 +498,8 @@ def test_wide_phone_layout_and_start_light():
     assert ".textFieldStyle(.plain)" in swift
     assert ".textFieldStyle(.roundedBorder)" not in swift
     assert app.count(".controlSize(.mini)") == 0  # 225~236 싱글 mini 전부 상향, 방 전용은 Multiplayer에 남음
-    assert swift.count(".controlSize(.mini)") >= 5
+    # ROOM INFO 작은 컨트롤 교체(2026-12-29)로 mini는 팀 피커 1곳만 남는다.
+    assert swift.count(".controlSize(.mini)") == 1
     # 로비 높이 합계 40+452+32+76=600, 왼쪽 204+8+240=452라
     # PLAYER 8행과 ROOM INFO 다시만들기가 가려지지 않는다.
     for marker in ("topBar.frame(height: 40)",

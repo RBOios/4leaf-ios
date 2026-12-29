@@ -5483,9 +5483,9 @@ struct RoomLobbyView: View {
                 roomInfoRow(label: "인원") {
                     pill("\(settings.playerCount)", width: 82)
                     if session.isHost {
-                        Stepper("", value: playerCountBinding, in: 2...8)
-                            .labelsHidden()
-                            .controlSize(.mini)
+                        RoomStepper(value: playerCountBinding,
+                                    range: 2...8,
+                                    label: "전체 인원")
                             .frame(width: 118, alignment: .leading)
                     } else if session.role == .none {
                         TextField("내 이름", text: $deviceName)
@@ -5498,10 +5498,10 @@ struct RoomLobbyView: View {
                 roomInfoRow(label: "사람") {
                     pill("\(settings.humanCount)명", width: 82)
                     if session.role == .none || session.isHost {
-                        Stepper("", value: humanCountBinding,
-                                in: 2...max(2, settings.playerCount))
-                            .labelsHidden()
-                            .controlSize(.mini)
+                        RoomStepper(
+                            value: humanCountBinding,
+                            range: 2...max(2, settings.playerCount),
+                            label: "사람 수")
                             .frame(width: 118, alignment: .leading)
                     }
                 }
@@ -5520,41 +5520,44 @@ struct RoomLobbyView: View {
                 }
                 roomInfoRow(label: "스타일") {
                     if session.role == .none || session.isHost {
-                        Picker("스타일", selection: styleBinding) {
-                            Text("노멀").tag(RoomGameStyle.normal)
-                            Text("팀플레이").tag(RoomGameStyle.team)
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
+                        RoomSegmented(
+                            selection: styleBinding,
+                            options: [
+                                (value: RoomGameStyle.normal,
+                                 label: "노멀"),
+                                (value: RoomGameStyle.team,
+                                 label: "팀플레이"),
+                            ],
+                            width: 92, label: "스타일")
                         .frame(width: 92)
-                        .controlSize(.mini)
                     } else {
                         pill(settings.style == .team ? "팀플레이" : "노멀",
                              width: 92)
                     }
                     if session.isHost {
-                        Picker("소환 제한", selection: budgetBinding) {
-                            ForEach(PartyRules.budgets, id: \.self) {
-                                Text("\($0)").tag($0)
-                            }
-                        }
-                        .pickerStyle(.segmented)
+                        RoomSegmented(
+                            selection: budgetBinding,
+                            options: PartyRules.budgets.map {
+                                (value: $0, label: "\($0)")
+                            },
+                            width: 118, label: "소환 제한")
                         .frame(width: 118)
-                        .controlSize(.mini)
                     } else {
                         pill("소환 \(settings.budget)", width: 118)
                     }
                 }
                 roomInfoRow(label: "공개여부") {
                     if session.role == .none || session.isHost {
-                        Picker("공개여부", selection: visibilityBinding) {
-                            Text("공개").tag(RoomVisibility.public)
-                            Text("비공개").tag(RoomVisibility.private)
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
+                        RoomSegmented(
+                            selection: visibilityBinding,
+                            options: [
+                                (value: RoomVisibility.public,
+                                 label: "공개"),
+                                (value: RoomVisibility.private,
+                                 label: "비공개"),
+                            ],
+                            width: 92, label: "공개여부")
                         .frame(width: 92)
-                        .controlSize(.mini)
                         SecureField("패스워드", text: $roomPassword)
                             .roomInputField()
                             .autocorrectionDisabled(true)
@@ -6143,9 +6146,8 @@ struct RoomLobbyView: View {
         HStack(spacing: 4) {
             HStack(spacing: 4) {
                 ZStack {
-                    DiceResourceImage(entry: "IMG/avatar.spr",
-                                      frame: slot, upscale2x: true)
-                        .scaledToFit()
+                    // 원본 대기실 색 배지(D1WaitRoom.gif).
+                    PlayerBadgeImage(slot: slot)
                     if store.uiFrame(entry: "IMG/avatar.spr",
                                      frame: slot) == nil {
                         Text("\(slot + 1)P")
