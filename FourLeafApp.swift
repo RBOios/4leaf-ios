@@ -2114,6 +2114,10 @@ final class ArchiveStore: ObservableObject {
                         .appendingPathComponent(
                             "dice.pak.staging-\(UUID().uuidString)")
                     try data.write(to: staged, options: .atomic)
+                    // 249-5: 교체 전 임시 복사본도 백업에서
+                    // 뺀다. 중간에 죽어 고아가 돼도 약 43MB가
+                    // 백업에 들어가지 않는다.
+                    Self.excludeFromBackup(staged)
                     stagedCopyURL = staged
                 } catch {
                     // 241-3: 로그만이 아니라 화면 안내로도
@@ -4506,8 +4510,13 @@ struct OriginalTurnBanner: View {
     let player: Int
     let isLocal: Bool
     let startedAt: Date
+    // 249-2: 저전력·발열·동작 줄이기 때는 보드가
+    // 간격을 늘려 넘긴다. 틱은 날짜 기준이라 속도는
+    // 그대로고 갱신만 거칠어진다.
+    var frameInterval: Double = 1.0 / 30.0
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+        TimelineView(.animation(
+            minimumInterval: frameInterval)) { timeline in
             let elapsed = timeline.date.timeIntervalSince(startedAt)
             let tick = min(27, max(0, Int(elapsed * 30)))
             let slot = isLocal ? 8 : min(7, max(0, player))
@@ -4585,6 +4594,10 @@ struct RollButtonImage: View {
     @EnvironmentObject private var store: ArchiveStore
     var kind: Kind = .battle
     var animated: Bool = true
+    // 249-2: 저전력·발열 때는 보드가 간격을 늘려
+    // 넘긴다. 동작 줄이기에서는 호출 쪽이 animated를
+    // 꺼 정지 프레임으로 둔다.
+    var frameInterval: Double = 1.0 / 30.0
 
     var body: some View {
         if animated {
@@ -4592,7 +4605,7 @@ struct RollButtonImage: View {
             // 맵은 1177.obs 표의 0→7→7→0 왕복,
             // 전투는 eventRoll1.spr 16프레임 순서 그대로다.
             TimelineView(.animation(
-                minimumInterval: 1.0 / 30.0)) { timeline in
+                minimumInterval: frameInterval)) { timeline in
                 let tick = Int(
                     timeline.date.timeIntervalSinceReferenceDate
                         * 30)
@@ -5606,6 +5619,10 @@ struct ContentView: View {
                     makeLogFile: {
                         try GameLogStore.currentLogFile()
                     })
+                // 249-3: 보드 설정 시트와 같은 중간·큰
+                // 높이로 띄워 맵 목록을 보며 조절한다.
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
             }
             .fileImporter(isPresented: $showingImporter,
                           allowedContentTypes: [.data]) { result in
@@ -6343,6 +6360,11 @@ struct BoardView: View {
         engine != nil && loadError == nil
             && engine?.winner == nil
             && !showingPartySelection
+            // 249-4: 카드·어빌리티·설정 시트를 열어 둔
+            // 동안은 보드 연출이 멈춰 있어 자동 잠금을
+            // 풀어 두지 않는다.
+            && !showingCards && !showingAbilities
+            && !showingSettings
     }
     private func updateIdleTimerDisabled() {
         UIApplication.shared.isIdleTimerDisabled =
@@ -6443,6 +6465,14 @@ struct BoardView: View {
     // 저전력·발열 때만 30fps를 15fps로 낮춘다.
     private var boardAnimationInterval: Double {
         powerConstrained ? 1.0 / 15.0 : 1.0 / 30.0
+    }
+
+    // 249-2: ROLL·턴 배너 전용 간격. 동작 줄이기라도
+    // 배너 페이드가 한 프레임으로 뭉개지지 않게
+    // 1초까지는 늘리지 않고 15fps로 낮춘다.
+    private var rollBannerFrameInterval: Double {
+        (reduceMotion || powerConstrained)
+            ? 1.0 / 15.0 : 1.0 / 30.0
     }
 
     // 전투·이동 주사위 60fps를 저전력·발열 때
@@ -6762,6 +6792,17 @@ struct BoardView: View {
         // 239-1: 파티 선택을 열고 닫거나 게임이 시작·종료돼
         // 결과 화면이 되면 자동 잠금 해제를 다시 맞춘다.
         .onChange(of: showingPartySelection) { _ in
+            updateIdleTimerDisabled()
+        }
+        // 249-4: 시트를 열고 닫을 때도 자동 잠금을
+        // 다시 맞춘다.
+        .onChange(of: showingCards) { _ in
+            updateIdleTimerDisabled()
+        }
+        .onChange(of: showingAbilities) { _ in
+            updateIdleTimerDisabled()
+        }
+        .onChange(of: showingSettings) { _ in
             updateIdleTimerDisabled()
         }
         .onChange(of: engine == nil) { _ in
@@ -7162,7 +7203,8 @@ struct BoardView: View {
                 OriginalTurnBanner(
                     player: turnBannerPlayer,
                     isLocal: turnBannerPlayer == localPlayerID,
-                    startedAt: turnBannerStartedAt)
+                    startedAt: turnBannerStartedAt,
+                    frameInterval: rollBannerFrameInterval)
                     .position(x: boardSize.width / 2,
                               y: boardSize.height / 2)
             }
@@ -8477,7 +8519,10 @@ struct BoardView: View {
                 } label: {
                     // 맵 ROLL도 전투 ROLL처럼 비활성/눌림 때
                     // 흐려지지 않는다. 입력만 막는다.
-                    RollButtonImage(kind: .map, animated: canRoll)
+                    RollButtonImage(
+                        kind: .map,
+                        animated: canRoll && !reduceMotion,
+                        frameInterval: rollBannerFrameInterval)
                 }
                 .buttonStyle(UndimmedButtonStyle())
                 .hoverEffect(.highlight)
@@ -9328,6 +9373,8 @@ struct BoardView: View {
                 timeline.date.timeIntervalSince(started) * 30)))
             let localWon = engine.map(localSideWon)
                 ?? (winner == localPlayerID)
+            let overlayScale = min(
+                0.78, stageBoardSize.height / 533)
             ZStack {
                 Color.black.opacity(0.25)
                 VStack(spacing: 4) {
@@ -9447,9 +9494,20 @@ struct BoardView: View {
                                     .foregroundStyle(.white)
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.85)
-                                    .frame(width: 175,
+                                    // 행 틀 #8 실측 칸:
+                                    // PLAYER -223~-108,
+                                    // CL -105~-76,
+                                    // COMPLETE -57~32,
+                                    // GP 47~136,
+                                    // WIN RATE 149~254.
+                                    // 글자는 각 칸 안에 둔다
+                                    // (2026-12-28 실기기 사진:
+                                    // 완주 문구가 GP 칸에,
+                                    // GP 표시가 WIN RATE
+                                    // 칸에 밀려 있었다).
+                                    .frame(width: 100,
                                            alignment: .leading)
-                                    .offset(x: -128,
+                                    .offset(x: -164,
                                             y: rowY - 83)
                                 let completed = engine
                                     .teamWinners
@@ -9465,29 +9523,40 @@ struct BoardView: View {
                                     .foregroundStyle(.white)
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.8)
-                                    .frame(width: 95,
-                                           alignment: .leading)
-                                    .offset(x: 55, y: rowY - 83)
+                                    .frame(width: 85,
+                                           alignment: .center)
+                                    .offset(x: -13, y: rowY - 83)
                                 // GP 기록 없음 표시를 키운다(227회차 20번).
                                 Text("—")
                                     .font(.system(size: 14.5,
                                                   weight: .bold))
                                     .foregroundStyle(.white)
-                                    .offset(x: 150, y: rowY - 83)
+                                    .offset(x: 92, y: rowY - 83)
                                     .accessibilityLabel("\(player.displayName) GP 기록 없음")
                                 // WIN RATE 기록 없음 표시를 키운다(227회차 21번).
                                 Text("—")
                                     .font(.system(size: 14.5,
                                                   weight: .bold))
                                     .foregroundStyle(.white)
-                                    .offset(x: 220, y: rowY - 83)
+                                    .offset(x: 202, y: rowY - 83)
                                     .accessibilityLabel(
                                         "\(player.displayName) WIN RATE 기록 없음")
                             }
                         }
+                        // TOTAL TIME #9 앵커 y는 168이라
+                        // 같은 오프셋 120이면 표 한참 아래
+                        // (중심+288)에 놓여 보이지 않았다.
+                        // 실제 행 수 바로 아래에 붙인다.
+                        // 행 틀 아래끝은 중심 기준
+                        // 52+(행수-1)*30이고, 원본 8행
+                        // 기준 간격은 26이다.
+                        let resultRowCount =
+                            engine?.players.count ?? 2
                         OriginalOBSImage(objectID: 1186, frame: 9,
                                          useAnchor: true)
-                            .offset(y: 120)
+                            .offset(y: CGFloat(
+                                        resultRowCount - 1) * 30
+                                    - 90)
                         if let started = gameStartedAt
                             ?? winOverlayStartedAt {
                             let seconds = max(0, Int(
@@ -9504,7 +9573,16 @@ struct BoardView: View {
                                               weight: .bold))
                                 .foregroundStyle(.white)
                                 .monospacedDigit()
-                                .offset(x: 110, y: 120 + 179)
+                                // #9 그림의 콜론 자리
+                                // (원점 기준 x 31~42,
+                                // 71~82)에 숫자를 맞춘다.
+                                .offset(
+                                    x: 52,
+                                    y: 89
+                                        + CGFloat(
+                                            (engine?.players
+                                                .count ?? 2) - 1)
+                                            * 30)
                         }
                     }
                     .frame(width: 620, height: 330)
@@ -9512,7 +9590,14 @@ struct BoardView: View {
                 // GOAL+WIN/LOSE+표 합계 약 533px가 보드
                 // 높이 418px를 넘어 위아래가 잘리므로
                 // 전체를 0.78배로 줄여 안에 넣는다.
-                .scaleEffect(min(0.78, stageBoardSize.height / 533))
+                // scaleEffect는 레이아웃 크기를 줄이지
+                // 않아, 줄인 크기만큼 프레임을 다시 잡지
+                // 않으면 보드 ZStack이 533 높이로 커져
+                // 손패 카드가 위로 잘리고 아바타 기둥과
+                // ROLL이 밀린다(2026-12-28 실기기 사진).
+                .scaleEffect(overlayScale)
+                .frame(width: 620 * overlayScale,
+                       height: 533 * overlayScale)
             }
             .onAppear {
                 if winOverlayWinner != winner {
@@ -9605,6 +9690,26 @@ struct BoardView: View {
         snapshot.avatarBaseIndex = min(
             max(0, snapshotAvatarBaseIndex ?? localAvatarIndex),
             ArchiveStore.avatarEntries.count - 1)
+        // 249-1: 제로가 든 말의 마지막 가로 방향만
+        // 슬롯에 함께 저장한다. 죽은 말 키는 남기지
+        // 않는다.
+        var zeroFacing: [String: Bool] = [:]
+        for player in engine.players {
+            for unit in player.units
+            where unit.members.contains(where: {
+                $0.id == 514
+            }) {
+                let key = PawnKey(player: player.id,
+                                  unitID: unit.id)
+                if let isLeft =
+                    pawnLastHorizontalIsLeft[key] {
+                    zeroFacing["\(player.id):\(unit.id)"] =
+                        isLeft
+                }
+            }
+        }
+        snapshot.zeroLastHorizontalIsLeft =
+            zeroFacing.isEmpty ? nil : zeroFacing
         // 기존 본 파일이 검증 실패 상태면 백업을
         // 덮지 않는다(128회차 4번).
         var rotateBackup = true
@@ -12417,6 +12522,30 @@ struct BoardView: View {
                         : "차이 \(diff)만큼 후퇴"))
             battleScreen = battle
             store.audio.play(.lose)
+            // 제로 승리 포즈 r22_06~07(엄지척)이 시작되는
+            // 20틱에 승리 소리 319를 낸다. 포즈는
+            // deathStartedAt부터 슬롯 14를 재생하므로
+            // 같은 기준에 맞춘다(2026-12-29 사용자 지시).
+            // 슬롯 14·16 소리 레코드도 같은 틱이다.
+            if let winSide = battle.resultWinSide,
+               let winUnit = battleUnit(
+                battle, side: winSide),
+               winUnit.members.contains(where: {
+                   $0.id == 514
+               }) {
+                let generation = playbackGeneration
+                let delay = 20.0 / 30.0 * playbackSpeed
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds:
+                        UInt64(delay * 1_000_000_000))
+                    guard !skipRequested,
+                          generation == playbackGeneration,
+                          battleScreen?.resultWinSide
+                              == battle.resultWinSide
+                    else { return }
+                    store.audio.playSoundID(319)
+                }
+            }
             // video4: 구체 시작 후 약 0.24~0.32초에 진
             // 파티가 사라지고 구체 잔광만 남는다(41회차).
             await wait(0.28)
@@ -13990,8 +14119,10 @@ struct BoardView: View {
             // 비활성 때 모두 색이 그대로다. 눌림 축소도,
             // 투명도 감소도, 기본 버튼 스타일의 눌림 흐림도
             // 적용하지 않는다. 입력만 막는다.
-            RollButtonImage(kind: .battle,
-                                animated: canRoll)
+            RollButtonImage(
+                kind: .battle,
+                animated: canRoll && !reduceMotion,
+                frameInterval: rollBannerFrameInterval)
                 .scaleEffect(phoneUIScale)
         }
         .buttonStyle(UndimmedButtonStyle())
@@ -14509,7 +14640,29 @@ struct BoardView: View {
             return patched
         }
         snapshot = restoringSuccessMasks(snapshot)
-        pawnLastHorizontalIsLeft = [:]
+        // 249-1: 저장 당시 제로 방향을 복원한다.
+        // 구버전 저장은 nil이라 오른쪽 기본이다.
+        // 실재하고 제로가 든 말 키만 받아들인다.
+        var restoredFacing: [PawnKey: Bool] = [:]
+        for (rawKey, isLeft) in
+            snapshot.zeroLastHorizontalIsLeft ?? [:] {
+            let parts = rawKey.split(separator: ":")
+            guard parts.count == 2,
+                  let playerID = Int(parts[0]),
+                  let unitID = Int(parts[1]),
+                  snapshot.engine.players.indices
+                      .contains(playerID),
+                  snapshot.engine.players[playerID].units
+                      .contains(where: {
+                          $0.id == unitID
+                              && $0.members.contains(
+                                  where: { $0.id == 514 })
+                      })
+            else { continue }
+            restoredFacing[PawnKey(player: playerID,
+                                   unitID: unitID)] = isLeft
+        }
+        pawnLastHorizontalIsLeft = restoredFacing
         transferredJoinCandidateKeys = []
         // 238-1: 저장 당시 보드곡을 복원한다. 구버전
         // 저장은 nil이라 다음 재생 때 새로 고른다.
@@ -14719,7 +14872,13 @@ struct BoardView: View {
     // 3틱=0.1초). 근거와 미확정은 SPRITE_DATA.md 참고.
     private func pawnFrameSelection(
         leader: Chessman, key: PawnKey, isMoving: Bool,
-        isFading: Bool = false, now: Date,
+        isFading: Bool = false,
+        // 제로 dash 구간 구분. nil이면 dash가 아니고,
+        // false는 출발(dash_44~48), true는 도착
+        // (dash_46~48)이다. dashProgress는 그 구간
+        // 안의 진행도 0~1이다(2026-12-29 사용자 지시).
+        dashArrival: Bool? = nil,
+        dashProgress: Double = 0, now: Date,
         walkTime: Double? = nil, defaultFacing: Int = 2,
         unit: UnitState? = nil
     ) -> (frame: Int, sprite: Int, flip: Bool,
@@ -14750,17 +14909,25 @@ struct BoardView: View {
         // 제로(CHR 514)는 끊긴 발판에서 사라지고 다음
         // 발판에서 나타날 때 dash 슬롯 17을 쓴다
         // (2026-12-27 사용자 지정). 소리 318은 구간
-        // 시작 때 재생한다.
+        // 시작 때 재생한다. 출발은 dash_44~48 전부,
+        // 도착은 dash_46~48만 재생한다. 슬롯 17은
+        // 5장 각 2틱이라 출발 틱 0~9, 도착 틱 4~9다
+        // (2026-12-29 사용자 지시). 절대 시각 반복이
+        // 아니라 구간 진행도에 맞춰 한 번만 재생한다.
         if isFading, leader.id == 514,
            animations.indices.contains(17),
            animations[17].isUsable {
-            let dashTick = Int(
-                now.timeIntervalSinceReferenceDate * 30)
+            let progress = min(1, max(0, dashProgress))
+            let dashTick: Int
+            if dashArrival == true {
+                dashTick = 4 + min(5, Int(progress * 6))
+            } else {
+                dashTick = min(9, Int(progress * 10))
+            }
             if let step = animations[17].step(
-                atTick: dashTick, loop: true) {
+                atTick: dashTick, loop: false) {
                 return (step.frame, step.sprite, flip,
-                        animations[17].effects,
-                        dashTick % max(1, animations[17].totalTicks))
+                        animations[17].effects, dashTick)
             }
         }
         // 말마다 위상을 어긋나게 해 일제히 움직이지 않게 한다.
@@ -15433,6 +15600,9 @@ struct BoardView: View {
                 let scale: CGFloat
                 let isMoving: Bool
                 let isFading: Bool
+                // 제로 dash 출발/도착 구분과 구간 진행도.
+                let dashArrival: Bool?
+                let dashProgress: Double
                 let walkTime: Double?
                 // 파티 멤버 간격 비율. 끊긴 구간에서도
                 // 제자리라 간격을 줄이지 않는다.
@@ -15452,12 +15622,33 @@ struct BoardView: View {
                     var pawnScale: CGFloat = 1
                     var isMoving = false
                     var isFading = false
+                    var dashArrival: Bool? = nil
+                    var dashProgress: Double = 0
                     var walkTime: Double? = nil
                     let memberSpread: CGFloat = 1
                     if let segment = activeSegment, segment.key == key {
                         isMoving = true
                         isFading = segment.fade
                         let raw = segment.progress(at: now)
+                        // 끊긴 구간 페이드는 사라짐
+                        // 0~0.30, 빈 구간 0.30~0.70,
+                        // 나타남 0.70~1.0이다. 제로 dash는
+                        // 출발 구간에서 44~48, 도착
+                        // 구간에서 46~48을 재생한다.
+                        if segment.fade {
+                            if raw < 0.30 {
+                                dashArrival = false
+                                dashProgress =
+                                    Double(raw) / 0.30
+                            } else if raw >= 0.70 {
+                                dashArrival = true
+                                dashProgress =
+                                    (Double(raw) - 0.70) / 0.30
+                            } else {
+                                dashArrival = true
+                                dashProgress = 0
+                            }
+                        }
                         // 연속 걷기/끊긴 구간 페이드 이동 상태다.
                         let state = segment.moveState(
                             progress: raw)
@@ -15498,6 +15689,8 @@ struct BoardView: View {
                         displayRef: displayRef, center: center,
                         opacity: opacity, scale: pawnScale,
                         isMoving: isMoving, isFading: isFading,
+                        dashArrival: dashArrival,
+                        dashProgress: dashProgress,
                         walkTime: walkTime,
                         memberSpread: memberSpread,
                         footY: center.y))
@@ -15620,7 +15813,10 @@ struct BoardView: View {
                     let selection = pawnFrameSelection(
                         leader: member, key: pawn.key,
                         isMoving: pawn.isMoving,
-                        isFading: pawn.isFading, now: now,
+                        isFading: pawn.isFading,
+                        dashArrival: pawn.dashArrival,
+                        dashProgress: pawn.dashProgress,
+                        now: now,
                         walkTime: pawn.walkTime,
                         defaultFacing: nodeFacing(
                             pawn.displayRef) ?? 2,

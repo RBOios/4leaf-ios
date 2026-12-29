@@ -187,10 +187,10 @@ def main():
     pak_path = next((c for c in pak_candidates if c.exists()), None)
     assert pak_path is not None, f"dice.pak 없음: {pak_candidates}"
     items = read_4lpk(pak_path)
-    assert len(items) == 1101, len(items)
-    assert pak_path.stat().st_size == 42_990_617
+    assert len(items) == 1102, len(items)
+    assert pak_path.stat().st_size == 43_027_574
     digest = hashlib.md5(pak_path.read_bytes()).hexdigest()
-    assert digest == "6b121968d91319e967f3b15415415fdf", digest
+    assert digest == "2281772d78a5cc37cd470fb1d7f7d836", digest
     print("test_audit_52_64: 전부 통과")
 
 

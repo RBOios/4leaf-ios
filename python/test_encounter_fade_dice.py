@@ -406,12 +406,12 @@ def test_swift_source():
     # 구분, 치비 아바타/페이드/주사위 낙하 연결 확인.
     assert "IMG/eventRoll1.spr" in swift
     assert "objectFrame(objectID: 1177" in swift
-    assert "RollButtonImage(kind: .map" in swift
-    assert "RollButtonImage(kind: .battle" in swift
+    assert "kind: .map," in swift
+    assert "kind: .battle," in swift
     # 굴릴 수 있을 때 ROLL이 원본 16틱 왕복으로
     # 움직인다(맵 OBS 1177 표 0→7→7→0). 고정 프레임
     # 으로 두면 턴이 와도 버튼이 안 움직인다.
-    assert "RollButtonImage(kind: .map, animated: canRoll)" in swift
+    assert "animated: canRoll && !reduceMotion" in swift
     assert "frameIndex(tick: tick)" in swift
     assert "return step < 8 ? step : 15 - step" in swift
     assert "IMG/roll.spr" not in swift
