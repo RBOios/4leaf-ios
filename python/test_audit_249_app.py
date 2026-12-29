@@ -40,9 +40,11 @@ CHECKS = [
     ("result-winrate", APP, ".offset(x: 202, y: rowY - 83)"),
     ("result-total", APP, "resultRowCount"),
     ("result-overlay-frame", APP, "height: 533 * overlayScale"),
-    # 사용자 요청: 제로 dash 출발/도착
+    # 사용자 요청: 제로 dash 출발 한 번/도착 반복
     ("dash-arrival", APP, "dashArrival"),
-    ("dash-tick", APP, "dashTick = 4 + min(5, Int(progress * 6))"),
+    ("dash-tick", APP,
+     "dashTick = 4 + Int(max(0, dashProgress) * 6) % 6"),
+    ("dash-arrival-elapsed", APP, "let arrivalElapsed = max("),
     # 사용자 요청: 제로 승리 소리 319
     ("win-sound-app", APP, "store.audio.playSoundID(319)"),
     ("win-sound-tool", ADD_ZERO, "WIN_SOUND_ID = 319"),

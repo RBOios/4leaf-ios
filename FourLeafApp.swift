@@ -14875,8 +14875,11 @@ struct BoardView: View {
         isFading: Bool = false,
         // 제로 dash 구간 구분. nil이면 dash가 아니고,
         // false는 출발(dash_44~48), true는 도착
-        // (dash_46~48)이다. dashProgress는 그 구간
-        // 안의 진행도 0~1이다(2026-12-29 사용자 지시).
+        // (dash_46~48)이다. dashProgress는 출발이면
+        // 구간 안 진행도 0~1, 도착이면 도착 구간
+        // 길이를 1로 본 경과 비율이라 정지 구간까지
+        // 이어지면 1을 넘어 반복 횟수를 센다
+        // (2026-12-29 사용자 지시).
         dashArrival: Bool? = nil,
         dashProgress: Double = 0, now: Date,
         walkTime: Double? = nil, defaultFacing: Int = 2,
@@ -14909,19 +14912,21 @@ struct BoardView: View {
         // 제로(CHR 514)는 끊긴 발판에서 사라지고 다음
         // 발판에서 나타날 때 dash 슬롯 17을 쓴다
         // (2026-12-27 사용자 지정). 소리 318은 구간
-        // 시작 때 재생한다. 출발은 dash_44~48 전부,
-        // 도착은 dash_46~48만 재생한다. 슬롯 17은
-        // 5장 각 2틱이라 출발 틱 0~9, 도착 틱 4~9다
-        // (2026-12-29 사용자 지시). 절대 시각 반복이
-        // 아니라 구간 진행도에 맞춰 한 번만 재생한다.
+        // 시작 때 재생한다. 출발은 dash_44~48 전부를
+        // 한 번, 도착은 dash_46~48만 도착 발판에서
+        // 반복 재생한다. 슬롯 17은 5장 각 2틱이라
+        // 출발 틱 0~9, 도착 틱 4~9를 순환한다
+        // (2026-12-29 사용자 지시). 도착 반복은
+        // 나타남 구간과 그 뒤 정지 구간까지 이어지고,
+        // 다음 이동이 시작되면 구간이 끝나 멈춘다.
         if isFading, leader.id == 514,
            animations.indices.contains(17),
            animations[17].isUsable {
-            let progress = min(1, max(0, dashProgress))
             let dashTick: Int
             if dashArrival == true {
-                dashTick = 4 + min(5, Int(progress * 6))
+                dashTick = 4 + Int(max(0, dashProgress) * 6) % 6
             } else {
+                let progress = min(1, max(0, dashProgress))
                 dashTick = min(9, Int(progress * 10))
             }
             if let step = animations[17].step(
@@ -15632,18 +15637,32 @@ struct BoardView: View {
                         let raw = segment.progress(at: now)
                         // 끊긴 구간 페이드는 사라짐
                         // 0~0.30, 빈 구간 0.30~0.70,
-                        // 나타남 0.70~1.0이다. 제로 dash는
-                        // 출발 구간에서 44~48, 도착
-                        // 구간에서 46~48을 재생한다.
+                        // 나타남 0.70~1.0이다. 큰 페이드는
+                        // 나타남이 0.75~1.0이다. 제로 dash는
+                        // 출발 구간에서 44~48을 한 번, 도착
+                        // 발판에서 46~48을 반복 재생한다.
+                        // 도착 진행도는 구간 종료 뒤 정지
+                        // 구간에서도 실제 경과 시간으로
+                        // 이어져 1을 넘을 수 있다.
                         if segment.fade {
+                            let arrivalStart =
+                                segment.bigFade ? 0.75 : 0.70
                             if raw < 0.30 {
                                 dashArrival = false
                                 dashProgress =
                                     Double(raw) / 0.30
-                            } else if raw >= 0.70 {
+                            } else if Double(raw) >= arrivalStart {
                                 dashArrival = true
-                                dashProgress =
-                                    (Double(raw) - 0.70) / 0.30
+                                let arrivalElapsed = max(
+                                    0, now.timeIntervalSince(
+                                        segment.start)
+                                        - segment.duration
+                                            * arrivalStart)
+                                dashProgress = segment.duration > 0
+                                    ? arrivalElapsed
+                                        / (segment.duration
+                                            * (1 - arrivalStart))
+                                    : 0
                             } else {
                                 dashArrival = true
                                 dashProgress = 0
