@@ -1367,7 +1367,8 @@ def test_chroma_argument_compiles():
     assert app is not None
     assert "enum DiceChromaKey" in app
     for case in ("case green", "case red",
-                 "case purple"):
+                 "case purple", "case waitRoomBadge",
+                 "case statsIcon"):
         assert case in app
     assert "var chroma: DiceChromaKey? = nil" in app
     assert "brownChromaKey" not in app
@@ -1384,7 +1385,8 @@ def test_chroma_argument_compiles():
         line for line in app.splitlines()
         if not line.strip().startswith("//"))
     used = set(re.findall(r"chroma:\s*\.(\w+)", code))
-    assert used <= {"green", "red", "purple", "brown"}, used
+    assert used <= {"green", "red", "purple", "brown",
+                    "waitRoomBadge", "statsIcon"}, used
     assert "빌드 #76 오류 수정본 표식" in app
 
 
