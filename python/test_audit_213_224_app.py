@@ -120,7 +120,7 @@ def main():
         'Text("체스맨정보")', ".frame(width: 96, height: 28)",
         'Text("ABILITY")', ".frame(width: 92, height: 16)",
         # 순위 이름 15/0.85·폭 175 그대로
-        ".frame(width: 175,",
+        ".frame(width: 100,",
         # PLAYER 머리글 13.5·높이 15, 행 14·높이 16 그대로
         ".font(.system(size: 13.5, weight: .bold))",
         ".frame(height: 15)",

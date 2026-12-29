@@ -59,17 +59,21 @@ win은 머리카락이 오른쪽에 있고 몸이 왼쪽/뒤를 향해
      2타 7~12, 3타 13~25, sheathe 26~31, 총 34틱)
   13 선행 normal 5장 + 작은 빛 1099 변이 1
   14~16 어빌리티/승리 win 7장(각 4틱, 총 28틱)
+      슬롯 14·16은 r22_06 시작(20틱)에 승리 소리 319
+      (어빌리티 슬롯 15에는 넣지 않는다)
   17 dash 5장(각 2틱, 총 10틱) + 소리 318
 
 소리:
   SND/315.snd  1&2 attack.wav(1타·2타 보이스)
   SND/316.snd  3 attack.wav(3타 보이스)
-  SND/317.snd  attack_effect.wav(3타 칼)
+  SND/317.snd  attack_effect.wav(1·2·3타 칼)
   SND/318.snd  dash.wav
+  SND/319.snd  KIME.WAV(승리 포즈 r22_06~07, 엄지척)
 공격 슬롯 배치는 보이스를 각 타 시작 프레임
-(0·7·13번, 틱 0·7·13)에, 3타 칼 소리는 큰
+(0·7·13번, 틱 0·7·13)에 둔다. 칼 소리는
+1·2타 보이스와 같은 틱(0·7)에, 3타는 큰
 초승달 궤적이 실제로 뻗는 16번 프레임 시작
-(틱 16)에 둔다. 소리 레코드 길이는 실제 WAV
+(틱 16)에 둔다(2026-12-27 사용자 지시). 소리 레코드 길이는 실제 WAV
 길이를 30fps 틱으로 올림한 값이다.
 
 dash: 표준 슬롯 0~16 뒤 슬롯 17에 dash 5장
@@ -84,8 +88,9 @@ dash: 표준 슬롯 0~16 뒤 슬롯 17에 dash 5장
   CHM2X/chm_514.png     초상 2배본
   SND/315.snd           1타·2타 보이스
   SND/316.snd           3타 보이스
-  SND/317.snd           3타 칼 효과음
+  SND/317.snd           1·2·3타 칼 효과음
   SND/318.snd           dash 효과음
+  SND/319.snd           승리 포즈 효과음(KIME.WAV 변환본)
 """
 import argparse
 import csv
@@ -95,6 +100,7 @@ import json
 import math
 import struct
 import sys
+import wave
 import zipfile
 from pathlib import Path
 
@@ -139,11 +145,16 @@ VOICE_12_SOUND = 315
 VOICE_3_SOUND = 316
 ATTACK_EFFECT_SOUND = 317
 DASH_SOUND_ID = 318
+WIN_SOUND_ID = 319
 SOUND_SPECS = {
     VOICE_12_SOUND: (4820, 11025),
     VOICE_3_SOUND: (9972, 11025),
     ATTACK_EFFECT_SOUND: (25330, 22050),
     DASH_SOUND_ID: (37090, 16000),
+    # KIME.WAV(스테레오 8비트 22050Hz 29668샘플)를
+    # 모노 16비트로 변환한 크기다. 헤더 44바이트 +
+    # 29668*2바이트.
+    WIN_SOUND_ID: (59380, 22050),
 }
 # WAV 실제 길이를 30fps 틱으로 올림한 레코드 길이.
 SOUND_TICKS = {
@@ -151,7 +162,13 @@ SOUND_TICKS = {
     VOICE_3_SOUND: 13,    # 4704/11025초 = 0.427초
     ATTACK_EFFECT_SOUND: 18,  # 12628/22050초 = 0.573초
     DASH_SOUND_ID: 35,    # 18508/16000초 = 1.157초
+    WIN_SOUND_ID: 41,     # 29668/22050초 = 1.345초
 }
+# 승리 포즈 r22_06은 win 7장 각 4틱 중 여섯째라
+# 시작 틱이 20이다. 소리는 그때 한 번만 낸다.
+WIN_SOUND_TICK = 20
+WIN_SOUNDS = [(WIN_SOUND_TICK, SOUND_TICKS[WIN_SOUND_ID],
+               WIN_SOUND_ID)]
 
 NORMAL_KEYS = [f"normal/r02_0{i}" for i in range(5, 10)]
 MOVE_KEYS = ([f"move/r05_0{i}" for i in range(3, 9)]
@@ -221,17 +238,26 @@ assert [ATTACK_START_TICKS[i]
 # 3타 칼 소리는 큰 궤적이 뻗는 16번 프레임 시작이다.
 ATTACK_EFFECT_TICK = ATTACK_START_TICKS[16]
 assert ATTACK_EFFECT_TICK == 16
+# 칼 소리는 1·2타 보이스와 같은 틱에, 3타는
+# ATTACK_EFFECT_TICK(16틱)에 둔다.
 ATTACK_SOUNDS = [
     (ATTACK_START_TICKS[0], SOUND_TICKS[VOICE_12_SOUND],
      VOICE_12_SOUND),
+    (ATTACK_START_TICKS[0],
+     SOUND_TICKS[ATTACK_EFFECT_SOUND],
+     ATTACK_EFFECT_SOUND),
     (ATTACK_START_TICKS[7], SOUND_TICKS[VOICE_12_SOUND],
      VOICE_12_SOUND),
+    (ATTACK_START_TICKS[7],
+     SOUND_TICKS[ATTACK_EFFECT_SOUND],
+     ATTACK_EFFECT_SOUND),
     (ATTACK_START_TICKS[13], SOUND_TICKS[VOICE_3_SOUND],
      VOICE_3_SOUND),
     (ATTACK_EFFECT_TICK, SOUND_TICKS[ATTACK_EFFECT_SOUND],
      ATTACK_EFFECT_SOUND),
 ]
-assert ATTACK_SOUNDS == [(0, 6, 315), (7, 6, 315),
+assert ATTACK_SOUNDS == [(0, 6, 315), (0, 18, 317),
+                         (7, 6, 315), (7, 18, 317),
                          (13, 13, 316), (16, 18, 317)]
 
 # dash frames.csv 규격. OBS 슬롯 17에 넣는다.
@@ -274,9 +300,9 @@ SLOTS = [
      [], ATTACK_SOUNDS),
     ([(key, tick) for key, tick in zip(NORMAL_KEYS, NORMAL_TICKS)],
      [(3, 10, 1099, 1, -18, -54)], []),
+    ([(key, 4) for key in WIN_KEYS], [], WIN_SOUNDS),
     ([(key, 4) for key in WIN_KEYS], [], []),
-    ([(key, 4) for key in WIN_KEYS], [], []),
-    ([(key, 4) for key in WIN_KEYS], [], []),
+    ([(key, 4) for key in WIN_KEYS], [], WIN_SOUNDS),
     ([(key, tick) for key, tick in zip(DASH_KEYS, DASH_TICKS)],
      [], [(0, SOUND_TICKS[DASH_SOUND_ID], DASH_SOUND_ID)]),
 ]
@@ -331,6 +357,53 @@ def validate_wav(data, label, sound_id):
     assert math.ceil(samples * 30 / rate) \
         == SOUND_TICKS[sound_id], (label, samples, rate)
     return data
+
+
+def build_win_sound(data, attack_data):
+    """KIME.WAV를 모노 16비트로 바꾸고 칼 소리 크기에 맞춘다.
+
+    원본은 스테레오 8비트 22050Hz다. 두 채널을 평균해
+    모노로 만들고, RMS가 제로 칼 효과음(SND/317)과
+    같아지게 게인을 건다(2026-12-29 사용자 지시:
+    사운드가 너무 클지 모르니 칼 효과음 크기에 맞춤).
+    피크가 0.97을 넘으면 그만큼만 더 줄인다.
+    """
+    with wave.open(io.BytesIO(data)) as source:
+        assert (source.getnchannels(), source.getsampwidth(),
+                source.getframerate()) == (2, 1, 22050), \
+            source.getparams()
+        frames = source.readframes(source.getnframes())
+        assert source.getnframes() == 29668
+    mono = [((frames[i] - 128) + (frames[i + 1] - 128))
+            / 256.0 for i in range(0, len(frames), 2)]
+    with wave.open(io.BytesIO(attack_data)) as attack:
+        assert (attack.getnchannels(),
+                attack.getsampwidth()) == (1, 2)
+        attack_frames = attack.readframes(
+            attack.getnframes())
+    attack_samples = struct.unpack(
+        f"<{len(attack_frames) // 2}h", attack_frames)
+    def rms(values):
+        return math.sqrt(
+            sum(v * v for v in values) / len(values))
+    gain = (rms(attack_samples) / 32768.0) / rms(mono)
+    peak = max(abs(v) for v in mono) * gain
+    if peak > 0.97:
+        gain *= 0.97 / peak
+    pcm = struct.pack(
+        f"<{len(mono)}h",
+        *[max(-32768, min(32767, round(v * gain * 32768)))
+          for v in mono])
+    out = io.BytesIO()
+    with wave.open(out, "wb") as target:
+        target.setnchannels(1)
+        target.setsampwidth(2)
+        target.setframerate(22050)
+        target.writeframes(pcm)
+    converted = out.getvalue()
+    # 변환본 규격(크기·레이트·틱)을 고정한다.
+    validate_wav(converted, "SND/319.snd", WIN_SOUND_ID)
+    return converted
 
 
 def load_zip(zip_path):
@@ -392,7 +465,7 @@ def load_zip(zip_path):
         assert seen == expected_entries, \
             sorted(seen ^ expected_entries)
     assert set(frames) == set(ALL_KEYS)
-    assert set(sounds) == set(SOUND_SPECS)
+    assert set(sounds) == set(SOUND_SPECS) - {WIN_SOUND_ID}
     for key, image in frames.items():
         bbox = image.getchannel("A").getbbox()
         assert bbox is not None, key
@@ -698,6 +771,8 @@ def main():
     parser.add_argument("--attack-effect",
                         help="attack_effect.wav 경로")
     parser.add_argument("--dash-sound", help="dash.wav 경로")
+    parser.add_argument("--win-sound",
+                        help="KIME.WAV 경로(승리 포즈 소리)")
     parser.add_argument("--portrait", help="초상 원본 경로")
     parser.add_argument("--portrait2x", help="초상 2배본 경로")
     parser.add_argument("--pak", required=True)
@@ -727,6 +802,11 @@ def main():
             "custom/zero/dash.wav",
             "games/4leaf/ios-port/custom/zero/dash.wav",
             "user/files/dash.wav")
+    win_sound_path = Path(args.win_sound) \
+        if args.win_sound else find_custom_file(
+            "custom/zero/KIME.WAV",
+            "games/4leaf/ios-port/custom/zero/KIME.WAV",
+            "user/files/KIME.WAV")
     # 초상 기본 입력은 전용 파일만 쓴다. 일반 이름
     # normal.png는 media_library의 준 파일로 한정한다.
     portrait_path = Path(args.portrait) if args.portrait \
@@ -740,7 +820,8 @@ def main():
             "custom/zero/portrait-2x.png",
             "games/4leaf/ios-port/custom/zero/portrait-2x.png",
             "user/media_library/image/2x-c68ceca9.png")
-    input_paths = [zip_path, portrait_path, portrait2x_path]
+    input_paths = [zip_path, portrait_path, portrait2x_path,
+                   win_sound_path]
     input_paths += [path for path in
                     (attack_effect_path, dash_sound_path)
                     if path is not None]
@@ -777,6 +858,10 @@ def main():
         assert data == sounds[sound_id], \
             f"{path}가 zero.zip 안 복사본과 다름"
         sounds[sound_id] = data
+    # 승리 소리는 칼 효과음 크기에 맞춰 변환해 넣는다.
+    sounds[WIN_SOUND_ID] = build_win_sound(
+        Path(win_sound_path).read_bytes(),
+        sounds[ATTACK_EFFECT_SOUND])
     obs, frame_count, color_count = build_obs(frames)
     items = read_4lpk(Path(args.pak))
     items[f"CHR/{CHAR_ID:04d}.chr"] = build_chr(items)
@@ -820,6 +905,9 @@ def main():
     print(f"dash: slot {DASH_SLOT}, frames {len(dash_frames)} "
           f"x {DASH_TICKS} ticks, sound {DASH_SOUND_ID} "
           f"({SOUND_TICKS[DASH_SOUND_ID]} ticks, SND only)")
+    print(f"win sound: {WIN_SOUND_ID} at tick "
+          f"{WIN_SOUND_TICK} (slots 14/16, "
+          f"{SOUND_TICKS[WIN_SOUND_ID]} ticks)")
     return 0
 
 

@@ -49,7 +49,7 @@ def main():
     assert "pawnLastHorizontalIsLeft[key] = moveDX < 0" in app
     assert "let idleFlip = !isMoving && leader.id == 514" in app
     assert "(pawnLastHorizontalIsLeft[key] ?? false)" in app
-    assert app.count("pawnLastHorizontalIsLeft = [:]") == 3
+    assert app.count("pawnLastHorizontalIsLeft = [:]") == 2
     # 강조·dash 반환은 idleFlip이 아닌 기존 flip을 쓴다.
     assert "return (step.frame, step.sprite, flip,\n" \
         "                        animations[17].effects," in app
@@ -78,9 +78,9 @@ def main():
         return 0
     from PIL import Image
     items = read_4lpk(pak_path)
-    assert len(items) == 1101, len(items)
+    assert len(items) == 1102, len(items)
     digest = hashlib.md5(pak_path.read_bytes()).hexdigest()
-    assert digest == "6b121968d91319e967f3b15415415fdf", digest
+    assert digest == "2281772d78a5cc37cd470fb1d7f7d836", digest
 
     chr_data = items["CHR/0514.chr"]
     assert chr_data[196:260].split(b"\0")[0].decode("cp949") \
@@ -125,8 +125,21 @@ def main():
     dash_sounds = [(r[0], r[1], r[3])
                    for r in animations[17].records if r[2] == 1]
     assert dash_sounds == [(0, 35, 318)], dash_sounds
-    for sound_id in (315, 316, 317, 318):
+    for sound_id in (315, 316, 317, 318, 319):
         assert f"SND/{sound_id}.snd" in items
+    # 승리 소리 319는 r22_06 시작(20틱)에 슬롯 14·16에만
+    # 있고 어빌리티 슬롯 15에는 없다.
+    for slot in (14, 16):
+        win_sounds = [(r[0], r[1], r[3])
+                      for r in animations[slot].records
+                      if r[2] == 1]
+        assert win_sounds == [(20, 41, 319)], (slot, win_sounds)
+    assert not [r for r in animations[15].records
+                if r[2] == 1]
+    # dash 출발 44~48 / 도착 46~48 구분이 앱에 있다.
+    assert "dashArrival" in app
+    assert "dashTick = 4 + min(5, Int(progress * 6))" in app
+    assert "store.audio.playSoundID(319)" in app
 
     portrait = Image.open(io.BytesIO(items["CardData/chm_514.gif"]))
     assert portrait.size == (56, 69), portrait.size

@@ -85,7 +85,7 @@ def main():
         ".frame(width: 84 * phoneUIScale,",
         ".frame(width: 88 * phoneUIScale,",
         # 결과: 완주 14/0.8·폭 95, 기록 없음 14.5
-        ".frame(width: 95,",
+        ".frame(width: 85,",
         ".font(.system(size: 14.5,",
         # 볼륨 라벨 틀 92·최소 배율 0.85
         ".frame(width: 92, alignment: .leading)",
