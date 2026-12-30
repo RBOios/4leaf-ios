@@ -5486,6 +5486,8 @@ struct RoomLobbyView: View {
                         RoomStepper(value: playerCountBinding,
                                     range: 2...8,
                                     label: "전체 인원")
+                            .accessibilityValue(
+                                "\(settings.playerCount)명")
                             .frame(width: 118, alignment: .leading)
                     } else if session.role == .none {
                         TextField("내 이름", text: $deviceName)
@@ -5502,6 +5504,8 @@ struct RoomLobbyView: View {
                             value: humanCountBinding,
                             range: 2...max(2, settings.playerCount),
                             label: "사람 수")
+                            .accessibilityValue(
+                                "\(settings.humanCount)명")
                             .frame(width: 118, alignment: .leading)
                     }
                 }
@@ -6148,7 +6152,12 @@ struct RoomLobbyView: View {
                 ZStack {
                     // 원본 대기실 색 배지(D1WaitRoom.gif).
                     PlayerBadgeImage(slot: slot)
-                    if store.uiFrame(entry: "IMG/avatar.spr",
+                    if store.uiImage(
+                        entry: "Gif/D1WaitRoom.gif",
+                        crop: PlayerBadgeImage.cropRect(
+                            slot: slot),
+                        chromaKey: .waitRoomBadge) == nil,
+                       store.uiFrame(entry: "IMG/avatar.spr",
                                      frame: slot) == nil {
                         Text("\(slot + 1)P")
                             .font(.system(size: 11, weight: .heavy))

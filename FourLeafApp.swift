@@ -9637,6 +9637,11 @@ struct BoardView: View {
                                               weight: .bold))
                                 .foregroundStyle(.white)
                                 .monospacedDigit()
+                                .accessibilityLabel(
+                                    "총 플레이 시간 "
+                                    + "\(seconds / 3600)시간 "
+                                    + "\(seconds / 60 % 60)분 "
+                                    + "\(seconds % 60)초")
                                 // #9 그림의 콜론 자리
                                 // (원점 기준 x 31~42,
                                 // 71~82)에 숫자를 맞춘다.
@@ -16897,7 +16902,10 @@ struct RoomSegmented<Value: Hashable>: View {
                             RoundedRectangle(cornerRadius: 6)
                                 .fill(selection == option.value
                                       ? DiceTheme.pink
-                                          .opacity(0.75)
+                                          // 흰 글자 대비
+                                          // 4.5:1 이상
+                                          // (250회차 3번).
+                                          .opacity(0.65)
                                       : DiceTheme.panelDark
                                           .opacity(0.85)))
                         .contentShape(Rectangle())
@@ -17141,7 +17149,7 @@ struct ChessmanTableHeader: View {
             headerIcon(cropX: 83, fallback: "shield",
                        label: "방어",
                        width: layout.columnWidths[5], sort: .defense)
-            headerIcon(cropX: 110,
+            headerIcon(cropX: 110, cropWidth: 26,
                        fallback: "brain.head.profile",
                        label: "지력",
                        width: layout.columnWidths[6],
@@ -17190,7 +17198,9 @@ struct ChessmanTableHeader: View {
     }
 
     @ViewBuilder
-    private func headerIcon(cropX: CGFloat, fallback: String,
+    private func headerIcon(cropX: CGFloat,
+                            cropWidth: CGFloat = 27,
+                            fallback: String,
                             label: String,
                             width: CGFloat,
                             sort: PartySelectionView.SortOrder)
@@ -17201,8 +17211,10 @@ struct ChessmanTableHeader: View {
         // 원본 stats.bmp 아이콘을 쓰고, 정렬 중이면
         // 분홍 바탕으로 표시한다. 자원이 없으면
         // 기존 SF 심볼로 폴백한다.
+        // 지력 칸은 너비 26이라 게이지 x136에
+        // 닿지 않는다(250회차 2번).
         let crop = CGRect(x: cropX, y: 4,
-                          width: 27, height: 28)
+                          width: cropWidth, height: 28)
         let image = Group {
             if headerStore.uiImage(
                 entry: "IMG/stats.bmp", crop: crop,
@@ -17852,7 +17864,12 @@ struct PartySelectionView: View {
                 ZStack {
                     // 원본 대기실 색 배지(D1WaitRoom.gif).
                     PlayerBadgeImage(slot: slot)
-                    if store.uiFrame(entry: "IMG/avatar.spr",
+                    if store.uiImage(
+                        entry: "Gif/D1WaitRoom.gif",
+                        crop: PlayerBadgeImage.cropRect(
+                            slot: slot),
+                        chromaKey: .waitRoomBadge) == nil,
+                       store.uiFrame(entry: "IMG/avatar.spr",
                                      frame: slot) == nil {
                         Text("\(slot + 1)P")
                             // 아바타 대체 글자를 키운다(222회차 18번).

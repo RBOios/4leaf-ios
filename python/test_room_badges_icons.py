@@ -59,7 +59,8 @@ for marker in (
     "headerIcon(cropX: 83,",
     "headerIcon(cropX: 110,",
     "CGRect(x: cropX, y: 4,",
-    "width: 27, height: 28)",
+    "width: cropWidth, height: 28)",
+    "headerIcon(cropX: 110, cropWidth: 26,",
 ):
     check(f"icon marker {marker!r}", marker in APP)
 # SF 심볼은 폴백으로만 남는다.
