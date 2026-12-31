@@ -12855,13 +12855,17 @@ struct BoardView: View {
             // 1.1배라 보드 높이가 418에서 395.3으로
             // 줄어든다. 원본 전투 좌표를 그대로 쓰면
             // 2줄 주사위 아래쪽(원본 y 402)과 전투
-            // ROLL(중심 y 384, 확대 높이 70)이 하단
-            // 패널 뒤로 잘린다(2026-12-24 실기기 사진).
+            // ROLL(중심 y 384)이 하단 패널 뒤로
+            // 잘린다(2026-12-24 실기기 사진).
             // 체스맨·대좌·주사위 크기는 그대로 두고
             // 스마트폰에서만 머리글/아래 연출/ROLL을
-            // 나눠 위로 올린다. 주사위 아래변은 y 367,
-            // ROLL 아래변은 y 372라 하단 창까지 각각
-            // 약 28·23 여백이 남는다(2026-12-25 사진에서
+            // 나눠 위로 올린다. 폰 전투 ROLL 이미지는
+            // 태블릿과 같은 96x56(배율 1)으로 줄이고
+            // 중심을 8 내려 y 345에 둔다(2026-12-31
+            // 폰 사진: 1.25배 ROLL이 VS 쪽 주사위에
+            // 닿아 보였다). 주사위 아래변은 y 367,
+            // ROLL 아래변은 y 373이라 하단 창까지 각각
+            // 약 28·22 여백이 남는다(2026-12-25 사진에서
             // ROLL 잘림·주사위 닿음 지적 뒤 하단 창
             // 높이를 낮춘 값이다). 태블릿은 보드 높이
             // 418에 ROLL 아래변 412라 여백이 6뿐이라
@@ -12877,7 +12881,7 @@ struct BoardView: View {
             let battleLowerYOffset: CGFloat =
                 phoneUIScale > 1 ? -35 : -20
             let battleRollYOffset: CGFloat =
-                phoneUIScale > 1 ? -47 : -14
+                phoneUIScale > 1 ? -39 : -14
             let battleRollDieYOffset: CGFloat =
                 phoneUIScale > 1 ? -49 : -14
             ZStack {
@@ -14257,11 +14261,12 @@ struct BoardView: View {
             // 비활성 때 모두 색이 그대로다. 눌림 축소도,
             // 투명도 감소도, 기본 버튼 스타일의 눌림 흐림도
             // 적용하지 않는다. 입력만 막는다.
+            // 폰에서도 태블릿과 같은 96x56으로 그린다
+            // (phoneUIScale 확대 없음, 맵 ROLL은 그대로).
             RollButtonImage(
                 kind: .battle,
                 animated: canRoll && !reduceMotion,
                 frameInterval: rollBannerFrameInterval)
-                .scaleEffect(phoneUIScale)
         }
         .buttonStyle(UndimmedButtonStyle())
         .hoverEffect(.highlight)
