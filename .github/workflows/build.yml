@@ -70,6 +70,7 @@ jobs:
             python/test_audit_249_app.py \
             python/test_room_badges_icons.py \
             python/test_audit_250_app.py \
+            python/test_audit_251_app.py \
             python/test_bgm_custom.py; do
             echo "== $t"
             python3 "$t"
