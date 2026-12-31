@@ -607,7 +607,8 @@ def test_battle_facing():
         # 바 30을 뺀 보드 기준이다. BATTLE 55, 합계
         # 110, 체스맨/대좌 247/292, ROLL 384다.
         # 스마트폰은 머리글 -20, 아래 연출 -35,
-        # ROLL -47, ROLL 위 주사위 -49로 올려 하단
+        # ROLL -39(96x56으로 줄여 8 내림), ROLL 위
+        # 주사위 -49로 올려 하단
         # 패널에 가리지 않게 한다. 태블릿은 ROLL 위
         # 주사위가 VS에 닿지 않게 머리글 -16, 아래
         # 연출 -20, ROLL과 그 위 주사위 -14로 올려
@@ -739,8 +740,10 @@ def test_win_lose_above_head_and_party_layout():
         "// MARK: 카메라")[0]
     assert ".opacity" not in roll
     assert "0.45" not in roll
-    # 스마트폰 UI 확대(phoneUIScale)만 허용하고 눌림 축소는 없다.
-    assert ".scaleEffect(phoneUIScale)" in roll
+    # 폰 전투 ROLL은 태블릿과 같은 96x56이라
+    # phoneUIScale 확대가 없고 눌림 축소도 없다.
+    assert ".scaleEffect(phoneUIScale)" not in roll
+    assert ".scaleEffect" not in roll
     assert ".buttonStyle(.plain)" not in roll
     assert ".disabled" not in roll
     assert ".buttonStyle(UndimmedButtonStyle())" in roll
