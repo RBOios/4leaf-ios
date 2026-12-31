@@ -12867,11 +12867,15 @@ struct BoardView: View {
             // 418에 ROLL 아래변 412라 여백이 6뿐이라
             // (2026-12-31 아이패드 사진) ROLL과 그 위
             // 주사위만 14 올려 아래변 398, 여백 20을
-            // 둔다. 머리글·아래 연출은 원본 좌표다.
+            // 둔다. 태블릿에서는 ROLL 위 큰 주사위가
+            // VS에 닿아(2026-12-31 아이패드 사진)
+            // BATTLE·양쪽 합계는 16, 대좌·체스맨·
+            // 양쪽 주사위 등 아래 연출은 20 올려
+            // VS와 주사위 사이에 간격을 둔다.
             let battleHeaderYOffset: CGFloat =
-                phoneUIScale > 1 ? -20 : 0
+                phoneUIScale > 1 ? -20 : -16
             let battleLowerYOffset: CGFloat =
-                phoneUIScale > 1 ? -35 : 0
+                phoneUIScale > 1 ? -35 : -20
             let battleRollYOffset: CGFloat =
                 phoneUIScale > 1 ? -47 : -14
             let battleRollDieYOffset: CGFloat =

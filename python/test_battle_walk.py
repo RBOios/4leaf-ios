@@ -608,9 +608,10 @@ def test_battle_facing():
         # 110, 체스맨/대좌 247/292, ROLL 384다.
         # 스마트폰은 머리글 -20, 아래 연출 -35,
         # ROLL -47, ROLL 위 주사위 -49로 올려 하단
-        # 패널에 가리지 않게 한다. 태블릿은 머리글·
-        # 아래 연출 오프셋 0, ROLL과 그 위 주사위만
-        # -14로 올려 대화창과 여백 20을 둔다.
+        # 패널에 가리지 않게 한다. 태블릿은 ROLL 위
+        # 주사위가 VS에 닿지 않게 머리글 -16, 아래
+        # 연출 -20, ROLL과 그 위 주사위 -14로 올려
+        # VS 간격과 대화창 여백 20을 둔다.
         assert "y: 55 + battleHeaderYOffset" in swift
         assert "y: 110 + battleHeaderYOffset" in swift
         assert "y: 247 + battleLowerYOffset" in swift
