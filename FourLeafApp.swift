@@ -6429,6 +6429,9 @@ struct BoardView: View {
             // 풀어 두지 않는다.
             && !showingCards && !showingAbilities
             && !showingSettings
+            // 251-1: 방 나가기 확인 알림을 열어 둔
+            // 동안도 시트와 같이 자동 잠금을 푼다.
+            && !showingExitConfirm
     }
     private func updateIdleTimerDisabled() {
         UIApplication.shared.isIdleTimerDisabled =
@@ -6867,6 +6870,9 @@ struct BoardView: View {
             updateIdleTimerDisabled()
         }
         .onChange(of: showingSettings) { _ in
+            updateIdleTimerDisabled()
+        }
+        .onChange(of: showingExitConfirm) { _ in
             updateIdleTimerDisabled()
         }
         .onChange(of: engine == nil) { _ in
@@ -7983,6 +7989,9 @@ struct BoardView: View {
                         }
                         .pickerStyle(.segmented)
                         .frame(width: 92)
+                        // 251-4: 제목이 빈 피커라 용도를
+                        // 접근성 라벨로 알린다.
+                        .accessibilityLabel("채팅 대상")
                         TextField("채팅 입력", text: $gameChatText)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 12))
@@ -9117,7 +9126,7 @@ struct BoardView: View {
                         }
                     }
                 }
-                .offset(x: 27, y: 8)
+                .offset(x: 38, y: 8)
             }
         }
         .frame(width: 222, height: height)
@@ -9721,6 +9730,54 @@ struct BoardView: View {
             saveSlot: saveSlot, loadError: loadError, note: note)
     }
 
+    // 249-1/251-2: 제로가 든 말의 마지막 가로 방향만
+    // "플레이어:말" 키로 뽑는다. 이어하기 저장과 방
+    // 스냅샷이 같은 형식을 쓴다. 죽은 말 키는 남기지
+    // 않는다.
+    private func zeroLastHorizontalSnapshot(
+        engine: GameEngine) -> [String: Bool]? {
+        var facing: [String: Bool] = [:]
+        for player in engine.players {
+            for unit in player.units
+            where unit.members.contains(where: {
+                $0.id == 514
+            }) {
+                let key = PawnKey(player: player.id,
+                                  unitID: unit.id)
+                if let isLeft =
+                    pawnLastHorizontalIsLeft[key] {
+                    facing["\(player.id):\(unit.id)"] =
+                        isLeft
+                }
+            }
+        }
+        return facing.isEmpty ? nil : facing
+    }
+
+    // 실재하고 제로가 든 말 키만 받아들인다.
+    private func validatedZeroFacing(
+        _ raw: [String: Bool]?,
+        engine: GameEngine) -> [PawnKey: Bool] {
+        var restored: [PawnKey: Bool] = [:]
+        for (rawKey, isLeft) in raw ?? [:] {
+            let parts = rawKey.split(separator: ":")
+            guard parts.count == 2,
+                  let playerID = Int(parts[0]),
+                  let unitID = Int(parts[1]),
+                  engine.players.indices.contains(playerID),
+                  engine.players[playerID].units
+                      .contains(where: {
+                          $0.id == unitID
+                              && $0.members.contains(
+                                  where: { $0.id == 514 })
+                      })
+            else { continue }
+            restored[PawnKey(player: playerID,
+                             unitID: unitID)] = isLeft
+        }
+        return restored
+    }
+
     // 진행 중 게임을 슬롯에 자동 저장한다. 끝나면 슬롯을 비운다.
     private func persistSave() {
         guard !isRoomGame, let engine else { return }
@@ -9759,26 +9816,10 @@ struct BoardView: View {
         snapshot.avatarBaseIndex = min(
             max(0, snapshotAvatarBaseIndex ?? localAvatarIndex),
             ArchiveStore.avatarEntries.count - 1)
-        // 249-1: 제로가 든 말의 마지막 가로 방향만
-        // 슬롯에 함께 저장한다. 죽은 말 키는 남기지
-        // 않는다.
-        var zeroFacing: [String: Bool] = [:]
-        for player in engine.players {
-            for unit in player.units
-            where unit.members.contains(where: {
-                $0.id == 514
-            }) {
-                let key = PawnKey(player: player.id,
-                                  unitID: unit.id)
-                if let isLeft =
-                    pawnLastHorizontalIsLeft[key] {
-                    zeroFacing["\(player.id):\(unit.id)"] =
-                        isLeft
-                }
-            }
-        }
+        // 249-1: 제로 마지막 가로 방향을 슬롯에 함께
+        // 저장한다.
         snapshot.zeroLastHorizontalIsLeft =
-            zeroFacing.isEmpty ? nil : zeroFacing
+            zeroLastHorizontalSnapshot(engine: engine)
         // 기존 본 파일이 검증 실패 상태면 백업을
         // 덮지 않는다(128회차 4번).
         var rotateBackup = true
@@ -10535,7 +10576,11 @@ struct BoardView: View {
                   applyAuthoritative(action, broadcast: true)
             else {
                 if room.isHost, let engine {
-                    room.sendSnapshot(engine: engine, toSlot: 1)
+                    room.sendSnapshot(
+                        engine: engine, toSlot: 1,
+                        zeroLastHorizontalIsLeft:
+                            zeroLastHorizontalSnapshot(
+                                engine: engine))
                 }
                 processPendingRoomMessages()
                 return
@@ -10548,7 +10593,11 @@ struct BoardView: View {
                   applyAuthoritative(action, broadcast: true)
             else {
                 if room.isHost, let engine {
-                    room.sendSnapshot(engine: engine, toSlot: slot)
+                    room.sendSnapshot(
+                        engine: engine, toSlot: slot,
+                        zeroLastHorizontalIsLeft:
+                            zeroLastHorizontalSnapshot(
+                                engine: engine))
                 }
                 processPendingRoomMessages()
                 return
@@ -10575,11 +10624,15 @@ struct BoardView: View {
             if room.isHost, let engine {
                 room.sendSnapshot(
                     engine: engine,
-                    toSlot: room.nextSnapshotRequestSlot())
+                    toSlot: room.nextSnapshotRequestSlot(),
+                    zeroLastHorizontalIsLeft:
+                        zeroLastHorizontalSnapshot(
+                            engine: engine))
             }
             processPendingRoomMessages()
             return
-        case .snapshot(let seq, let snapshotEngine, _):
+        case .snapshot(let seq, let snapshotEngine, _,
+                       let zeroFacing):
             if !room.isHost {
                 pendingGuestAction = false
                 playbackTask?.cancel()
@@ -10597,6 +10650,15 @@ struct BoardView: View {
                 visibleEventLimit = nil
                 let engineBeforeSnapshot = engine
                 engine = snapshotEngine
+                // 251-2: 호스트가 실어 보낸 제로 방향으로
+                // 재입장 쪽 기본 자세도 맞춘다. 구버전
+                // 호스트(nil)면 지금 방향을 그대로 둔다.
+                if zeroFacing != nil {
+                    pawnLastHorizontalIsLeft =
+                        validatedZeroFacing(
+                            zeroFacing,
+                            engine: snapshotEngine)
+                }
                 GameLogStore.record(
                     "방 스냅샷 수신: seq=\(seq) "
                         + "체크섬 \(snapshotEngine.syncChecksum)")
@@ -12801,16 +12863,19 @@ struct BoardView: View {
             // ROLL 아래변은 y 372라 하단 창까지 각각
             // 약 28·23 여백이 남는다(2026-12-25 사진에서
             // ROLL 잘림·주사위 닿음 지적 뒤 하단 창
-            // 높이를 낮춘 값이다). 태블릿은 오프셋
-            // 0이라 원본 좌표 그대로다.
+            // 높이를 낮춘 값이다). 태블릿은 보드 높이
+            // 418에 ROLL 아래변 412라 여백이 6뿐이라
+            // (2026-12-31 아이패드 사진) ROLL과 그 위
+            // 주사위만 14 올려 아래변 398, 여백 20을
+            // 둔다. 머리글·아래 연출은 원본 좌표다.
             let battleHeaderYOffset: CGFloat =
                 phoneUIScale > 1 ? -20 : 0
             let battleLowerYOffset: CGFloat =
                 phoneUIScale > 1 ? -35 : 0
             let battleRollYOffset: CGFloat =
-                phoneUIScale > 1 ? -47 : 0
+                phoneUIScale > 1 ? -47 : -14
             let battleRollDieYOffset: CGFloat =
-                phoneUIScale > 1 ? -49 : 0
+                phoneUIScale > 1 ? -49 : -14
             ZStack {
                 // 배경 탭 건너뛰기는 두지 않는다. ROLL 탭이 배경
                 // 탭으로 함께 인식되면 빛/공격/주사위 연출이
@@ -14711,27 +14776,9 @@ struct BoardView: View {
         snapshot = restoringSuccessMasks(snapshot)
         // 249-1: 저장 당시 제로 방향을 복원한다.
         // 구버전 저장은 nil이라 오른쪽 기본이다.
-        // 실재하고 제로가 든 말 키만 받아들인다.
-        var restoredFacing: [PawnKey: Bool] = [:]
-        for (rawKey, isLeft) in
-            snapshot.zeroLastHorizontalIsLeft ?? [:] {
-            let parts = rawKey.split(separator: ":")
-            guard parts.count == 2,
-                  let playerID = Int(parts[0]),
-                  let unitID = Int(parts[1]),
-                  snapshot.engine.players.indices
-                      .contains(playerID),
-                  snapshot.engine.players[playerID].units
-                      .contains(where: {
-                          $0.id == unitID
-                              && $0.members.contains(
-                                  where: { $0.id == 514 })
-                      })
-            else { continue }
-            restoredFacing[PawnKey(player: playerID,
-                                   unitID: unitID)] = isLeft
-        }
-        pawnLastHorizontalIsLeft = restoredFacing
+        pawnLastHorizontalIsLeft = validatedZeroFacing(
+            snapshot.zeroLastHorizontalIsLeft,
+            engine: snapshot.engine)
         transferredJoinCandidateKeys = []
         // 238-1: 저장 당시 보드곡을 복원한다. 구버전
         // 저장은 nil이라 다음 재생 때 새로 고른다.

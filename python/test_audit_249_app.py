@@ -21,7 +21,7 @@ CHECKS = [
     # 249-1 제로 방향 저장/복원
     ("249-1", ENGINE, "zeroLastHorizontalIsLeft"),
     ("249-1b", APP, "snapshot.zeroLastHorizontalIsLeft ="),
-    ("249-1c", APP, "restoredFacing"),
+    ("249-1c", APP, "validatedZeroFacing("),
     # 249-2 ROLL·턴 배너 간격
     ("249-2", APP, "rollBannerFrameInterval"),
     ("249-2b", APP, "frameInterval: rollBannerFrameInterval"),

@@ -999,6 +999,13 @@ REQUIRED_IDENTITIES = {
     "Setup/Btn.gif": (23131, 0xBCF452FD),
     "Setup/Btn2.gif": (324, 0xFA026570),
     "Setup/ScrollBar.GIF": (1472, 0x75AE1150),
+    # 251회차 맞바꾸기 쌍(현재 pak 실측). 콤보박스
+    # 화살표와 팀/노멀 버튼 그림이 서로 바뀌어도
+    # 형식 검사를 통과하던 것을 막는다.
+    "Gif/D1CmbBtn.gif": (480, 0xEB474AC3),
+    "Gif/D1CmbBtn1.gif": (1525, 0xF64C1408),
+    "Gif/D1TeamBtn.gif": (1357, 0x67BB3EE2),
+    "Gif/D1NormalBtn.gif": (1758, 0xDA7AEB21),
 }
 # 233회차: 정체성 검사가 없던 자원 범주(CHR·CRD·
 # CardData·CHM2X·IMG·SND·SND3) 잔여 288항목의

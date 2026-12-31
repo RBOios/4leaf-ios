@@ -112,7 +112,9 @@ def main():
     assert "Text(roomStatusText)\n" in src
     room_status = src.split("Text(roomStatusText)", 1)[1][:200]
     assert ".font(.system(size: 11, weight: .bold))" in room_status
-    assert ".frame(width: 92)\n                        TextField(\"채팅 입력\"" in src
+    # 251-4: 피커와 입력칸 사이에 접근성 라벨이 붙었다.
+    assert '.accessibilityLabel("채팅 대상")' in src
+    assert 'TextField("채팅 입력"' in src
 
     # EXIT 터치 오버레이·보조 제스처·requestExit 가드 무변경.
     overlay = src.split("// EXIT 터치 전용 오버레이", 1)[1]

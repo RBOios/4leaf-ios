@@ -616,7 +616,12 @@ enum RoomMessage: Codable {
     case actionRequestFrom(slot: Int, baseSeq: Int, action: GameAction)
     case actionApplied(seq: Int, action: GameAction, checksum: String)
     case snapshotRequest
-    case snapshot(seq: Int, engine: GameEngine, checksum: String)
+    // 251-2: 제로 마지막 가로 방향("플레이어:말" 키)을
+    // 함께 실어 재입장 쪽 기본 자세도 호스트와 맞춘다.
+    // 구버전은 이 키를 무시하고, 구버전 호스트가 보낸
+    // 스냅샷은 nil로 읽힌다.
+    case snapshot(seq: Int, engine: GameEngine, checksum: String,
+                  zeroLastHorizontalIsLeft: [String: Bool]?)
     case chat(text: String, channel: RoomChatChannel,
               senderSlot: Int, senderName: String, team: Int)
     case leave
@@ -682,7 +687,7 @@ enum RoomMessage: Codable {
         case avatarIndex, slot, rosterIDs, ready, baseSeq, action
         case seq, checksum, engine, text, channel, senderSlot
         case senderName, team, humanCount, roomNumber, messageID
-        case nonce, password, reason
+        case nonce, password, reason, zeroLastHorizontalIsLeft
         case unlabeled = "_0"
     }
 
@@ -755,7 +760,10 @@ enum RoomMessage: Codable {
             self = .snapshot(
                 seq: try c.decode(Int.self, forKey: .seq),
                 engine: try c.decode(GameEngine.self, forKey: .engine),
-                checksum: try c.decode(String.self, forKey: .checksum))
+                checksum: try c.decode(String.self, forKey: .checksum),
+                zeroLastHorizontalIsLeft: try c.decodeIfPresent(
+                    [String: Bool].self,
+                    forKey: .zeroLastHorizontalIsLeft))
         case .chat:
             let c = try payload()
             self = .chat(
@@ -848,11 +856,14 @@ enum RoomMessage: Codable {
             try c.encode(checksum, forKey: .checksum)
         case .snapshotRequest:
             _ = payload(.snapshotRequest)
-        case .snapshot(let seq, let engine, let checksum):
+        case .snapshot(let seq, let engine, let checksum,
+                       let zeroLastHorizontalIsLeft):
             var c = payload(.snapshot)
             try c.encode(seq, forKey: .seq)
             try c.encode(engine, forKey: .engine)
             try c.encode(checksum, forKey: .checksum)
+            try c.encodeIfPresent(zeroLastHorizontalIsLeft,
+                                  forKey: .zeroLastHorizontalIsLeft)
         case .chat(let text, let channel, let senderSlot,
                    let senderName, let team):
             var c = payload(.chat)
@@ -3512,7 +3523,9 @@ final class RoomSession: NSObject, ObservableObject {
 
     // 요청한 게스트에게만 보낸다. 다른 게스트 상태를 옛
     // 스냅샷으로 되돌리지 않기 위해서다.
-    func sendSnapshot(engine: GameEngine, toSlot slot: Int?) {
+    func sendSnapshot(
+        engine: GameEngine, toSlot slot: Int?,
+        zeroLastHorizontalIsLeft: [String: Bool]? = nil) {
         // 큰 스냅샷은 로그를 줄인 사본으로 보낸다. 체크섬은
         // 로그를 빼고 계산하므로 이후 행동과도 어긋나지 않는다.
         // 그래도 크면 전송 단계에서 압축한다.
@@ -3529,7 +3542,8 @@ final class RoomSession: NSObject, ObservableObject {
         }
         let message = RoomMessage.snapshot(
             seq: lastAppliedSeq, engine: snapshotEngine,
-            checksum: checksum)
+            checksum: checksum,
+            zeroLastHorizontalIsLeft: zeroLastHorizontalIsLeft)
         if let slot {
             pendingSnapshotSlots.removeAll { $0 == slot }
             send(message, toSlots: [slot])
@@ -4485,7 +4499,7 @@ final class RoomSession: NSObject, ObservableObject {
             }
             enqueueSnapshotRequest(slot: senderSlot)
             return true
-        case .snapshot(let seq, let engine, let checksum):
+        case .snapshot(let seq, let engine, let checksum, _):
             guard !isHost, senderSlot == 0,
                   inGame || setup != nil else { return false }
             // 화면이 아직 적용 안 한 행동까지 포함해, 이미 본
@@ -4938,7 +4952,7 @@ extension RoomSession: MCSessionDelegate {
                     switch envelope.message {
                     case .actionApplied(let seq, _, _):
                         return seq <= self.highestSeenSeq
-                    case .snapshot(let seq, _, _):
+                    case .snapshot(let seq, _, _, _):
                         return seq <= self.highestSeenSeq
                     default:
                         return false
