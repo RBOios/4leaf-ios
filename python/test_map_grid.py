@@ -21,10 +21,19 @@ def _app_source() -> str:
 
 def test_map_grid() -> None:
     src = _app_source()
-    # 5열 격자, 전체면 25개가 5x5
-    assert "LazyVGrid(" in src
-    assert "count: 5)" in src
+    # 5열 격자, 전체면 25개가 5x5. List 안 LazyVGrid는
+    # 분류를 바꿀 때 행 높이를 캐시해 전체로 돌아오면
+    # 큰 빈 간격이 생겼다(2026-12-31 폰·태블릿). 맵
+    # 선택은 5개씩 행으로 직접 쌓는 비지연 격자여야 한다.
     assert 'Section("맵 선택")' in src
+    map_section = src.split('Section("맵 선택")', 1)[1]
+    map_section = map_section.split(
+        ".scrollContentBackground", 1)[0]
+    assert "LazyVGrid(" not in map_section
+    assert "visibleMapRows" in map_section
+    assert ".id(mapCategory)" in map_section
+    assert "private var visibleMapRows: [[MapInfo]]" in src
+    assert "stride(from: 0, to: visibleMaps.count, by: 5)" in src
     # 분류 필터와 선택 동작 유지
     assert 'Picker("분류", selection: $mapCategory)' in src
     assert "private var visibleMaps: [MapInfo]" in src
