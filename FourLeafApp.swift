@@ -5636,16 +5636,45 @@ struct ContentView: View {
                         // 슈트름이다. 칸 왼쪽 위 작은 글자는
                         // 원본 분류(0 초급/1 중급/2 고급)다.
                         Section("맵 선택") {
-                            LazyVGrid(
-                                columns: Array(
-                                    repeating: GridItem(
-                                        .flexible(), spacing: 8),
-                                    count: 5),
-                                spacing: 8) {
-                                ForEach(visibleMaps) { info in
-                                    mapGridCell(info: info)
+                            // List 안 LazyVGrid는 분류를 바꿔
+                            // 칸 수가 줄었다 늘 때 행 높이를
+                            // 옛 값으로 캐시해, 전체로 돌아오면
+                            // 맵 선택 아래에 큰 빈 간격이 생기고
+                            // 카드가 아래로 밀렸다(2026-12-31
+                            // 폰·태블릿 실기기). 맵은 최대
+                            // 25개뿐이라 지연 격자를 쓰지 않고
+                            // 5개씩 행으로 직접 쌓아 높이가
+                            // 행 수로 바로 정해지게 한다.
+                            VStack(spacing: 8) {
+                                ForEach(
+                                    Array(visibleMapRows
+                                        .enumerated()),
+                                    id: \.offset) { _, row in
+                                    HStack(spacing: 8) {
+                                        ForEach(row) { info in
+                                            mapGridCell(
+                                                info: info)
+                                        }
+                                        // 마지막 행이 5개 미만이면
+                                        // 빈 칸으로 폭을 맞춰 카드
+                                        // 너비가 늘어나지 않게 한다.
+                                        if row.count < 5 {
+                                            ForEach(
+                                                0..<(5 - row.count),
+                                                id: \.self) { _ in
+                                                Color.clear
+                                                    .frame(
+                                                        maxWidth:
+                                                            .infinity)
+                                                    .frame(height: 112)
+                                            }
+                                        }
+                                    }
                                 }
                             }
+                            // 분류가 바뀌면 List가 옛 행 높이를
+                            // 재사용하지 않게 격자를 새로 만든다.
+                            .id(mapCategory)
                             .padding(.vertical, 4)
                             .listRowInsets(EdgeInsets(
                                 top: 4, leading: 12,
@@ -5794,6 +5823,15 @@ struct ContentView: View {
     private var visibleMaps: [MapInfo] {
         if mapCategory == -1 { return store.maps }
         return store.maps.filter { $0.category == mapCategory }
+    }
+
+    // 보이는 맵을 5개씩 행으로 나눈다. 전체 25개면
+    // 5행, 초급 5개면 1행, 중급·고급 10개면 2행이다.
+    private var visibleMapRows: [[MapInfo]] {
+        stride(from: 0, to: visibleMaps.count, by: 5).map {
+            Array(visibleMaps[$0..<min($0 + 5,
+                                        visibleMaps.count)])
+        }
     }
 
     // 격자 한 칸. 왼쪽 위에 분류를 작게, 가운데 맵 이름과
