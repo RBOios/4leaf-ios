@@ -94,11 +94,13 @@ def test_phone_ui_scale() -> None:
     # 올린다. 하단 창을 낮춰 보드 높이가 395.3이라
     # 2줄 주사위 아래변 367, 전투 ROLL 아래변 372
     # 아래로 각각 약 28·23 여백이 남는다.
-    # 태블릿은 머리글·아래 연출 오프셋 0, ROLL과
-    # 그 위 주사위만 -14다(보드 418, ROLL 아래변
+    # 태블릿은 ROLL 위 주사위가 VS에 닿지 않게
+    # 머리글 -16, 아래 연출(대좌·체스맨·양쪽
+    # 주사위) -20으로 올리고, ROLL과 그 위
+    # 주사위는 -14다(보드 418, ROLL 아래변
     # 412에서 398로 올려 여백 20).
-    assert "phoneUIScale > 1 ? -20 : 0" in src
-    assert "phoneUIScale > 1 ? -35 : 0" in src
+    assert "phoneUIScale > 1 ? -20 : -16" in src
+    assert "phoneUIScale > 1 ? -35 : -20" in src
     assert "phoneUIScale > 1 ? -47 : -14" in src
     assert "phoneUIScale > 1 ? -49 : -14" in src
     assert 384 - 14 + 56 / 2 == 398
