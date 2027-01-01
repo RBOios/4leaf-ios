@@ -4353,10 +4353,23 @@ struct DiceResourceImage: View {
         Group {
             if !isBitmapEntry,
                let sprite = store.uiFrame(entry: entry, frame: frame) {
+                // crop은 원본 프레임 픽셀 좌표다. 전투
+                // 대좌+VS 한 장(winBattle.spr #1)에서
+                // VS만 따로 움직일 때 조각으로 자른다.
+                let sourceImage: UIImage = {
+                    guard let crop,
+                          let cgImage = sprite.image.cgImage,
+                          let cropped = cgImage.cropping(to: crop)
+                    else { return sprite.image }
+                    return UIImage(
+                        cgImage: cropped,
+                        scale: sprite.image.scale,
+                        orientation: sprite.image.imageOrientation)
+                }()
                 Image(uiImage: shouldUpscale
-                      ? sprite.image.upscaled2x(
+                      ? sourceImage.upscaled2x(
                             enabled: shouldUpscale)
-                      : sprite.image)
+                      : sourceImage)
                     .resizable()
                     .interpolation(shouldUpscale ? .high : .none)
             } else if let image = store.uiImage(
@@ -12933,29 +12946,36 @@ struct BoardView: View {
             // 양쪽 주사위 등 아래 연출은 20 올려
             // VS와 주사위 사이에 간격을 둔다.
             // 아이폰은 상단 속성 판 밑 방패 장식이
-            // BATTLE 윗부분을 덮어(2027-01-01 샘플
-            // 사진) 전투 UI 전체(BATTLE·양쪽 합계·
-            // 대좌·체스맨·VS·양쪽 주사위·ROLL·ROLL 위
-            // 주사위)를 한 묶음으로 18 내린다. 머리글
-            // -32→-14, 아래 연출 -47→-29, ROLL
-            // -39→-21(중심 y 363, 아래변 y 391), ROLL
-            // 위 주사위 -49→-31(중심 y 310)이다. 보드
-            // 높이 395.3이라 ROLL 아래변과 하단
-            // 대화창 사이 여백은 약 4.3만 남아 닿기
-            // 직전까지 내려간다. 전체를 같은 양으로
-            // 내려 VS와 ROLL 주사위 사이 간격은
-            // 그대로다. BATTLE 윗변은 y 20이라 방패
-            // 장식 아랫변(y 32.5)과 가운데가 약 12.5
-            // 겹치는 것은 남는다. 더 내리면 ROLL이
-            // 대화창에 닿는다.
+            // BATTLE에 닿아(2027-01-01 실기기 #318)
+            // 요소별로 나눠 조정한다. BATTLE·양쪽
+            // 합계 머리글은 -14→+4로 18 내려 BATTLE
+            // 윗변 y 38이라 방패 아랫변(y 32.5)과
+            // 5.5 벌어진다. 체스맨·대좌·양쪽 주사위
+            // 아래 연출은 -29→-23으로 6 더 내린다
+            // (2줄 주사위 아래변 379). VS는 대좌와
+            // 한 장인 winBattle.spr #1에서 가운데
+            // 조각(x 142~213)만 잘라 -37로 둬 지금보다
+            // 8 올린다(VS 아래변 y 265.5). ROLL과
+            // ROLL 위 주사위는 6 올려 ROLL -27(중심
+            // y 357, 아래변 385라 대화창까지 여백
+            // 약 10.3), 주사위 -37(중심 y 304, 윗변
+            // 281이라 VS와 간격 15.5)이다. WIN/LOSE는
+            // 머리글을 따라 내려 합계와의 원래 간격을
+            // 지킨다. 태블릿은 그대로다.
             let battleHeaderYOffset: CGFloat =
-                phoneUIScale > 1 ? -14 : -16
+                phoneUIScale > 1 ? 4 : -16
             let battleLowerYOffset: CGFloat =
-                phoneUIScale > 1 ? -29 : -20
+                phoneUIScale > 1 ? -23 : -20
+            let battleVsYOffset: CGFloat =
+                phoneUIScale > 1 ? -37 : -20
             let battleRollYOffset: CGFloat =
-                phoneUIScale > 1 ? -21 : -14
+                phoneUIScale > 1 ? -27 : -14
             let battleRollDieYOffset: CGFloat =
-                phoneUIScale > 1 ? -31 : -14
+                phoneUIScale > 1 ? -37 : -14
+            // WIN/LOSE는 아이폰에서 머리글을 따라간다.
+            let battleResultYOffset: CGFloat =
+                phoneUIScale > 1
+                    ? battleHeaderYOffset : battleLowerYOffset
             ZStack {
                 // 배경 탭 건너뛰기는 두지 않는다. ROLL 탭이 배경
                 // 탭으로 함께 인식되면 빛/공격/주사위 연출이
@@ -12964,9 +12984,22 @@ struct BoardView: View {
                 Color.black.opacity(
                     entryElapsed < 0.08 ? 0 : 0.25)
                 // 대좌 + VS (winBattle.spr #1). 없으면 그려서 대체.
-                ZStack {
-                    if store.uiFrame(entry: "IMG/winBattle.spr",
-                                     frame: 1) == nil {
+                // 원본 winBattle.spr #1(355x113)을 원본
+                // 크기로 그린다. 양쪽 대좌 중심은
+                // 스프라이트 중심에서 ±107.5px라 체스맨
+                // 위치(±108)와 맞고, 적이랑 발판 위치가
+                // 똑같아진다. 중심 y 292는 원본 원점
+                // stage y 269에서 도출했다
+                // (battleDiceGridCenterY 주석 참고).
+                // 아이폰만 VS를 대좌와 따로 움직인다:
+                // VS 글자 픽셀은 프레임 x 142~213,
+                // y 31~66이라 왼쪽 대좌(x 0~141)·VS
+                // (x 142~213)·오른쪽 대좌(x 214~354)
+                // 세 조각으로 잘라 VS만 battleVsYOffset,
+                // 대좌는 battleLowerYOffset에 둔다.
+                if store.uiFrame(entry: "IMG/winBattle.spr",
+                                 frame: 1) == nil {
+                    ZStack {
                         HStack(spacing: 130) {
                             battlePedestalFallback
                             battlePedestalFallback
@@ -12977,20 +13010,38 @@ struct BoardView: View {
                             .foregroundStyle(.red)
                             .shadow(color: .black, radius: 3)
                     }
-                    // 원본 winBattle.spr #1(355x113)을
-                    // 원본 크기로 그린다. 양쪽 대좌 중심은
-                    // 스프라이트 중심에서 ±107.5px라
-                    // 체스맨 위치(±108)와 맞고, 적이랑
-                    // 발판 위치가 똑같아진다. 중심 y 292는
-                    // 원본 원점 stage y 269에서 도출했다
-                    // (battleDiceGridCenterY 주석 참고).
+                    .position(x: boardSize.width / 2,
+                              y: 292 + battleLowerYOffset)
+                } else if phoneUIScale > 1 {
+                    DiceResourceImage(
+                        entry: "IMG/winBattle.spr", frame: 1,
+                        crop: CGRect(x: 0, y: 0,
+                                     width: 142, height: 113))
+                        .frame(width: 142, height: 113)
+                        .position(x: boardSize.width / 2 - 106.5,
+                                  y: 292 + battleLowerYOffset)
+                    DiceResourceImage(
+                        entry: "IMG/winBattle.spr", frame: 1,
+                        crop: CGRect(x: 214, y: 0,
+                                     width: 141, height: 113))
+                        .frame(width: 141, height: 113)
+                        .position(x: boardSize.width / 2 + 107,
+                                  y: 292 + battleLowerYOffset)
+                    DiceResourceImage(
+                        entry: "IMG/winBattle.spr", frame: 1,
+                        crop: CGRect(x: 142, y: 0,
+                                     width: 72, height: 113))
+                        .frame(width: 72, height: 113)
+                        .position(x: boardSize.width / 2 + 0.5,
+                                  y: 292 + battleVsYOffset)
+                } else {
                     DiceResourceImage(entry: "IMG/winBattle.spr",
                                       frame: 1)
                         .scaledToFit()
                         .frame(width: 355, height: 113)
+                        .position(x: boardSize.width / 2,
+                                  y: 292 + battleLowerYOffset)
                 }
-                .position(x: boardSize.width / 2,
-                          y: 292 + battleLowerYOffset)
                 // BATTLE 글자 (winBattle.spr #0)
                 ZStack {
                     if store.uiFrame(entry: "IMG/winBattle.spr",
@@ -13043,12 +13094,12 @@ struct BoardView: View {
                         .position(
                             x: boardSize.width / 2
                                 + (winSide == 0 ? -108 : 108),
-                            y: 168 + battleLowerYOffset)
+                            y: 168 + battleResultYOffset)
                     battleResultLabel(win: false)
                         .position(
                             x: boardSize.width / 2
                                 + (winSide == 0 ? 108 : -108),
-                            y: 168 + battleLowerYOffset)
+                            y: 168 + battleResultYOffset)
                 }
                 // 대좌 위 체스맨 (파티 전원 발판 안에 모임)
                 battleChessmen(battle, side: 0, now: now)
