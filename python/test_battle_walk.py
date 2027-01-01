@@ -1120,65 +1120,50 @@ def test_stage_fits_device_resolution_and_keeper_image():
     design_w = 780 / (393 / 600)
     chat_w = design_w - 394
     assert chat_w * 152 / 406 > 152 + 2 * 32
-    # 상단 바 menu.bmp(608x30)는 가운데 원본 크기로 두는데
-    # 버튼 줄을 넓어진 화면 전체 폭에 붙이면 스피커/음표와
-    # EXIT가 그림과 어긋난다(빌드 #83 실기기 사진). 버튼
-    # 줄도 608 폭으로 묶어 가운데 둔다.
+    # 상단 바는 사용자 샘플대로(2027-01-01) menu.bmp
+    # 아이콘 없는 가운데 조각과 topbar.bmp 한 장을
+    # 양쪽 기둥 사이 폭으로 늘린다. 그림에 박힌
+    # 편지·얼굴·EXIT가 버튼과 겹쳐 얼굴이 두 개로
+    # 보이지 않고, 양쪽 장식 끝이 아바타 기둥 안쪽
+    # 끝에 정확히 붙어 아바타 영역을 덮지 않고
+    # 바 아래로 이어지며 가운데 방패도
+    # 튀어나온다. 편지·얼굴 버튼은 기존 608 폭 줄
+    # 위치를 유지하고 스피커·음표는 상단 바에 없으며
+    # EXIT 그림은 오른쪽 기둥 안쪽에 붙는다.
     topbar = app.split("private var stageTopBar: some View")[1].split(
         "private func boardStack")[0]
     assert 'entry: "IMG/menu.bmp"' in topbar
-    assert ".frame(width: 608, height: 30)" in topbar
+    assert "crop: CGRect(x: 120, y: 0," in topbar
+    assert "width: 360, height: 30" in topbar
+    assert ".frame(width: 608, height: 30)" not in topbar
+    assert topbar.count("- 192 * phoneUIScale") >= 1
+    # topbar 장식 폭은 기둥 사이 폭과 정확히 같아
+    # 양쪽 끝이 기둥 안쪽 끝에 붙고 아바타 영역을
+    # 덮지 않는다. menu 배경 1곳 + topbar 2곳이다.
+    assert topbar.count("- 192 * phoneUIScale") == 3
+    assert "- 186 * phoneUIScale" not in topbar
     assert ".padding(.leading, 14)" in topbar
-    assert ".padding(.trailing, 16)" in topbar
+    assert ".padding(.trailing, 16)" not in topbar
     assert ".frame(width: 608)" in topbar
-    assert ".padding(.leading, 110)" not in topbar
-    assert ".padding(.trailing, 100)" not in topbar
+    assert "AudioToggleButtons" not in topbar
+    assert 'entry: "IMG/menu.spr", frame: 6' in topbar
+    assert "stageWidth / 2\n                    - (96 + 45) * phoneUIScale" in topbar
     # 가운데 맵 속성 판은 원본 OBS 1198 프레임 5장
-    # (80x32, 디스크/검/완드/컵/무)이고, topbar.bmp
-    # (608x42)는 바 높이(30)만큼 아래로 내려 가운데
-    # 방패 장식이 바 아래로 튀어나온다(2027-01-01
-    # 원본 사진: SWORD 판 밑 파란 장식). 작은
-    # Gif/Attribute.gif 아이콘을 상단에 다시 쓰거나
-    # topbar를 바 높이로 잘라내면 장식이 사라진다.
+    # (80x32, 디스크/검/완드/컵/무)이다. 작은
+    # Gif/Attribute.gif 아이콘을 상단에 다시 쓰지 않는다.
     assert "objectID: 1198" in topbar
     assert "frame: engine.mapAttribute.rawValue" in topbar
     assert "AttributeIconImage(" not in topbar
     assert 'entry: "IMG/topbar.bmp"' in topbar
     assert ".offset(y: 36 * phoneUIScale)" in topbar
-    # 양쪽 장식(파일 x 0~40, 567~607)은 한 장을 가운데
-    # 두면 넓어진 화면에서 아바타 기둥(96)에서 떨어져
-    # 떠 보인다(2027-01-01 실기기 사진). 세 조각으로
-    # 나눠 양쪽 조각 바깥 끝을 기둥 안쪽 끝(96)에
-    # 붙이고 가운데 조각(방패 포함)만 가운데 둔다.
-    # 조각 사이 빈 폭은 밝은 선 조각을 늘려 잇는다.
-    assert "crop: CGRect(x: 0, y: 0," in topbar
-    assert "crop: CGRect(x: 567, y: 0," in topbar
-    assert "crop: CGRect(x: 41, y: 0," in topbar
-    assert "width: 526, height: 42" in topbar
-    assert "width: 41, height: 42" in topbar
-    assert "(96 + 20.5) * phoneUIScale" in topbar
-    assert ".frame(width: 608, height: 42)" not in topbar
-    # 양쪽 장식은 바 높이(30) 안에서 잘라 바 아래로
-    # 삐져나오지 않는다(2027-01-01 원본 전체 화면:
-    # 장식은 기둥 안쪽에서 아바타 창 위까지만).
-    # 가운데 방패 조각만 아래로 튀어나온다.
-    assert topbar.count(
-        ".frame(width: 41, height: 30,\n"
-        "                           alignment: .top)") == 2
-    assert topbar.count(".clipped()") >= 2
-    # 원본 800에서는 조각이 빈틈없이 이어진다:
-    # 96+41=137, 가운데 137~663, 오른쪽 663~704.
-    assert 96 + 41 == 137
-    assert 137 + 526 == 663
-    assert 663 + 41 == 800 - 96
-    # 왼쪽 아이템 카드 손패(보드·전투 모두)는 장식
-    # 오른쪽 끝(137)부터 둬 장식과 겹치지 않는다.
+    assert "crop: CGRect(x: 567, y: 0," not in topbar
+    assert "width: 41, height: 42" not in topbar
+    # 왼쪽 아이템 카드 손패(보드·전투 모두)는 기존
+    # 137 위치를 유지해 장식 곡선과 겹치지 않는다.
     assert app.count(
         ".padding(.leading, 137 * phoneUIScale + 6)") == 2
     assert ".padding(.leading, 96 * phoneUIScale + 6)" \
         not in app
-    assert ".frame(width: 608, height: 30, alignment: .top)" \
-        not in topbar
     # 튀어나온 장식이 보드 위에 보이도록 상단 바를
     # 보드보다 앞에 둔다.
     assert ".zIndex(1)" in app
@@ -1187,29 +1172,16 @@ def test_stage_fits_device_resolution_and_keeper_image():
     assert 15 - 32 // 2 + 1 == 0
     assert 15 + 36 - 42 // 2 == 30
     assert 30 + 26 == 56
-    # EXIT 한 번으로 나가기(2026-12-26 실기기 로그: 보드
-    # 진입·이탈은 한 번씩인데 한 번 눌러 안 나갔다).
-    # 원본 menu.bmp EXIT 글자는 x554~577, y7~21로 작아
-    # 터치 영역을 오른쪽·세로로 넓히고, 상단 바 바깥
-    # clipped로 그 영역을 자르지 않는다. 나가기는
-    # dismiss()에만 맡기지 않고 부모 내비게이션 상태를
-    # 직접 비우며, 탭과 실행을 로그에 남긴다.
-    # EXIT 실제 탭은 무대 오버레이의 레이아웃 크기
-    # 버튼이 받는다(2026-12-27: hitArea만 키우면
-    # 조상 프레임 밖이 닿지 않아 5번 눌러야 나감).
-    # 오버레이 뒤에도 앞선 탭이 기록 없이 빗나간
-    # 보고가 다시 와서(2026-12-27 로그
-    # 4leaf-log-2f860787.txt) 영역을 menu.bmp
-    # 536~660, y 0~72로 넓히고 보조 탭 제스처와
-    # 터치 시작 로그를 함께 둔다. 왼쪽 끝 536은
-    # BGM 버튼 오른쪽 끝(524+12)과 같아 침범하지
-    # 않는다.
+    # EXIT 한 번으로 나가기. 실제 탭은 무대 오버레이의
+    # 레이아웃 크기 버튼이 오른쪽 기둥 안쪽 EXIT 그림과
+    # 같은 중심(무대 오른쪽에서 (96+45)*배율)에서 받고,
+    # 보조 탭 제스처와 터치 시작 로그를 함께 둔다.
     assert ".overlay(alignment: .topLeading)" in app
     assert "width: 124 * phoneUIScale" in app
     assert "height: 72 * phoneUIScale" in app
-    assert "(598 - 304) * phoneUIScale" in app
-    assert 598 - 124 // 2 == 536
-    assert 524 + 12 == 536
+    assert "- (96 + 45) * phoneUIScale" in app
+    assert "(598 - 304) * phoneUIScale" not in app
+    assert 96 + 45 - 124 // 2 == 79
     assert "private func requestExit()" in app
     assert '"EXIT 터치 시작: 맵 id=' in app
     assert ".frame(width: stageWidth, height: stageTopBarHeight)\n" \
@@ -1221,12 +1193,6 @@ def test_stage_fits_device_resolution_and_keeper_image():
     assert "selectedMap = nil" in app
     assert "resumeSlot = nil" in app
     assert "onExit: { navigateToGame = false }" in multi
-    # EXIT 중심 565 + offset 5, 폭 64면 왼쪽 끝 538로
-    # 기존 버튼 왼쪽 끝과 같아 BGM 버튼과 겹치지 않고
-    # 오른쪽 끝 602는 menu.bmp 608 안에 있다.
-    assert 565 + 5 - 64 // 2 == 538
-    assert 565 + 5 + 64 // 2 == 602
-
 
 def test_diagnostic_log_file():
     # 진단 로그: 게임 시작 시 자동 생성 + 상시 기록 + 공유.

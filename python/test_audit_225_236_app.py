@@ -127,22 +127,22 @@ def main():
         "DragGesture(minimumDistance: 0)",
         "abs(value.translation.width) < 40",
         "abs(value.translation.height) < 40",
-        "+ (598 - 304) * phoneUIScale,",
+        "- (96 + 45) * phoneUIScale,",
         "y: 36 * phoneUIScale)",
         '.accessibilityLabel("나가기")',
-        "(menu.bmp 536~660)과 아래(y 0~72)",
+        "(무대 오른쪽에서 (96+45)*배율)과 아래",
     ):
         assert kept in overlay, f"EXIT 오버레이 변경: {kept}"
     guard = src.split("private func requestExit()", 1)[1][:400]
     assert "guard !exitTapHandled else { return }" in guard
     assert "exitTapHandled = true" in guard
     # 상단 바 EXIT 폴백 글자의 hitArea·allowsHitTesting(false) 유지.
-    top_bar = src.split("AudioToggleButtons(audio: store.audio)", 1)[1]
-    top_bar = top_bar.split("// 버튼 줄도 menu.bmp", 1)[0]
+    top_bar = src.split("private var stageTopBar: some View", 1)[1]
+    top_bar = top_bar.split("private func boardStack", 1)[0]
     assert ".allowsHitTesting(false)" in top_bar
 
-    # EXIT 오버레이: 중심 598, 폭 124라 536~660, 높이 72라 0~72.
-    assert 598 - 124 / 2 == 536 and 598 + 124 / 2 == 660
+    # EXIT 오버레이: 오른쪽 기둥 안쪽 중심, 폭 124, 높이 72라 0~72.
+    assert 96 + 45 - 124 / 2 == 79
     assert 36 - 72 / 2 == 0 and 36 + 72 / 2 == 72
     print("test_audit_225_236_app OK")
 
