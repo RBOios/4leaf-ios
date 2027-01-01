@@ -196,7 +196,8 @@ def test_swift_sources():
         # 먼저 읽고 표시 크기는 원본 그대로 유지한다.
         'entry: "ATTR2X/Attribute_row\\(row).png"',
         'entry: "ATTR2X/OBS1194_frame\\(frame).png"',
-        "AttributeIconImage(\n                    row: engine.mapAttribute.rawValue)",
+        # 상단 맵 속성 판은 원본 OBS 1198 프레임이다.
+        "objectID: 1198,\n                    frame: engine.mapAttribute.rawValue,",
         "AttributeBonusImage(frame: frame)",
         # 체스맨 초상은 사용자가 준 2x PNG(CHM2X)를
         # 먼저 읽고 표시 크기는 원본 56x69 그대로 유지한다.
