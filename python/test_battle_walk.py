@@ -606,20 +606,33 @@ def test_battle_facing():
         # 전투 전체 세로 위치는 원본 800x600에서 상단
         # 바 30을 뺀 보드 기준이다. BATTLE 55, 합계
         # 110, 체스맨/대좌 247/292, ROLL 384다.
-        # 스마트폰은 상단 방패 장식이 BATTLE을 덮어
-        # 전투 UI 전체를 18 내려 머리글 -14, 아래
-        # 연출 -29, ROLL -21(96x56, 아래변 391이라
-        # 대화창까지 여백 약 4.3), ROLL 위 주사위
-        # -31로 둔다. 태블릿은 ROLL 위
-        # 주사위가 VS에 닿지 않게 머리글 -16, 아래
-        # 연출 -20, ROLL과 그 위 주사위 -14로 올려
-        # VS 간격과 대화창 여백 20을 둔다.
+        # 아이폰은 상단 방패 장식이 BATTLE에 닿아
+        # (2027-01-01 실기기 #318) 머리글 +4(BATTLE
+        # 윗변 38, 방패 아랫변 32.5와 간격 5.5),
+        # 아래 연출 -23, VS 조각만 -37(VS 아래변
+        # 265.5), ROLL -27(96x56, 아래변 385라
+        # 대화창까지 여백 약 10.3), ROLL 위 주사위
+        # -37(윗변 281, VS와 간격 15.5)로 둔다.
+        # 태블릿은 ROLL 위 주사위가 VS에 닿지 않게
+        # 머리글 -16, 아래 연출 -20, ROLL과 그 위
+        # 주사위 -14로 올려 VS 간격과 대화창 여백
+        # 20을 둔다.
+        assert "phoneUIScale > 1 ? 4 : -16" in swift
+        assert "phoneUIScale > 1 ? -23 : -20" in swift
+        assert "phoneUIScale > 1 ? -37 : -20" in swift
+        assert "phoneUIScale > 1 ? -27 : -14" in swift
+        assert "phoneUIScale > 1 ? -37 : -14" in swift
+        assert "crop: CGRect(x: 0, y: 0," in swift
+        assert "crop: CGRect(x: 142, y: 0," in swift
+        assert "crop: CGRect(x: 214, y: 0," in swift
         assert "y: 55 + battleHeaderYOffset" in swift
         assert "y: 110 + battleHeaderYOffset" in swift
         assert "y: 247 + battleLowerYOffset" in swift
         assert "y: 292 + battleLowerYOffset" in swift
+        assert "y: 292 + battleVsYOffset" in swift
         assert "y: 384 + battleRollYOffset" in swift
         assert "y: 341 + battleRollDieYOffset" in swift
+        assert "y: 168 + battleResultYOffset" in swift
         # ROLL 주사위는 첫 등장부터 최종 높이 y 341에
         # 나타난다(48회차 영상 정정, 낙하 없음).
         assert "341 - 42" not in swift

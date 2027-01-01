@@ -90,27 +90,28 @@ def test_phone_ui_scale() -> None:
     assert "crop: CGRect(x: 0, y: 0," in src
     assert "crop: CGRect(x: 606, y: 0," in src
     assert "width: 2, height: 30" in src
-    # 스마트폰 전투 UI는 한 묶음으로 내린다. 폰 전투
-    # ROLL만 태블릿과 같은 96x56(배율 1)으로 줄인다.
-    # 상단 속성 판 밑 방패 장식이 BATTLE 윗부분을
-    # 덮어(2027-01-01 샘플 사진) 머리글·아래 연출·
-    # ROLL·ROLL 위 주사위를 모두 18 내려 머리글
-    # -14, 아래 연출 -29, ROLL -21(중심 y 363),
-    # ROLL 위 주사위 -31(중심 y 310)로 둔다. 보드
-    # 높이가 395.3이라 ROLL 아래변 391과 하단
-    # 대화창 사이 여백은 약 4.3만 남아 닿기 직전까지
-    # 내려간다. 2줄 주사위 아래변은 373이다.
-    # BATTLE 윗변은 y 20이라 방패 장식 아랫변
-    # y 32.5와 가운데가 약 12.5 겹치는 것은 남는다.
-    # 태블릿은 ROLL 위 주사위가 VS에 닿지 않게
-    # 머리글 -16, 아래 연출(대좌·체스맨·양쪽
-    # 주사위) -20으로 올리고, ROLL과 그 위
-    # 주사위는 -14다(보드 418, ROLL 아래변
-    # 412에서 398로 올려 여백 20).
-    assert "phoneUIScale > 1 ? -14 : -16" in src
-    assert "phoneUIScale > 1 ? -29 : -20" in src
-    assert "phoneUIScale > 1 ? -21 : -14" in src
-    assert "phoneUIScale > 1 ? -31 : -14" in src
+    # 폰 전투 ROLL만 태블릿과 같은 96x56(배율 1)으로
+    # 줄인다. 상단 방패 장식이 BATTLE에 닿아
+    # (2027-01-01 실기기 #318) 아이폰만 요소별로
+    # 조정한다. 머리글(BATTLE·양쪽 합계) +4로 내려
+    # BATTLE 윗변 y 38, 방패 아랫변 y 32.5와 간격
+    # 5.5다. 아래 연출(체스맨·대좌·양쪽 주사위)
+    # -23으로 6 더 내려 2줄 주사위 아래변 379다.
+    # VS는 winBattle.spr #1 가운데 조각만 잘라 -37로
+    # 8 올려 VS 아래변 y 265.5다. ROLL -27(중심
+    # y 357, 아래변 385라 대화창까지 여백 약 10.3),
+    # ROLL 위 주사위 -37(중심 y 304, 윗변 281이라
+    # VS와 간격 15.5)이다. 태블릿은 ROLL 위 주사위가
+    # VS에 닿지 않게 머리글 -16, 아래 연출 -20,
+    # ROLL과 그 위 주사위 -14다(보드 418, ROLL
+    # 아래변 412에서 398로 올려 여백 20).
+    assert "phoneUIScale > 1 ? 4 : -16" in src
+    assert "phoneUIScale > 1 ? -23 : -20" in src
+    assert "phoneUIScale > 1 ? -37 : -20" in src
+    assert "phoneUIScale > 1 ? -27 : -14" in src
+    assert "phoneUIScale > 1 ? -37 : -14" in src
+    assert "crop: CGRect(x: 142, y: 0," in src
+    assert "y: 292 + battleVsYOffset" in src
     assert 384 - 14 + 56 / 2 == 398
     assert 418 - 398 == 20
     # ABILITY 92x72 칸 2열은 selector.bmp 222 너비에서
@@ -119,15 +120,20 @@ def test_phone_ui_scale() -> None:
     assert ".offset(x: 27, y: 8)" not in src
     assert 38 + 92 * 2 == 222
     assert abs(600 - 30 * 1.25 - 152 * 1.1 - 395.3) < 1e-9
-    assert 384 - 21 + 56 / 2 == 391
-    assert 0 < 395.3 - 391 < 5
-    assert 305 + 2 * 46 + 5 - 29 == 373
-    assert 395.3 - 373 > 22
-    # BATTLE 윗변 y 20, 방패 아랫변 y 32.5라
-    # 가운데 겹침 약 12.5가 남는다.
-    assert 55 - 14 - 42 / 2 == 20
+    assert 384 - 27 + 56 / 2 == 385
+    assert abs(395.3 - 385 - 10.3) < 1e-9
+    assert 305 + 2 * 46 + 5 - 23 == 379
+    assert abs(395.3 - 379 - 16.3) < 1e-9
+    # BATTLE 윗변 y 38, 방패 아랫변 y 32.5라 간격 5.5다.
+    assert 55 + 4 - 42 / 2 == 38
     assert abs(37.5 + 26 * 1.25 - 37.5 - 32.5) < 1e-9
-    assert 32.5 - 20 == 12.5
+    assert 38 - 32.5 == 5.5
+    # VS 아래변: 대좌 중심 292-37, 프레임 윗변에서
+    # VS 픽셀 아래변 y 66까지라 265.5다. ROLL 위
+    # 주사위 윗변 281과 간격 15.5다.
+    assert 292 - 37 - 113 / 2 + 67 == 265.5
+    assert 341 - 37 - 46 / 2 == 281
+    assert 281 - 265.5 == 15.5
     # 채팅 가운데는 균일한 열(x 195~196)만 늘린다.
     assert "CGRect(x: 195, y: 0," in src
     assert "width: 2, height: 152" in src
