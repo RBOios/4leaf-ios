@@ -7178,18 +7178,95 @@ struct BoardView: View {
             // 두 줄이 바 아래변의 밝은 선이 되고, 가운데
             // 방패 장식(파일 y 2~25)이 바 아래로
             // 튀어나온다(2027-01-01 원본 사진 대조:
-            // SWORD 판 밑 파란 장식). 양쪽 장식도 바
-            // 아래 기둥 안쪽으로 이어진다. 잘라내지
-            // 않으므로 보드 위에 겹쳐 그려진다.
-            DiceResourceImage(entry: "IMG/topbar.bmp",
-                              redChromaKey: true)
-                .frame(width: 608, height: 42)
-                // 레이아웃 높이는 바 높이(30)로 묶고
-                // 그림만 아래로 넘치게 한다(clipped 없음).
-                .frame(width: 608, height: 30)
-                .scaleEffect(phoneUIScale)
-                .offset(y: 36 * phoneUIScale)
-                .allowsHitTesting(false)
+            // SWORD 판 밑 파란 장식). 잘라내지 않으므로
+            // 보드 위에 겹쳐 그려진다.
+            // 양쪽 장식(파일 x 0~40, 567~607)은 한 장을
+            // 가운데 두면 넓어진 화면에서 아바타 기둥
+            // (96)에서 떨어져 보드 위에 떠 보인다
+            // (2027-01-01 실기기 사진). 원본 800에서는
+            // 장식 바깥 끝이 기둥 안쪽 끝에 닿으므로,
+            // 세 조각으로 나눠 양쪽 조각을 아바타 박스가
+            // 닿는 기둥 안쪽 끝에 붙이고 가운데 조각
+            // (방패 포함)만 가운데 둔다. 조각 사이 빈
+            // 폭은 맨 위 밝은 선 조각을 늘려 잇는다.
+            Group {
+                if topBarGapWidth > 0 {
+                    DiceResourceImage(
+                        entry: "IMG/topbar.bmp",
+                        crop: CGRect(x: 41, y: 0,
+                                     width: 226, height: 42),
+                        redChromaKey: true)
+                        .frame(width: topBarGapWidth,
+                               height: 42 * phoneUIScale)
+                        .frame(width: topBarGapWidth,
+                               height: 30 * phoneUIScale)
+                        .offset(
+                            x: 137 * phoneUIScale
+                                + topBarGapWidth / 2
+                                - stageWidth / 2,
+                            y: 36 * phoneUIScale)
+                    DiceResourceImage(
+                        entry: "IMG/topbar.bmp",
+                        crop: CGRect(x: 341, y: 0,
+                                     width: 226, height: 42),
+                        redChromaKey: true)
+                        .frame(width: topBarGapWidth,
+                               height: 42 * phoneUIScale)
+                        .frame(width: topBarGapWidth,
+                               height: 30 * phoneUIScale)
+                        .offset(
+                            x: stageWidth / 2
+                                - 137 * phoneUIScale
+                                - topBarGapWidth / 2,
+                            y: 36 * phoneUIScale)
+                }
+                DiceResourceImage(
+                    entry: "IMG/topbar.bmp",
+                    crop: CGRect(x: 41, y: 0,
+                                 width: 526, height: 42),
+                    redChromaKey: true)
+                    .frame(width: 526, height: 42)
+                    // 레이아웃 높이는 바 높이(30)로 묶고
+                    // 그림만 아래로 넘치게 한다(clipped 없음).
+                    .frame(width: 526, height: 30)
+                    .scaleEffect(phoneUIScale)
+                    .offset(y: 36 * phoneUIScale)
+                // 양쪽 장식은 바 높이 안에서만 그린다.
+                // 원본은 기둥 안쪽에서 아바타 창 위까지만
+                // 내려오고 보드로 삐져나오지 않는데
+                // (2027-01-01 원본 전체 화면), 우리 화면은
+                // 아바타 창이 바 바로 아래라 바 아래로
+                // 내리면 창·보드 위에 떠 보인다.
+                DiceResourceImage(
+                    entry: "IMG/topbar.bmp",
+                    crop: CGRect(x: 0, y: 0,
+                                 width: 41, height: 42),
+                    redChromaKey: true)
+                    .frame(width: 41, height: 42)
+                    .frame(width: 41, height: 30,
+                           alignment: .top)
+                    .clipped()
+                    .scaleEffect(phoneUIScale)
+                    .offset(
+                        x: (96 + 20.5) * phoneUIScale
+                            - stageWidth / 2,
+                        y: 0)
+                DiceResourceImage(
+                    entry: "IMG/topbar.bmp",
+                    crop: CGRect(x: 567, y: 0,
+                                 width: 41, height: 42),
+                    redChromaKey: true)
+                    .frame(width: 41, height: 42)
+                    .frame(width: 41, height: 30,
+                           alignment: .top)
+                    .clipped()
+                    .scaleEffect(phoneUIScale)
+                    .offset(
+                        x: stageWidth / 2
+                            - (96 + 20.5) * phoneUIScale,
+                        y: 0)
+            }
+            .allowsHitTesting(false)
             HStack(spacing: 2) {
                 Button { showingSettings = true } label: {
                     DiceResourceImage(
@@ -7333,13 +7410,15 @@ struct BoardView: View {
                            height: boardSize.height)
                     .position(x: boardSize.width / 2,
                               y: boardSize.height / 2)
-                // 전투 손패는 기둥 위에 보드 손패와 같은
-                // 자리(중심 x 87, 상단 고정)에 둔다.
+                // 전투 손패는 보드 손패와 같은 자리에 둔다.
+                // 왼쪽 끝 137은 아바타 기둥(96)에 붙인
+                // 상단 장식 폭(41)만큼 오른쪽이라 장식과
+                // 겹치지 않는다(2027-01-01 사용자 지시).
                 battleCardHand(battle, engine: engine)
                     .frame(maxWidth: .infinity,
                            maxHeight: .infinity,
                            alignment: .topLeading)
-                    .padding(.leading, 96 * phoneUIScale + 6)
+                    .padding(.leading, 137 * phoneUIScale + 6)
                     .padding(.top, 14 * phoneUIScale)
             }
             if let turnBannerPlayer, effectiveBattleScreen == nil {
@@ -8550,7 +8629,10 @@ struct BoardView: View {
     }
 
     // 왼쪽 카드 손패. 원본은 아바타 기둥(96) 바로
-    // 오른쪽에 붙는다(board-screen.png, video4).
+    // 오른쪽에 붙지만(board-screen.png, video4),
+    // 기둥 끝에 붙인 상단 장식(폭 41)과 겹치지 않게
+    // 장식 오른쪽 끝(137)부터 둔다
+    // (2027-01-01 사용자 지시).
     // 기울기는 CRD 프레임 1에 구워져 있어 추가
     // 회전을 하지 않는다.
     @ViewBuilder
@@ -8637,7 +8719,7 @@ struct BoardView: View {
         .scaleEffect(phoneUIScale, anchor: .topLeading)
         .frame(maxWidth: .infinity, maxHeight: .infinity,
                alignment: .topLeading)
-        .padding(.leading, 96 * phoneUIScale + 6)
+        .padding(.leading, 137 * phoneUIScale + 6)
         .padding(.top, 14 * phoneUIScale)
         .opacity(entryProgress)
     }

@@ -1144,8 +1144,39 @@ def test_stage_fits_device_resolution_and_keeper_image():
     assert "frame: engine.mapAttribute.rawValue" in topbar
     assert "AttributeIconImage(" not in topbar
     assert 'entry: "IMG/topbar.bmp"' in topbar
-    assert ".frame(width: 608, height: 42)" in topbar
     assert ".offset(y: 36 * phoneUIScale)" in topbar
+    # 양쪽 장식(파일 x 0~40, 567~607)은 한 장을 가운데
+    # 두면 넓어진 화면에서 아바타 기둥(96)에서 떨어져
+    # 떠 보인다(2027-01-01 실기기 사진). 세 조각으로
+    # 나눠 양쪽 조각 바깥 끝을 기둥 안쪽 끝(96)에
+    # 붙이고 가운데 조각(방패 포함)만 가운데 둔다.
+    # 조각 사이 빈 폭은 밝은 선 조각을 늘려 잇는다.
+    assert "crop: CGRect(x: 0, y: 0," in topbar
+    assert "crop: CGRect(x: 567, y: 0," in topbar
+    assert "crop: CGRect(x: 41, y: 0," in topbar
+    assert "width: 526, height: 42" in topbar
+    assert "width: 41, height: 42" in topbar
+    assert "(96 + 20.5) * phoneUIScale" in topbar
+    assert ".frame(width: 608, height: 42)" not in topbar
+    # 양쪽 장식은 바 높이(30) 안에서 잘라 바 아래로
+    # 삐져나오지 않는다(2027-01-01 원본 전체 화면:
+    # 장식은 기둥 안쪽에서 아바타 창 위까지만).
+    # 가운데 방패 조각만 아래로 튀어나온다.
+    assert topbar.count(
+        ".frame(width: 41, height: 30,\n"
+        "                           alignment: .top)") == 2
+    assert topbar.count(".clipped()") >= 2
+    # 원본 800에서는 조각이 빈틈없이 이어진다:
+    # 96+41=137, 가운데 137~663, 오른쪽 663~704.
+    assert 96 + 41 == 137
+    assert 137 + 526 == 663
+    assert 663 + 41 == 800 - 96
+    # 왼쪽 아이템 카드 손패(보드·전투 모두)는 장식
+    # 오른쪽 끝(137)부터 둬 장식과 겹치지 않는다.
+    assert app.count(
+        ".padding(.leading, 137 * phoneUIScale + 6)") == 2
+    assert ".padding(.leading, 96 * phoneUIScale + 6)" \
+        not in app
     assert ".frame(width: 608, height: 30, alignment: .top)" \
         not in topbar
     # 튀어나온 장식이 보드 위에 보이도록 상단 바를
