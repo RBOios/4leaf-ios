@@ -7041,8 +7041,9 @@ struct BoardView: View {
         // 얹은 뒤에도 같은 보고가 다시 와서(2026-12-27
         // 로그 4leaf-log-2f860787.txt: EXIT 탭·나가기
         // 실행·보드 이탈 각 1번, 앞선 탭은 기록 없음)
-        // 영역을 왼쪽 BGM 버튼을 침범하지 않게 오른쪽
-        // (menu.bmp 536~660)과 아래(y 0~72)로 넓히고,
+        // 영역을 오른쪽 기둥 안쪽 EXIT 그림 중심
+        // (무대 오른쪽에서 (96+45)*배율)과 아래
+        // (y 0~72)로 넓히고,
         // 버튼 눌림이 취소돼도 손을 뗄 때 받는 보조
         // 탭 제스처를 함께 둔다. 터치 시작도 로그에
         // 남겨 다음에는 빗나간 건지 취소된 건지 가른다.
@@ -7079,29 +7080,17 @@ struct BoardView: View {
                         }
                     })
             .position(
-                x: stageWidth / 2
-                    + (598 - 304) * phoneUIScale,
+                x: stageWidth
+                    - (96 + 45) * phoneUIScale,
                 y: 36 * phoneUIScale)
         }
     }
 
-    // 상단 보라색 바와 EXIT. menu.bmp(608x30)를 무대 폭에 맞춘다.
+    // 상단 보라색 바와 EXIT. menu.bmp 배경과 topbar.bmp 장식을
+    // 양쪽 기둥 사이 폭에 맞춘다.
     @ViewBuilder
     private var stageTopBar: some View {
-        // 넓어진 화면에서 양쪽 기둥(96x2)과 menu.bmp(608)
-        // 사이에 생기는 빈 공간 폭. 800 설계에서는 0이다.
-        let topBarGapWidth = max(
-            0, (stageWidth - 800 * phoneUIScale) / 2)
         ZStack {
-            // 양끝 빈 공간은 단색으로 채우지 않고 원본
-            // 그라데이션 조각을 잘라 이어붙인다
-            // (2026-12-24 사용자 지정). menu.bmp 왼쪽
-            // 가장자리 2px의 세로 그라데이션은
-            // columnTop.bmp 오른쪽 가장자리와 색이 거의
-            // 같아(원본 800에서 맞닿는 자리), 그 조각을
-            // 빈 공간 폭으로 늘리면 양쪽 이음새가 모두
-            // 이어진다. 오른쪽도 menu.bmp 오른쪽
-            // 가장자리 조각으로 같은 방식으로 메운다.
             HStack(spacing: 0) {
                 // columnTop.bmp는 96x64라 30 높이에 눌러
                 // 넣지 않고 위쪽 30만 잘라 보여준다.
@@ -7112,27 +7101,23 @@ struct BoardView: View {
                            height: 30 * phoneUIScale,
                            alignment: .top)
                     .clipped()
-                if topBarGapWidth > 0 {
-                    DiceResourceImage(
-                        entry: "IMG/menu.bmp",
-                        crop: CGRect(x: 0, y: 0,
-                                     width: 2, height: 30))
-                        .frame(width: topBarGapWidth,
-                               height: 30 * phoneUIScale)
-                        .clipped()
-                }
-                Color.clear
-                    .frame(width: 608 * phoneUIScale,
-                           height: 30 * phoneUIScale)
-                if topBarGapWidth > 0 {
-                    DiceResourceImage(
-                        entry: "IMG/menu.bmp",
-                        crop: CGRect(x: 606, y: 0,
-                                     width: 2, height: 30))
-                        .frame(width: topBarGapWidth,
-                               height: 30 * phoneUIScale)
-                        .clipped()
-                }
+                // menu.bmp 한 장을 가운데 두면 그림에 박힌
+                // 편지·얼굴·EXIT가 버튼 그림과 겹쳐 얼굴이
+                // 두 개로 보이고 EXIT가 가운데로 몰린다
+                // (2027-01-01 사용자 샘플). 아이콘이 없는
+                // 가운데 조각(x 120~480)만 양쪽 기둥 사이
+                // 폭으로 늘려 배경으로 쓰고, 편지·얼굴·EXIT는
+                // menu.spr 버튼 그림으로 따로 얹는다.
+                DiceResourceImage(
+                    entry: "IMG/menu.bmp",
+                    crop: CGRect(x: 120, y: 0,
+                                 width: 360, height: 30))
+                    .frame(
+                        width: max(
+                            0, stageWidth
+                                - 192 * phoneUIScale),
+                        height: 30 * phoneUIScale)
+                    .clipped()
                 DiceResourceImage(entry: "IMG/columnTop.bmp")
                     .frame(width: 96 * phoneUIScale,
                            height: 64 * phoneUIScale)
@@ -7144,13 +7129,6 @@ struct BoardView: View {
             .frame(width: stageWidth,
                    height: stageTopBarHeight)
             .clipped()
-            // menu.bmp는 608x30으로 양쪽 기둥(96x2) 사이 폭과
-            // 같다. 넓어진 화면에서도 원본 크기 608로
-            // 가운데 두고 늘리지 않는다(늘리면 아이콘과
-            // EXIT 글자가 가로로 찌그러진다).
-            DiceResourceImage(entry: "IMG/menu.bmp")
-                .frame(width: 608, height: 30)
-                .scaleEffect(phoneUIScale)
             // 가운데 맵 속성 판은 원본 OBS 1198 프레임
             // 5장(80x32, 디스크/검/완드/컵/무 =
             // ChessmanAttribute.rawValue 순서)이다.
@@ -7174,99 +7152,33 @@ struct BoardView: View {
                         "맵 속성 \(engine.mapAttribute.displayName)")
             }
             // topbar.bmp(608x42, 빨간 크로마 오버레이)는
-            // 바 높이(30)만큼 아래로 내려 그린다. 맨 위
-            // 두 줄이 바 아래변의 밝은 선이 되고, 가운데
-            // 방패 장식(파일 y 2~25)이 바 아래로
-            // 튀어나온다(2027-01-01 원본 사진 대조:
-            // SWORD 판 밑 파란 장식). 잘라내지 않으므로
-            // 보드 위에 겹쳐 그려진다.
-            // 양쪽 장식(파일 x 0~40, 567~607)은 한 장을
-            // 가운데 두면 넓어진 화면에서 아바타 기둥
-            // (96)에서 떨어져 보드 위에 떠 보인다
-            // (2027-01-01 실기기 사진). 원본 800에서는
-            // 장식 바깥 끝이 기둥 안쪽 끝에 닿으므로,
-            // 세 조각으로 나눠 양쪽 조각을 아바타 박스가
-            // 닿는 기둥 안쪽 끝에 붙이고 가운데 조각
-            // (방패 포함)만 가운데 둔다. 조각 사이 빈
-            // 폭은 맨 위 밝은 선 조각을 늘려 잇는다.
-            Group {
-                if topBarGapWidth > 0 {
-                    DiceResourceImage(
-                        entry: "IMG/topbar.bmp",
-                        crop: CGRect(x: 41, y: 0,
-                                     width: 226, height: 42),
-                        redChromaKey: true)
-                        .frame(width: topBarGapWidth,
-                               height: 42 * phoneUIScale)
-                        .frame(width: topBarGapWidth,
-                               height: 30 * phoneUIScale)
-                        .offset(
-                            x: 137 * phoneUIScale
-                                + topBarGapWidth / 2
-                                - stageWidth / 2,
-                            y: 36 * phoneUIScale)
-                    DiceResourceImage(
-                        entry: "IMG/topbar.bmp",
-                        crop: CGRect(x: 341, y: 0,
-                                     width: 226, height: 42),
-                        redChromaKey: true)
-                        .frame(width: topBarGapWidth,
-                               height: 42 * phoneUIScale)
-                        .frame(width: topBarGapWidth,
-                               height: 30 * phoneUIScale)
-                        .offset(
-                            x: stageWidth / 2
-                                - 137 * phoneUIScale
-                                - topBarGapWidth / 2,
-                            y: 36 * phoneUIScale)
-                }
-                DiceResourceImage(
-                    entry: "IMG/topbar.bmp",
-                    crop: CGRect(x: 41, y: 0,
-                                 width: 526, height: 42),
-                    redChromaKey: true)
-                    .frame(width: 526, height: 42)
-                    // 레이아웃 높이는 바 높이(30)로 묶고
-                    // 그림만 아래로 넘치게 한다(clipped 없음).
-                    .frame(width: 526, height: 30)
-                    .scaleEffect(phoneUIScale)
-                    .offset(y: 36 * phoneUIScale)
-                // 양쪽 장식은 바 높이 안에서만 그린다.
-                // 원본은 기둥 안쪽에서 아바타 창 위까지만
-                // 내려오고 보드로 삐져나오지 않는데
-                // (2027-01-01 원본 전체 화면), 우리 화면은
-                // 아바타 창이 바 바로 아래라 바 아래로
-                // 내리면 창·보드 위에 떠 보인다.
-                DiceResourceImage(
-                    entry: "IMG/topbar.bmp",
-                    crop: CGRect(x: 0, y: 0,
-                                 width: 41, height: 42),
-                    redChromaKey: true)
-                    .frame(width: 41, height: 42)
-                    .frame(width: 41, height: 30,
-                           alignment: .top)
-                    .clipped()
-                    .scaleEffect(phoneUIScale)
-                    .offset(
-                        x: (96 + 20.5) * phoneUIScale
-                            - stageWidth / 2,
-                        y: 0)
-                DiceResourceImage(
-                    entry: "IMG/topbar.bmp",
-                    crop: CGRect(x: 567, y: 0,
-                                 width: 41, height: 42),
-                    redChromaKey: true)
-                    .frame(width: 41, height: 42)
-                    .frame(width: 41, height: 30,
-                           alignment: .top)
-                    .clipped()
-                    .scaleEffect(phoneUIScale)
-                    .offset(
-                        x: stageWidth / 2
-                            - (96 + 20.5) * phoneUIScale,
-                        y: 0)
-            }
-            .allowsHitTesting(false)
+            // 한 장으로 늘려 그린다. 폭은 양쪽 기둥
+            // 사이 폭(stageWidth-192*배율)과 정확히
+            // 같게 해 장식 양쪽 끝이 아바타 기둥 안쪽
+            // 끝에 붙되 아바타 영역을 덮지 않게 한다
+            // (2027-01-01 사용자 확대 사진). 가운데
+            // 방패 장식도 바 아래로 튀어나온다.
+            // 바 높이(30)만큼 아래로
+            // 내려 맨 위 두 줄이 바 아래변의 밝은 선이
+            // 된다. 잘라내지 않으므로 보드 위에 겹쳐
+            // 그려진다.
+            DiceResourceImage(
+                entry: "IMG/topbar.bmp",
+                redChromaKey: true)
+                .frame(
+                    width: max(
+                        0, stageWidth
+                            - 192 * phoneUIScale),
+                    height: 42 * phoneUIScale)
+                // 레이아웃 높이는 바 높이(30*배율)로 묶고
+                // 그림만 아래로 넘치게 한다(clipped 없음).
+                .frame(
+                    width: max(
+                        0, stageWidth
+                            - 192 * phoneUIScale),
+                    height: 30 * phoneUIScale)
+                .offset(y: 36 * phoneUIScale)
+                .allowsHitTesting(false)
             HStack(spacing: 2) {
                 Button { showingSettings = true } label: {
                     DiceResourceImage(
@@ -7292,58 +7204,46 @@ struct BoardView: View {
                 .accessibilityLabel(
                     overviewMode ? "말 보기" : "전체 보기")
                 Spacer()
-                AudioToggleButtons(audio: store.audio)
-                    // 오디오 토글 글자만 키운다. 프레임·터치
-                    // 영역은 그대로다(220회차 21번).
-                    .font(.system(size: 14.5, weight: .bold))
-                    .foregroundStyle(.white)
-                // EXIT 그림만 그린다. 실제 탭은 무대
-                // 오버레이 버튼이 받는다.
-                Button {
-                } label: {
-                    ZStack {
-                        if store.uiImage(entry: "IMG/menu.bmp") == nil {
-                            // 폴백 글자를 키운다(210회차 17번).
-                            Text("EXIT")
-                                // 폴백 글자만 키운다. 프레임·hitArea·
-                                // allowsHitTesting(false)와 EXIT 터치
-                                // 오버레이는 그대로다(220회차 22번).
-                                .font(.system(size: 14.5, weight: .heavy))
-                                .foregroundStyle(.yellow)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(.black.opacity(0.55),
-                                            in: RoundedRectangle(
-                                                cornerRadius: 3))
-                        } else {
-                            Color.clear
-                        }
-                    }
-                    .frame(width: 54, height: 24)
-                    // 원본 menu.bmp EXIT 글자는 x554~577,
-                    // y7~21로 작고 상단 바가 얇아(아이폰
-                    // 가로 약 25pt) 한 번 눌러도 빗나가기
-                    // 쉽다. 왼쪽 BGM 버튼과는 겹치지 않게
-                    // 오른쪽으로만 넓히고 세로도 키운다.
-                    .hitArea(width: 64, height: 60,
-                             layoutWidth: 54, layoutHeight: 24,
-                             hitOffsetX: 5)
-                }
-                .buttonStyle(.plain)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
             }
-            // 버튼 줄도 menu.bmp와 같은 608 폭으로 묶어
-            // 가운데 둔다. 넓어진 화면 전체 폭에 붙이면
-            // 설정/전체 보기와 스피커/음표/EXIT가 그림과
-            // 따로 논다(빌드 #83 실기기 사진). 왼쪽 14는
-            // 원본 800 기준 110-기둥 96, 오른쪽 16은
-            // menu.bmp EXIT 그림 중심(약 565)에 EXIT
-            // 버튼(54) 중심을 맞춘 값이다.
+            // 편지·얼굴 버튼 줄은 기존 608 폭으로 묶어
+            // 가운데 둬 샘플 위치를 유지한다. 스피커·음표는
+            // 상단 바에 두지 않는다(2027-01-01 사용자
+            // 샘플). 오디오 조절은 설정 시트와 맵 목록
+            // 도구막대에 그대로 있다.
             .padding(.leading, 14)
-            .padding(.trailing, 16)
             .frame(width: 608)
             .scaleEffect(phoneUIScale)
+            // EXIT 그림은 오른쪽 기둥 안쪽에 붙인다.
+            // 실제 탭은 무대 오버레이 버튼이 같은 중심
+            // (무대 오른쪽에서 (96+45)*배율)에서 받는다.
+            Group {
+                if store.uiImage(entry: "IMG/menu.bmp") == nil {
+                    // 폴백 글자를 키운다(210회차 17번).
+                    Text("EXIT")
+                        .font(.system(size: 14.5, weight: .heavy))
+                        .foregroundStyle(.yellow)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(.black.opacity(0.55),
+                                    in: RoundedRectangle(
+                                        cornerRadius: 3))
+                } else {
+                    DiceResourceImage(
+                        entry: "IMG/menu.spr", frame: 6)
+                        .frame(width: 26, height: 17)
+                }
+            }
+            .frame(width: 54, height: 24)
+            .hitArea(width: 64, height: 60,
+                     layoutWidth: 54, layoutHeight: 24,
+                     hitOffsetX: 5)
+            .scaleEffect(phoneUIScale)
+            .offset(
+                x: stageWidth / 2
+                    - (96 + 45) * phoneUIScale,
+                y: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
         .frame(width: stageWidth, height: stageTopBarHeight)
         // 바깥 clipped를 걸면 EXIT처럼 바 높이보다 큰
