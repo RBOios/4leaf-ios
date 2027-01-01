@@ -82,14 +82,15 @@ def test_phone_ui_scale() -> None:
     # 튀어나온다.
     assert ".padding(.leading, 5)" in src
     assert ".padding(.top, 3)" in src
-    # 상단 바 양끝 빈 공간은 단색이 아니라 menu.bmp
-    # 가장자리 그라데이션 조각(2px)을 잘라 늘려
-    # 이어붙인다.
+    # 상단 바 배경은 menu.bmp 아이콘 없는 가운데
+    # 조각을 양쪽 기둥 사이 폭으로 늘린다. 그림에
+    # 박힌 편지·얼굴·EXIT가 버튼과 겹치지 않는다
+    # (2027-01-01 사용자 샘플).
     assert "topBarFill" not in src
-    assert "let topBarGapWidth = max(" in src
-    assert "crop: CGRect(x: 0, y: 0," in src
-    assert "crop: CGRect(x: 606, y: 0," in src
-    assert "width: 2, height: 30" in src
+    assert "topBarGapWidth" not in src
+    assert "crop: CGRect(x: 120, y: 0," in src
+    assert "width: 360, height: 30" in src
+    assert "- 192 * phoneUIScale" in src
     # 폰 전투 ROLL만 태블릿과 같은 96x56(배율 1)으로
     # 줄인다. 상단 방패 장식이 BATTLE에 닿아
     # (2027-01-01 실기기 #318) 아이폰만 요소별로

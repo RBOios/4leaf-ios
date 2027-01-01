@@ -139,7 +139,7 @@ for marker in [
     "DragGesture(minimumDistance: 0)",
     "abs(value.translation.width) < 40",
     "guard !exitTapHandled else { return }",
-    "(598 - 304) * phoneUIScale",
+    "- (96 + 45) * phoneUIScale",
     "y: 36 * phoneUIScale",
 ]:
     if marker not in APP:

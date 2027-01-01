@@ -79,8 +79,7 @@ def main():
         "어빌리티 사용 불가 이유를 키운다(220회차 18번)",
         "슬롯 제목을 키운다(220회차 19번)",
         "불러오기 오류를 키운다(220회차 20번)",
-        "오디오 토글 글자만 키운다",
-        "폴백 글자만 키운다",
+        "폴백 글자를 키운다(210회차 17번)",
         # 221 결정중 이름
         "결정중 이름을 키우고 덜 줄인다(221회차 22번)",
         # 222 어빌리티 후방·PLAYER·ROOM INFO·세그먼트
@@ -163,11 +162,12 @@ def main():
     ):
         assert gone not in src, f"caption 잔류: {gone[:40]}"
 
-    # 220-21·22: 오디오/EXIT 글자만 14.5, 프레임·hitArea·
-    # allowsHitTesting(false)는 기존 그대로다.
-    top_bar = src.split("AudioToggleButtons(audio: store.audio)", 1)[1]
-    top_bar = top_bar.split("// 버튼 줄도 menu.bmp", 1)[0]
-    assert ".font(.system(size: 14.5, weight: .bold))" in top_bar
+    # EXIT 폴백 글자만 14.5, 프레임·hitArea·
+    # allowsHitTesting(false)는 기존 그대로다. 오디오
+    # 토글은 상단 바에 없다(2027-01-01 사용자 샘플).
+    top_bar = src.split("private var stageTopBar: some View", 1)[1]
+    top_bar = top_bar.split("private func boardStack", 1)[0]
+    assert "AudioToggleButtons" not in top_bar
     assert ".font(.system(size: 14.5, weight: .heavy))" in top_bar
     assert ".frame(width: 54, height: 24)" in top_bar
     assert ".hitArea(width: 64, height: 60," in top_bar
@@ -186,7 +186,7 @@ def main():
         "DragGesture(minimumDistance: 0)",
         "abs(value.translation.width) < 40",
         "abs(value.translation.height) < 40",
-        "+ (598 - 304) * phoneUIScale,",
+        "- (96 + 45) * phoneUIScale,",
         "y: 36 * phoneUIScale)",
         '.accessibilityLabel("나가기")',
     ):
@@ -202,8 +202,8 @@ def main():
     assert 142 + 36 / 2 <= 164
     # PLAYER 패널: 머리 15+8행*16=143 그대로.
     assert 15 + 8 * 16 == 143
-    # EXIT 오버레이: 중심 598, 폭 124라 536~660, 높이 72라 0~72.
-    assert 598 - 124 / 2 == 536 and 598 + 124 / 2 == 660
+    # EXIT 오버레이: 오른쪽 기둥 안쪽 중심, 폭 124, 높이 72라 0~72.
+    assert 96 + 45 - 124 / 2 == 79
     assert 36 - 72 / 2 == 0 and 36 + 72 / 2 == 72
     print("test_audit_213_224_app OK")
 

@@ -49,12 +49,12 @@ def test_ui2x() -> None:
     assert "store.hasUI2x(entry: entry)" in src
     # 크로마키 뒤에도 scale=2가 유지된다.
     assert "scale: image.scale" in src
-    # 상단 바 양끝은 menu.bmp 가장자리 그라데이션
-    # 조각을 잘라 이어붙이고, 하단 패널 이음새에는
-    # 단색 덮개가 없다.
+    # 상단 바 배경은 menu.bmp 아이콘 없는 가운데
+    # 조각을 기둥 사이 폭으로 늘리고, 하단 패널
+    # 이음새에는 단색 덮개가 없다.
     assert "topBarFill" not in src
-    assert "let topBarGapWidth = max(" in src
-    assert "crop: CGRect(x: 606, y: 0," in src
+    assert "topBarGapWidth" not in src
+    assert "crop: CGRect(x: 120, y: 0," in src
     assert "static let seamFill" in src
     assert "31 / 255, green: 40 / 255, blue: 76 / 255" \
         in src
