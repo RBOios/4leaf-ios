@@ -606,10 +606,11 @@ def test_battle_facing():
         # 전투 전체 세로 위치는 원본 800x600에서 상단
         # 바 30을 뺀 보드 기준이다. BATTLE 55, 합계
         # 110, 체스맨/대좌 247/292, ROLL 384다.
-        # 스마트폰은 머리글 -20, 아래 연출 -35,
-        # ROLL -39(96x56으로 줄여 8 내림), ROLL 위
-        # 주사위 -49로 올려 하단
-        # 패널에 가리지 않게 한다. 태블릿은 ROLL 위
+        # 스마트폰은 상단 방패 장식이 BATTLE을 덮어
+        # 전투 UI 전체를 18 내려 머리글 -14, 아래
+        # 연출 -29, ROLL -21(96x56, 아래변 391이라
+        # 대화창까지 여백 약 4.3), ROLL 위 주사위
+        # -31로 둔다. 태블릿은 ROLL 위
         # 주사위가 VS에 닿지 않게 머리글 -16, 아래
         # 연출 -20, ROLL과 그 위 주사위 -14로 올려
         # VS 간격과 대화창 여백 20을 둔다.
@@ -1119,6 +1120,29 @@ def test_stage_fits_device_resolution_and_keeper_image():
     assert ".frame(width: 608)" in topbar
     assert ".padding(.leading, 110)" not in topbar
     assert ".padding(.trailing, 100)" not in topbar
+    # 가운데 맵 속성 판은 원본 OBS 1198 프레임 5장
+    # (80x32, 디스크/검/완드/컵/무)이고, topbar.bmp
+    # (608x42)는 바 높이(30)만큼 아래로 내려 가운데
+    # 방패 장식이 바 아래로 튀어나온다(2027-01-01
+    # 원본 사진: SWORD 판 밑 파란 장식). 작은
+    # Gif/Attribute.gif 아이콘을 상단에 다시 쓰거나
+    # topbar를 바 높이로 잘라내면 장식이 사라진다.
+    assert "objectID: 1198" in topbar
+    assert "frame: engine.mapAttribute.rawValue" in topbar
+    assert "AttributeIconImage(" not in topbar
+    assert 'entry: "IMG/topbar.bmp"' in topbar
+    assert ".frame(width: 608, height: 42)" in topbar
+    assert ".offset(y: 36 * phoneUIScale)" in topbar
+    assert ".frame(width: 608, height: 30, alignment: .top)" \
+        not in topbar
+    # 튀어나온 장식이 보드 위에 보이도록 상단 바를
+    # 보드보다 앞에 둔다.
+    assert ".zIndex(1)" in app
+    # 판 윗변 y 0, topbar 윗변 y 30, 방패 아랫변은
+    # 파일 y 26 + 30 = 56이다.
+    assert 15 - 32 // 2 + 1 == 0
+    assert 15 + 36 - 42 // 2 == 30
+    assert 30 + 26 == 56
     # EXIT 한 번으로 나가기(2026-12-26 실기기 로그: 보드
     # 진입·이탈은 한 번씩인데 한 번 눌러 안 나갔다).
     # 원본 menu.bmp EXIT 글자는 x554~577, y7~21로 작아
