@@ -3548,8 +3548,8 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
     }
 
     // 게임 속성 아이콘: 원본 Gif/Attribute.gif(20x110)의
-    // 20x22 행 5개(디스크/소드/완드/컵/무). 맵 상단 맵
-    // 속성과 체스맨 선택 목록에서 쓴다.
+    // 20x22 행 5개(디스크/소드/완드/컵/무). 체스맨
+    // 선택 목록에서 쓴다. 상단 맵 속성 판은 OBS 1198이다.
     func attributeIconFrame(row: Int) -> SpriteFrame? {
         guard (0..<5).contains(row) else { return nil }
         return attribute2xFrame(
@@ -7010,6 +7010,9 @@ struct BoardView: View {
         VStack(spacing: 0) {
             stageTopBar
                 .frame(width: stageWidth, height: stageTopBarHeight)
+                // topbar.bmp 장식이 바 아래로 튀어나와
+                // 보드 위에 겹치므로 보드보다 앞에 둔다.
+                .zIndex(1)
             boardStack(wide: true, boardSize: stageBoardSize)
                 .frame(width: stageWidth, height: stageBoardSize.height)
             gamePanel(wide: true, panelHeight: stagePanelHeight)
@@ -7135,25 +7138,45 @@ struct BoardView: View {
             DiceResourceImage(entry: "IMG/menu.bmp")
                 .frame(width: 608, height: 30)
                 .scaleEffect(phoneUIScale)
-            // topbar.bmp(608x42, 빨간 크로마 오버레이)와
-            // 가운데 맵 속성 표시. 속성 아이콘은 원본
-            // Gif/Attribute.gif 행(디스크/검/완드/컵/무 =
-            // ChessmanAttribute.rawValue 순서)을 잘라 쓴다.
-            DiceResourceImage(entry: "IMG/topbar.bmp",
-                              redChromaKey: true)
-                .frame(width: 608, height: 42)
-                .frame(width: 608, height: 30, alignment: .top)
-                .clipped()
-                .scaleEffect(phoneUIScale)
-                .allowsHitTesting(false)
+            // 가운데 맵 속성 판은 원본 OBS 1198 프레임
+            // 5장(80x32, 디스크/검/완드/컵/무 =
+            // ChessmanAttribute.rawValue 순서)이다.
+            // 바 맨 위(y 0)부터 32 높이로 가운데 둔다.
+            // 작은 Gif/Attribute.gif 아이콘은 체스맨
+            // 선택 목록용이라 상단에는 쓰지 않는다.
             if let engine {
-                AttributeIconImage(
-                    row: engine.mapAttribute.rawValue)
-                    .scaleEffect(phoneUIScale)
+                OriginalOBSImage(
+                    objectID: 1198,
+                    frame: engine.mapAttribute.rawValue,
+                    scale: phoneUIScale)
+                    // 레이아웃 높이는 바 높이로 묶어
+                    // ZStack 중심이 밀리지 않게 한다.
+                    // 그림은 자르지 않아 아래로 2만큼
+                    // 넘친다.
+                    .frame(width: 80 * phoneUIScale,
+                           height: 30 * phoneUIScale)
+                    .offset(y: 1 * phoneUIScale)
                     .allowsHitTesting(false)
                     .accessibilityLabel(
                         "맵 속성 \(engine.mapAttribute.displayName)")
             }
+            // topbar.bmp(608x42, 빨간 크로마 오버레이)는
+            // 바 높이(30)만큼 아래로 내려 그린다. 맨 위
+            // 두 줄이 바 아래변의 밝은 선이 되고, 가운데
+            // 방패 장식(파일 y 2~25)이 바 아래로
+            // 튀어나온다(2027-01-01 원본 사진 대조:
+            // SWORD 판 밑 파란 장식). 양쪽 장식도 바
+            // 아래 기둥 안쪽으로 이어진다. 잘라내지
+            // 않으므로 보드 위에 겹쳐 그려진다.
+            DiceResourceImage(entry: "IMG/topbar.bmp",
+                              redChromaKey: true)
+                .frame(width: 608, height: 42)
+                // 레이아웃 높이는 바 높이(30)로 묶고
+                // 그림만 아래로 넘치게 한다(clipped 없음).
+                .frame(width: 608, height: 30)
+                .scaleEffect(phoneUIScale)
+                .offset(y: 36 * phoneUIScale)
+                .allowsHitTesting(false)
             HStack(spacing: 2) {
                 Button { showingSettings = true } label: {
                     DiceResourceImage(
@@ -12898,14 +12921,9 @@ struct BoardView: View {
             // 체스맨·대좌·주사위 크기는 그대로 두고
             // 스마트폰에서만 머리글/아래 연출/ROLL을
             // 나눠 위로 올린다. 폰 전투 ROLL 이미지는
-            // 태블릿과 같은 96x56(배율 1)으로 줄이고
-            // 중심을 8 내려 y 345에 둔다(2026-12-31
-            // 폰 사진: 1.25배 ROLL이 VS 쪽 주사위에
-            // 닿아 보였다). 주사위 아래변은 y 367,
-            // ROLL 아래변은 y 373이라 하단 창까지 각각
-            // 약 28·22 여백이 남는다(2026-12-25 사진에서
-            // ROLL 잘림·주사위 닿음 지적 뒤 하단 창
-            // 높이를 낮춘 값이다). 태블릿은 보드 높이
+            // 태블릿과 같은 96x56(배율 1)으로 줄인다
+            // (2026-12-31 폰 사진: 1.25배 ROLL이 VS 쪽
+            // 주사위에 닿아 보였다). 태블릿은 보드 높이
             // 418에 ROLL 아래변 412라 여백이 6뿐이라
             // (2026-12-31 아이패드 사진) ROLL과 그 위
             // 주사위만 14 올려 아래변 398, 여백 20을
@@ -12914,14 +12932,30 @@ struct BoardView: View {
             // BATTLE·양쪽 합계는 16, 대좌·체스맨·
             // 양쪽 주사위 등 아래 연출은 20 올려
             // VS와 주사위 사이에 간격을 둔다.
+            // 아이폰은 상단 속성 판 밑 방패 장식이
+            // BATTLE 윗부분을 덮어(2027-01-01 샘플
+            // 사진) 전투 UI 전체(BATTLE·양쪽 합계·
+            // 대좌·체스맨·VS·양쪽 주사위·ROLL·ROLL 위
+            // 주사위)를 한 묶음으로 18 내린다. 머리글
+            // -32→-14, 아래 연출 -47→-29, ROLL
+            // -39→-21(중심 y 363, 아래변 y 391), ROLL
+            // 위 주사위 -49→-31(중심 y 310)이다. 보드
+            // 높이 395.3이라 ROLL 아래변과 하단
+            // 대화창 사이 여백은 약 4.3만 남아 닿기
+            // 직전까지 내려간다. 전체를 같은 양으로
+            // 내려 VS와 ROLL 주사위 사이 간격은
+            // 그대로다. BATTLE 윗변은 y 20이라 방패
+            // 장식 아랫변(y 32.5)과 가운데가 약 12.5
+            // 겹치는 것은 남는다. 더 내리면 ROLL이
+            // 대화창에 닿는다.
             let battleHeaderYOffset: CGFloat =
-                phoneUIScale > 1 ? -20 : -16
+                phoneUIScale > 1 ? -14 : -16
             let battleLowerYOffset: CGFloat =
-                phoneUIScale > 1 ? -35 : -20
+                phoneUIScale > 1 ? -29 : -20
             let battleRollYOffset: CGFloat =
-                phoneUIScale > 1 ? -39 : -14
+                phoneUIScale > 1 ? -21 : -14
             let battleRollDieYOffset: CGFloat =
-                phoneUIScale > 1 ? -49 : -14
+                phoneUIScale > 1 ? -31 : -14
             ZStack {
                 // 배경 탭 건너뛰기는 두지 않는다. ROLL 탭이 배경
                 // 탭으로 함께 인식되면 빛/공격/주사위 연출이
