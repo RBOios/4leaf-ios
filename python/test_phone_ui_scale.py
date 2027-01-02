@@ -88,7 +88,7 @@ def test_phone_ui_scale() -> None:
     # (2027-01-01 사용자 샘플).
     assert "topBarFill" not in src
     assert "topBarGapWidth" not in src
-    assert "crop: CGRect(x: 120, y: 0," in src
+    assert "crop: CGRect(x: 124, y: 0," in src
     assert "width: 360, height: 30" in src
     assert "- 192 * phoneUIScale" in src
     # 폰 전투 ROLL만 태블릿과 같은 96x56(배율 1)으로
@@ -103,10 +103,10 @@ def test_phone_ui_scale() -> None:
     # y 357, 아래변 385라 대화창까지 여백 약 10.3),
     # ROLL 위 주사위 -37(중심 y 304, 윗변 281이라
     # VS와 간격 15.5)이다. 태블릿은 ROLL 위 주사위가
-    # VS에 닿지 않게 머리글 -16, 아래 연출 -20,
+    # VS에 닿지 않게 머리글 0(방패 아랫변 y 25와 BATTLE 윗변 y 34 간격 9), 아래 연출 -20,
     # ROLL과 그 위 주사위 -14다(보드 418, ROLL
     # 아래변 412에서 398로 올려 여백 20).
-    assert "phoneUIScale > 1 ? 4 : -16" in src
+    assert "phoneUIScale > 1 ? 4 : 0" in src
     assert "phoneUIScale > 1 ? -23 : -20" in src
     assert "phoneUIScale > 1 ? -37 : -20" in src
     assert "phoneUIScale > 1 ? -27 : -14" in src

@@ -299,7 +299,7 @@ def test_pak(items):
     if items is None:
         print("dice.pak 없음: pak 의존 검사 건너뜀")
         return
-    assert len(items) == 1102, len(items)
+    assert len(items) == 1117, len(items)
     validate_required_items(items)
 
     def swapped(pairs):

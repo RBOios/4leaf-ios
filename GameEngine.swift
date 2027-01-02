@@ -20282,6 +20282,9 @@ struct GameEngine {
         // 이어진다(encounterCheck의 loserContinuation).
         // 전투 패배 후퇴만 상대 체스맨 전투를 건너뛴다.
         // 4칸 전후진 후방 이동은 일반 조우다(71회차).
+        // 후진 착지 칸의 타일 효과(3칸/4칸 전진 등)는
+        // 발동하지 않는다. land를 거치지 않고 합류·조우
+        // 판정 뒤 원래 후속 처리로만 이어진다.
         func encounterFrame(
             rest: [Continuation]) -> Continuation {
             voluntary

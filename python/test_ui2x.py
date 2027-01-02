@@ -2,7 +2,8 @@
 
 사용자가 Waifu2x 2x로 키운 UI 그림 9장(abilityBar,
 avatarBack, chatwnd, columnTop, menu, minimap, Panel,
-selector, topbar)을 UI2X/ 항목으로 넣고, 업스케일
+selector, topbar)과 상단 합성본·menu.spr·OBS1198
+프레임을 UI2X/ 항목으로 넣고, 업스케일
 토글이 켜져 있으면 원본 BMP 대신 scale=2로 읽어
 표시 크기를 원본 그대로 유지한다. 상단 바 양끝
 빈 공간은 menu.bmp 가장자리 그라데이션 조각을
@@ -54,7 +55,7 @@ def test_ui2x() -> None:
     # 이음새에는 단색 덮개가 없다.
     assert "topBarFill" not in src
     assert "topBarGapWidth" not in src
-    assert "crop: CGRect(x: 120, y: 0," in src
+    assert "crop: CGRect(x: 124, y: 0," in src
     assert "static let seamFill" in src
     assert "31 / 255, green: 40 / 255, blue: 76 / 255" \
         in src
@@ -65,6 +66,34 @@ def test_ui2x() -> None:
     assert "UI2X_ORIGINALS" in pack
     assert '"UI2X/topbar.png": "IMG/topbar.bmp"' in pack
     assert "_ui2x_expected" in pack
+    # 상단 합성본: 토글 켜짐이면 2배본, 꺼짐이면 원본
+    # 합성본을 조각으로 잘라 쓴다. 기둥·모서리·방패는
+    # 고정하고 아이콘 없는 가운데 구간만 늘인다.
+    assert '"IMG/topbar_composite.png":' in src
+    assert '"UI2X/topbar_composite.png"' in src
+    assert 'entry: "IMG/topbar_composite.png"' in src
+    assert "crop: CGRect(x: 220, y: 0," in src
+    assert "crop: CGRect(x: 363, y: 30," in src
+    assert "stageWidth / 2" in src
+    # menu.spr·OBS1198 프레임 2배본. 메모 눌림(frame1)은
+    # 검은 실루엣이라 제외하고 원본으로 폴백한다.
+    assert "func menuSpriteFrame(frame: Int)" in src
+    assert "frame != 1" in src
+    assert "UI2X/menu_spr_frame" in src
+    assert "func obs1198Frame(frame: Int)" in src
+    assert "UI2X/obs1198_frame" in src
+    assert "store.obs1198Frame(frame: frame)" in src
+    # pack 검증도 합성본·프레임 치수를 원본과 대조한다.
+    assert '"UI2X/topbar_composite.png": ' \
+        '"IMG/topbar_composite.png"' in pack
+    assert '"UI2X/menu_spr_frame0.png": "IMG/menu.spr"' \
+        in pack
+    assert '"UI2X/obs1198_frame0.png": "OBS/1198.obs"' \
+        in pack
+    assert "UI2X/menu_spr_frame1.png" not in pack
+    topbar_add = _read("add_topbar2x.py")
+    assert "topbar_composite_app_layout" in topbar_add
+    assert "검은 실루엣" in topbar_add
     # 추가 도구도 같은 대응표를 쓴다.
     add = _read("add_ui2x.py")
     assert '"Panel": ("Gif/Panel.bmp", "UI2X/Panel.png")' \

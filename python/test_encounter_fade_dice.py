@@ -443,6 +443,29 @@ def test_swift_source():
     assert "retreating: Bool" in engine
     assert "retreating: true" in engine
     assert "후퇴로 상대 체스맨 칸에 착지해도" in engine
+    # 전투 패배·DOA·4칸 전후진 후방 후진 착지에서는
+    # 그 칸 타일 효과(3칸/4칸 전진 등)를 발동하지
+    # 않는다(2027-01-01 실기기 로그 대조: 후진 뒤
+    # 이동은 다음 턴 4칸 전후진 카드였다). retreat는
+    # land를 거치지 않고 합류·조우만 판정한다.
+    retreat_body = engine.split(
+        "private mutating func retreat(player: Int, steps: Int,",
+        1)[1].split(
+        "private mutating func returnToStart", 1)[0]
+    assert "land(player:" not in retreat_body
+    assert "후진 착지 칸의 타일 효과" in retreat_body
+    # 형제 경로: 후방 텔레포트와 시작 지점 귀환도
+    # 착지 타일 효과를 발동하지 않는다.
+    backward_body = engine.split(
+        "private mutating func teleportBackward", 1)[1].split(
+        "private mutating func teleportStep", 1)[0]
+    assert "land(player:" not in backward_body
+    assert "후방 착지는 타일 효과를 적용하지 않는다" \
+        in backward_body
+    return_body = engine.split(
+        "private mutating func returnToStart", 1)[1].split(
+        "private mutating func drawCards", 1)[0]
+    assert "land(player:" not in return_body
     # 보드/전투 배경 탭 건너뛰기는 없다. ROLL 탭이 함께 인식돼
     # 이동/빛/주사위 연출이 시작하자마자 건너뛰어지는 것을 막는다.
     assert swift.count("skipRequested = true") == 1
