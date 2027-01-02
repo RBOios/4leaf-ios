@@ -30,11 +30,11 @@ topbar = APP.split("private var stageTopBar: some View")[1].split(
 check("branch east slot",
       "optionDirection == 2" in APP
       and "node.x - current.x == 1" in APP
-      and "direction = 3" in APP)
+      and "return 3" in APP)
 check("branch west slot",
       "optionDirection == 5" in APP
       and "node.x - current.x == -1" in APP
-      and "direction = 5" in APP)
+      and "return 5" in APP)
 check("branch slot angles actual",
       "-26, 14, 90, 166]" in APP)
 check("no invented sphere",
