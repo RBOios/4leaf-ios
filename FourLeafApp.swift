@@ -3582,6 +3582,33 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
                 ?? fallback[frame].anchorY)
     }
 
+    // 상단 버튼 그림: 사용자가 2x 업스케일링한
+    // menu.spr 프레임(UI2X)을 먼저 읽고, 없으면 nil이라
+    // 호출 쪽이 원본 menu.spr로 폴백한다. frame1(메모
+    // 눌림)은 검은 실루엣으로 와서 pak에 넣지 않았으므로
+    // 항상 원본을 쓴다.
+    func menuSpriteFrame(frame: Int) -> SpriteFrame? {
+        guard (0..<9).contains(frame), frame != 1 else {
+            return nil
+        }
+        let size = frame < 3 ? (23, 24)
+            : frame < 6 ? (26, 24) : (26, 17)
+        return attribute2xFrame(
+            entry: "UI2X/menu_spr_frame\(frame).png",
+            expectedWidth: size.0, expectedHeight: size.1)
+    }
+
+    // 상단 맵 속성 판: OBS 1198 프레임 2배본(UI2X)을
+    // 먼저 읽고, 없으면 nil이라 원본 OBS로 폴백한다.
+    // 앵커는 원본 프레임 값(-40,-16) 그대로다.
+    func obs1198Frame(frame: Int) -> SpriteFrame? {
+        guard (0..<5).contains(frame) else { return nil }
+        return attribute2xFrame(
+            entry: "UI2X/obs1198_frame\(frame).png",
+            expectedWidth: 80, expectedHeight: 32,
+            anchorX: -40, anchorY: -16)
+    }
+
     // 맵 타일: 사용자가 2x 업스케일링한 PNG(TIS2X)를
     // 먼저 읽고, 없으면 원본 TIS 프레임으로 폴백한다.
     // PNG는 원본 타일(145x97)의 정확히 2배 픽셀이라
@@ -3691,6 +3718,10 @@ func routeGraph(for info: MapInfo, map: MapData) throws -> RouteGraph {
         "Gif/Panel.bmp": "UI2X/Panel.png",
         "IMG/selector.bmp": "UI2X/selector.png",
         "IMG/topbar.bmp": "UI2X/topbar.png",
+        // 상단 합성본(800x72). 토글 켜짐이면 2배본,
+        // 꺼짐이면 원본 합성본을 조각으로 잘라 쓴다.
+        "IMG/topbar_composite.png":
+            "UI2X/topbar_composite.png",
     ]
 
     func hasUI2x(entry: String) -> Bool {
@@ -4346,13 +4377,19 @@ struct DiceResourceImage: View {
 
     private var isBitmapEntry: Bool {
         let lower = entry.lowercased()
-        return lower.hasSuffix(".gif") || lower.hasSuffix(".bmp")
+        return lower.hasSuffix(".gif")
+            || lower.hasSuffix(".bmp")
+            || lower.hasSuffix(".png")
     }
 
     var body: some View {
         Group {
             if !isBitmapEntry,
-               let sprite = store.uiFrame(entry: entry, frame: frame) {
+               let sprite = entry == "IMG/menu.spr"
+                ? (store.menuSpriteFrame(frame: frame)
+                   ?? store.uiFrame(entry: entry,
+                                    frame: frame))
+                : store.uiFrame(entry: entry, frame: frame) {
                 // crop은 원본 프레임 픽셀 좌표다. 전투
                 // 대좌+VS 한 장(winBattle.spr #1)에서
                 // VS만 따로 움직일 때 조각으로 자른다.
@@ -4371,7 +4408,10 @@ struct DiceResourceImage: View {
                             enabled: shouldUpscale)
                       : sourceImage)
                     .resizable()
-                    .interpolation(shouldUpscale ? .high : .none)
+                    .interpolation(
+                        shouldUpscale
+                            || sprite.decodedPixelScale > 1
+                            ? .high : .none)
             } else if let image = store.uiImage(
                 entry: entry, crop: crop,
                 greenChromaKey: greenChromaKey
@@ -4413,13 +4453,24 @@ struct OriginalOBSImage: View {
     // true면 프레임 앵커를 원점에 맞춰, 호출 쪽
     // position이 그림 중심이 아니라 원본 원점이 된다.
     var useAnchor: Bool = false
+    private var resolvedFrame: SpriteFrame? {
+        // 상단 속성 판(1198)만 2배본을 먼저 쓴다.
+        if objectID == 1198,
+           let frame2x = store.obs1198Frame(frame: frame) {
+            return frame2x
+        }
+        return store.objectFrame(
+            objectID: objectID, sprite: sprite,
+            frameIndex: frame)
+    }
     var body: some View {
-        if let f = store.objectFrame(objectID: objectID, sprite: sprite, frameIndex: frame) {
+        if let f = resolvedFrame {
             let width = CGFloat(f.width) * scale
             let height = CGFloat(f.height) * scale
             Image(uiImage: f.image)
                 .resizable()
-                .interpolation(.none)
+                .interpolation(
+                    f.decodedPixelScale > 1 ? .high : .none)
                 .frame(width: width, height: height)
                 .offset(
                     x: useAnchor
@@ -7086,11 +7137,110 @@ struct BoardView: View {
         }
     }
 
-    // 상단 보라색 바와 EXIT. menu.bmp 배경과 topbar.bmp 장식을
-    // 양쪽 기둥 사이 폭에 맞춘다.
+    // 상단 보라색 바와 EXIT. 합성본(800x72, 기둥 96 +
+    // 가운데 608 + 기둥 96)을 조각으로 잘라 쓴다
+    // (2027-01-02 사용자 확정). 한 장으로 늘리면 화면
+    // 폭이 달라질 때 기둥·방패·아이콘이 같이 늘어나므로,
+    // 양쪽 기둥·모서리·가운데 방패는 원본 폭 그대로
+    // 고정하고 아이콘 없는 가운데 구간만 늘인다.
+    // 합성본에 박힌 편지·얼굴·EXIT는 조각에서 제외해
+    // 버튼 그림(menu.spr 2배본)과 겹치지 않게 하고,
+    // 가운데 속성 판(OBS 1198 2배본)도 따로 얹는다.
+    // 토글 켜짐이면 2배 합성본, 꺼짐이면 원본 합성본이다.
+    // 합성본이 없는 구 pak에서는 아래 기존 조각 방식으로
+    // 폴백한다.
     @ViewBuilder
     private var stageTopBar: some View {
         ZStack {
+            if store.uiImage(
+                entry: "IMG/topbar_composite.png") != nil {
+                HStack(spacing: 0) {
+                    DiceResourceImage(
+                        entry: "IMG/topbar_composite.png",
+                        crop: CGRect(x: 0, y: 0,
+                                     width: 96, height: 30))
+                        .frame(width: 96 * phoneUIScale,
+                               height: 30 * phoneUIScale)
+                    DiceResourceImage(
+                        entry: "IMG/topbar_composite.png",
+                        crop: CGRect(x: 220, y: 0,
+                                     width: 140, height: 30))
+                        .frame(
+                            width: max(
+                                0, stageWidth
+                                    - 192 * phoneUIScale),
+                            height: 30 * phoneUIScale)
+                    DiceResourceImage(
+                        entry: "IMG/topbar_composite.png",
+                        crop: CGRect(x: 704, y: 0,
+                                     width: 96, height: 30))
+                        .frame(width: 96 * phoneUIScale,
+                               height: 30 * phoneUIScale)
+                }
+                .frame(width: stageWidth,
+                       height: stageTopBarHeight)
+                .clipped()
+                Group {
+                    // 줄 구간만 늘리고 모서리·방패는 고정한다.
+                    DiceResourceImage(
+                        entry: "IMG/topbar_composite.png",
+                        crop: CGRect(x: 220, y: 30,
+                                     width: 143, height: 42))
+                        .frame(
+                            width: max(
+                                0, stageWidth / 2
+                                    - 174 * phoneUIScale),
+                            height: 42 * phoneUIScale)
+                        .frame(width: stageWidth,
+                               height: 30 * phoneUIScale,
+                               alignment: .leading)
+                        .offset(x: 137 * phoneUIScale)
+                    DiceResourceImage(
+                        entry: "IMG/topbar_composite.png",
+                        crop: CGRect(x: 437, y: 30,
+                                     width: 143, height: 42))
+                        .frame(
+                            width: max(
+                                0, stageWidth / 2
+                                    - 174 * phoneUIScale),
+                            height: 42 * phoneUIScale)
+                        .frame(width: stageWidth,
+                               height: 30 * phoneUIScale,
+                               alignment: .trailing)
+                        .offset(x: -137 * phoneUIScale)
+                    DiceResourceImage(
+                        entry: "IMG/topbar_composite.png",
+                        crop: CGRect(x: 96, y: 30,
+                                     width: 41, height: 42))
+                        .frame(width: 41 * phoneUIScale,
+                               height: 42 * phoneUIScale)
+                        .frame(width: stageWidth,
+                               height: 30 * phoneUIScale,
+                               alignment: .leading)
+                        .offset(x: 96 * phoneUIScale)
+                    DiceResourceImage(
+                        entry: "IMG/topbar_composite.png",
+                        crop: CGRect(x: 663, y: 30,
+                                     width: 41, height: 42))
+                        .frame(width: 41 * phoneUIScale,
+                               height: 42 * phoneUIScale)
+                        .frame(width: stageWidth,
+                               height: 30 * phoneUIScale,
+                               alignment: .trailing)
+                        .offset(x: -96 * phoneUIScale)
+                    DiceResourceImage(
+                        entry: "IMG/topbar_composite.png",
+                        crop: CGRect(x: 363, y: 30,
+                                     width: 74, height: 42))
+                        .frame(width: 74 * phoneUIScale,
+                               height: 42 * phoneUIScale)
+                        .frame(width: stageWidth,
+                               height: 30 * phoneUIScale,
+                               alignment: .center)
+                }
+                .offset(y: 36 * phoneUIScale)
+                .allowsHitTesting(false)
+            } else {
             HStack(spacing: 0) {
                 // columnTop.bmp는 96x64라 30 높이에 눌러
                 // 넣지 않고 위쪽 30만 잘라 보여준다.
@@ -7105,12 +7255,17 @@ struct BoardView: View {
                 // 편지·얼굴·EXIT가 버튼 그림과 겹쳐 얼굴이
                 // 두 개로 보이고 EXIT가 가운데로 몰린다
                 // (2027-01-01 사용자 샘플). 아이콘이 없는
-                // 가운데 조각(x 120~480)만 양쪽 기둥 사이
+                // 가운데 조각(x 124~484)만 양쪽 기둥 사이
                 // 폭으로 늘려 배경으로 쓰고, 편지·얼굴·EXIT는
                 // menu.spr 버튼 그림으로 따로 얹는다.
+                // 조각 중심 x 304가 원본 중심이자 topbar
+                // 방패 중심과 같아야 menu 아래 밝은 줄의
+                // 어두운 간격이 방패와 맞아 양쪽 줄 길이가
+                // 대칭이 된다(x 120이면 간격이 오른쪽으로
+                // 밀려 오른쪽 줄이 짧아 보인다).
                 DiceResourceImage(
                     entry: "IMG/menu.bmp",
-                    crop: CGRect(x: 120, y: 0,
+                    crop: CGRect(x: 124, y: 0,
                                  width: 360, height: 30))
                     .frame(
                         width: max(
@@ -7129,8 +7284,132 @@ struct BoardView: View {
             .frame(width: stageWidth,
                    height: stageTopBarHeight)
             .clipped()
-            // 가운데 맵 속성 판은 원본 OBS 1198 프레임
-            // 5장(80x32, 디스크/검/완드/컵/무 =
+            // menu 아래 밝은 줄(y 28~29)은 원본에서
+            // 왼쪽 x 91~268·오른쪽 x 339~538로 방패
+            // 양쪽 끝(x 267·340)에 닿는다. 배경 조각을
+            // 기둥 사이 폭으로 늘리고 방패만 원본 폭으로
+            // 두면 줄 끝과 방패 사이에 간격이 생긴다
+            // (2027-01-02 사용자 사진). 원본 줄 조각
+            // 왼쪽 x 124~268·오른쪽 x 339~483을 각각
+            // 기둥 안쪽 끝부터 방패 대각선 가장자리
+            // (가운데에서 29*배율)까지 늘려 양쪽 다
+            // 닿게 잇는다. 방패 조각(x 267~340) 끝까지만
+            // 이으면 대각선이 x 274·333까지 안으로
+            // 들어가 있어 줄 끝이 살짝 떨어져 보인다
+            // (2027-01-02 사용자 사진).
+            Group {
+                DiceResourceImage(
+                    entry: "IMG/menu.bmp",
+                    crop: CGRect(x: 124, y: 28,
+                                 width: 145, height: 2))
+                    .frame(
+                        width: max(
+                            0, (stageWidth
+                                - 192 * phoneUIScale) / 2
+                                - 29 * phoneUIScale),
+                        height: 2 * phoneUIScale)
+                    .frame(
+                        width: max(
+                            0, stageWidth
+                                - 192 * phoneUIScale),
+                        height: 30 * phoneUIScale,
+                        alignment: .bottomLeading)
+                DiceResourceImage(
+                    entry: "IMG/menu.bmp",
+                    crop: CGRect(x: 339, y: 28,
+                                 width: 145, height: 2))
+                    .frame(
+                        width: max(
+                            0, (stageWidth
+                                - 192 * phoneUIScale) / 2
+                                - 29 * phoneUIScale),
+                        height: 2 * phoneUIScale)
+                    .frame(
+                        width: max(
+                            0, stageWidth
+                                - 192 * phoneUIScale),
+                        height: 30 * phoneUIScale,
+                        alignment: .bottomTrailing)
+            }
+            .allowsHitTesting(false)
+            // topbar.bmp(608x42, 빨간 크로마 오버레이)는
+            // 한 장으로 늘리면 넓은 화면에서 양쪽 모서리
+            // 장식과 가운데 방패가 가로로만 늘어나 줄이
+            // 끊기고 튀어나온 부분이 어긋난다
+            // (2027-01-01 사용자 확대 사진). 원본 조각으로
+            // 나눠 튀어나온 부분을 양옆·가운데로 옮긴다:
+            // 줄만 있는 조각(x 41~266, 맨 위 두 줄)을
+            // 기둥 사이 폭으로 늘려 줄을 잇고, 왼쪽
+            // 모서리(x 0~40)·오른쪽 모서리(x 567~607)·
+            // 가운데 방패(x 267~340)는 원본 폭 그대로
+            // 양쪽 끝과 가운데에 붙인다. 모서리 끝은
+            // 아바타 기둥 안쪽 끝에 닿되 아바타 영역을
+            // 덮지 않는다. 바 높이(30)만큼 아래로 내려
+            // 맨 위 두 줄이 바 아래변의 밝은 선이 되고
+            // 방패·모서리가 바 아래로 튀어나온다.
+            // 레이아웃 높이는 바 높이(30*배율)로 묶고
+            // 그림만 아래로 넘치게 한다(clipped 없음).
+            Group {
+                DiceResourceImage(
+                    entry: "IMG/topbar.bmp",
+                    crop: CGRect(x: 41, y: 0,
+                                 width: 225, height: 42),
+                    redChromaKey: true)
+                    .frame(
+                        width: max(
+                            0, stageWidth
+                                - 192 * phoneUIScale),
+                        height: 42 * phoneUIScale)
+                    .frame(
+                        width: max(
+                            0, stageWidth
+                                - 192 * phoneUIScale),
+                        height: 30 * phoneUIScale)
+                DiceResourceImage(
+                    entry: "IMG/topbar.bmp",
+                    crop: CGRect(x: 0, y: 0,
+                                 width: 41, height: 42),
+                    redChromaKey: true)
+                    .frame(width: 41 * phoneUIScale,
+                           height: 42 * phoneUIScale)
+                    .frame(
+                        width: max(
+                            0, stageWidth
+                                - 192 * phoneUIScale),
+                        height: 30 * phoneUIScale,
+                        alignment: .leading)
+                DiceResourceImage(
+                    entry: "IMG/topbar.bmp",
+                    crop: CGRect(x: 567, y: 0,
+                                 width: 41, height: 42),
+                    redChromaKey: true)
+                    .frame(width: 41 * phoneUIScale,
+                           height: 42 * phoneUIScale)
+                    .frame(
+                        width: max(
+                            0, stageWidth
+                                - 192 * phoneUIScale),
+                        height: 30 * phoneUIScale,
+                        alignment: .trailing)
+                DiceResourceImage(
+                    entry: "IMG/topbar.bmp",
+                    crop: CGRect(x: 267, y: 0,
+                                 width: 74, height: 42),
+                    redChromaKey: true)
+                    .frame(width: 74 * phoneUIScale,
+                           height: 42 * phoneUIScale)
+                    .frame(
+                        width: max(
+                            0, stageWidth
+                                - 192 * phoneUIScale),
+                        height: 30 * phoneUIScale,
+                        alignment: .center)
+            }
+            .offset(y: 36 * phoneUIScale)
+            .allowsHitTesting(false)
+            }
+            // 가운데 맵 속성 판은 OBS 1198 프레임 5장
+            // (80x32, 디스크/검/완드/컵/무 =
             // ChessmanAttribute.rawValue 순서)이다.
             // 바 맨 위(y 0)부터 32 높이로 가운데 둔다.
             // 작은 Gif/Attribute.gif 아이콘은 체스맨
@@ -7151,42 +7430,14 @@ struct BoardView: View {
                     .accessibilityLabel(
                         "맵 속성 \(engine.mapAttribute.displayName)")
             }
-            // topbar.bmp(608x42, 빨간 크로마 오버레이)는
-            // 한 장으로 늘려 그린다. 폭은 양쪽 기둥
-            // 사이 폭(stageWidth-192*배율)과 정확히
-            // 같게 해 장식 양쪽 끝이 아바타 기둥 안쪽
-            // 끝에 붙되 아바타 영역을 덮지 않게 한다
-            // (2027-01-01 사용자 확대 사진). 가운데
-            // 방패 장식도 바 아래로 튀어나온다.
-            // 바 높이(30)만큼 아래로
-            // 내려 맨 위 두 줄이 바 아래변의 밝은 선이
-            // 된다. 잘라내지 않으므로 보드 위에 겹쳐
-            // 그려진다.
-            DiceResourceImage(
-                entry: "IMG/topbar.bmp",
-                redChromaKey: true)
-                .frame(
-                    width: max(
-                        0, stageWidth
-                            - 192 * phoneUIScale),
-                    height: 42 * phoneUIScale)
-                // 레이아웃 높이는 바 높이(30*배율)로 묶고
-                // 그림만 아래로 넘치게 한다(clipped 없음).
-                .frame(
-                    width: max(
-                        0, stageWidth
-                            - 192 * phoneUIScale),
-                    height: 30 * phoneUIScale)
-                .offset(y: 36 * phoneUIScale)
-                .allowsHitTesting(false)
             HStack(spacing: 2) {
                 Button { showingSettings = true } label: {
                     DiceResourceImage(
                         entry: "IMG/menu.spr",
                         frame: showingSettings ? 1 : 0)
                         .frame(width: 23, height: 24)
-                        .hitArea(width: 25, height: 44,
-                                 layoutWidth: 23, layoutHeight: 24)
+                        .hitArea(width: 44, height: 44,
+                                 layoutWidth: 44, layoutHeight: 24)
                 }
                 .buttonStyle(.plain)
                 .hoverEffect(.highlight)
@@ -7196,8 +7447,8 @@ struct BoardView: View {
                         entry: "IMG/menu.spr",
                         frame: overviewMode ? 4 : 3)
                         .frame(width: 26, height: 24)
-                        .hitArea(width: 26, height: 44,
-                                 layoutWidth: 26, layoutHeight: 24)
+                        .hitArea(width: 44, height: 44,
+                                 layoutWidth: 44, layoutHeight: 24)
                 }
                 .buttonStyle(.plain)
                 .hoverEffect(.highlight)
@@ -7400,16 +7651,50 @@ struct BoardView: View {
                         // (빌드 #49 실기기 피드백).
                         let currentCenter = MapData.center(
                             x: current.x, y: current.y)
-                        let angle = atan2(
-                            Double(center.y - currentCenter.y),
-                            Double(center.x - currentCenter.x))
-                            * 180 / .pi
-                        let slotAngles = [-154.0, -90, -26, 25, 90, 154]
-                        let direction = slotAngles.indices.min {
-                            let a = abs(angle - slotAngles[$0])
-                            let b = abs(angle - slotAngles[$1])
-                            return min(a, 360 - a) < min(b, 360 - b)
-                        } ?? 3
+                        // 동쪽(격자 델타 1,-1, 방향값 2)과
+                        // 서쪽(-1,1, 방향값 5)은 화면 각도가
+                        // 0/180도라 각도만으로 고르면 반대쪽
+                        // 세로 슬롯으로 나온다(253회차 1번,
+                        // 맵 193 워프게이트 상자 분기 포함).
+                        // 선택지 노드 방향값으로 오른쪽아래
+                        // (3)/왼쪽아래(5) 슬롯을 고정한다.
+                        // 나머지 방향은 OBS 1117 프레임
+                        // 중심 실측 각도(-154/-90/-26/14/
+                        // 90/166)로 고른다.
+                        let optionDirection =
+                            nodeDirections.indices
+                                .contains(option.route)
+                            && nodeDirections[option.route]
+                                .indices.contains(option.index)
+                            ? nodeDirections[option.route]
+                                [option.index] : nil
+                        let direction: Int
+                        if optionDirection == 2,
+                           node.x - current.x == 1,
+                           node.y - current.y == -1 {
+                            direction = 3
+                        } else if optionDirection == 5,
+                                  node.x - current.x == -1,
+                                  node.y - current.y == 1 {
+                            direction = 5
+                        } else {
+                            let angle = atan2(
+                                Double(center.y
+                                       - currentCenter.y),
+                                Double(center.x
+                                       - currentCenter.x))
+                                * 180 / .pi
+                            let slotAngles = [-154.0, -90,
+                                              -26, 14, 90, 166]
+                            direction = slotAngles.indices.min {
+                                let a = abs(angle
+                                            - slotAngles[$0])
+                                let b = abs(angle
+                                            - slotAngles[$1])
+                                return min(a, 360 - a)
+                                    < min(b, 360 - b)
+                            } ?? 3
+                        }
                         let animations = store.effectAnimations(effectID: 1117)
                         let frame = animations.indices.contains(direction)
                             ? (animations[direction].frameIndex(atTick: tick, loop: true) ?? direction)
@@ -9072,7 +9357,7 @@ struct BoardView: View {
                 } label: {
                     DiceResourceImage(entry: "IMG/minipanel.spr", frame: showingChessmanInfo ? 0 : 1)
                         .frame(width: 75, height: 20)
-                        .hitArea(width: 75, height: 28,
+                        .hitArea(width: 75, height: 44,
                                  layoutWidth: 75, layoutHeight: 20)
                 }
                 .buttonStyle(.plain)
@@ -9088,7 +9373,7 @@ struct BoardView: View {
                 Button { showingChessmanInfo.toggle() } label: {
                     DiceResourceImage(entry: "IMG/minipanel.spr", frame: showingChessmanInfo ? 3 : 2)
                         .frame(width: 75, height: 20)
-                        .hitArea(width: 75, height: 28,
+                        .hitArea(width: 75, height: 44,
                                  layoutWidth: 75, layoutHeight: 20)
                 }
                 .buttonStyle(.plain)
@@ -9134,7 +9419,7 @@ struct BoardView: View {
             VStack(spacing: 6) {
                 Button { toggleOverview() } label: {
                     Color.clear.frame(width: 28, height: 28)
-                        .hitArea(width: 44, height: 34,
+                        .hitArea(width: 44, height: 44,
                                  layoutWidth: 28, layoutHeight: 28,
                                  hitOffsetX: -6)
                 }
@@ -9147,7 +9432,7 @@ struct BoardView: View {
                     focusCurrentPawn(resetScale: true, animated: true)
                 } label: {
                     Color.clear.frame(width: 28, height: 28)
-                        .hitArea(width: 44, height: 34,
+                        .hitArea(width: 44, height: 44,
                                  layoutWidth: 28, layoutHeight: 28,
                                  hitOffsetX: -6)
                 }
@@ -12943,9 +13228,13 @@ struct BoardView: View {
             // 약 10.3), 주사위 -37(중심 y 304, 윗변
             // 281이라 VS와 간격 15.5)이다. WIN/LOSE는
             // 머리글을 따라 내려 합계와의 원래 간격을
-            // 지킨다. 태블릿은 그대로다.
+            // 지킨다. 태블릿도 상단 방패 장식(아랫변
+            // 보드 y 25)에 BATTLE 윗변(y 18)이 닿아
+            // (2027-01-01 태블릿 사진) 머리글을 -16에서
+            // 0으로 내려 윗변 y 34로 장식과 9 벌어지게
+            // 한다. 아래 연출·VS·ROLL은 그대로다.
             let battleHeaderYOffset: CGFloat =
-                phoneUIScale > 1 ? 4 : -16
+                phoneUIScale > 1 ? 4 : 0
             let battleLowerYOffset: CGFloat =
                 phoneUIScale > 1 ? -23 : -20
             let battleVsYOffset: CGFloat =
@@ -12954,10 +13243,10 @@ struct BoardView: View {
                 phoneUIScale > 1 ? -27 : -14
             let battleRollDieYOffset: CGFloat =
                 phoneUIScale > 1 ? -37 : -14
-            // WIN/LOSE는 아이폰에서 머리글을 따라간다.
+            // WIN/LOSE는 머리글을 따라가 합계와의
+            // 원래 간격(58)을 지킨다.
             let battleResultYOffset: CGFloat =
-                phoneUIScale > 1
-                    ? battleHeaderYOffset : battleLowerYOffset
+                battleHeaderYOffset
             ZStack {
                 // 배경 탭 건너뛰기는 두지 않는다. ROLL 탭이 배경
                 // 탭으로 함께 인식되면 빛/공격/주사위 연출이
@@ -16227,8 +16516,9 @@ struct BoardView: View {
 
 
 // 설정: 원본 Dice.ini musicOn/musicVolume/soundOn/soundVolume.
-// 원본 Setup/Dialog4.gif(259x225)를 배경으로 쓰고
-// 그 위에 조절을 얹는다.
+// 원본 Setup/Dialog4.gif 배경은 글자가 박혀 있어 새
+// 조절 글자와 겹쳐 보이므로 쓰지 않는다
+// (2027-01-01 사용자 지시로 배경 제거).
 struct SettingsView: View {
     @ObservedObject var audio: SoundManager
     // 247-2: 배경 자동 미리보기 기준 맵. 보드는 현재
@@ -16259,11 +16549,7 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                // 원본 설정 대화상자 그림 위에 조절만 얹는다.
-                // 화면이 좁으면 그림이 함께 줄어든다.
-                DiceResourceImage(entry: "Setup/Dialog4.gif")
-                    .scaledToFit()
-                    .frame(maxWidth: 518, maxHeight: 450)
+                DiceTheme.deep.ignoresSafeArea()
                 // 가로 화면·큰 글자에서 잘리지 않게
                 // 스크롤한다(176회차 16번).
                 ScrollView {
