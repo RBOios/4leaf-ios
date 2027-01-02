@@ -7627,112 +7627,57 @@ struct BoardView: View {
            case .awaitingBranch(let player, let unit, let options, _) = engine.phase,
            player == localPlayerID,
            engine.players[player].units.indices.contains(unit) {
-            let current = graph.node(engine.players[player].units[unit].position)
-            let bounds = boardBounds(mapData)
+            let current: RouteNode = graph.node(
+                engine.players[player].units[unit].position)
+            let bounds: CGRect = boardBounds(mapData)
             TimelineView(.animation(
                 minimumInterval: boardAnimationInterval)) { timeline in
-                let tick = Int(timeline.date.timeIntervalSinceReferenceDate * 30) % 24
+                let tick: Int = Int(
+                    timeline.date
+                        .timeIntervalSinceReferenceDate * 30) % 24
                 ZStack {
                     ForEach(Array(options.enumerated()), id: \.offset) { index, option in
-                        let node = graph.node(option)
-                        let center = MapData.center(x: node.x, y: node.y)
-                        let screen = CGPoint(
-                            x: boardSize.width / 2 + offset.width
-                                + (center.x - bounds.midX) * scale,
-                            y: boardSize.height / 2 + offset.height
-                                + (center.y - bounds.midY) * scale)
-                        // 방향은 격자 각도가 아니라 화면 벡터로 정한다.
-                        // OBS 1117 슬롯 0~5는 화면 기준 왼쪽위/위/
-                        // 오른쪽위/오른쪽아래/아래/왼쪽아래를 가리킨다
-                        // (프레임 앵커 중심 각도 약 -154/-90/-26/26/
-                        // 90/154도). 격자 dx/dy 각도를 그대로 쓰면
-                        // 아이소메트릭 변환((x-y)*104, (x+y)*40.5)을
-                        // 거치지 않아 화살표가 거꾸로 나온다
-                        // (빌드 #49 실기기 피드백).
-                        let currentCenter = MapData.center(
-                            x: current.x, y: current.y)
-                        // 동쪽(격자 델타 1,-1, 방향값 2)과
-                        // 서쪽(-1,1, 방향값 5)은 화면 각도가
-                        // 0/180도라 각도만으로 고르면 반대쪽
-                        // 세로 슬롯으로 나온다(253회차 1번,
-                        // 맵 193 워프게이트 상자 분기 포함).
-                        // 선택지 노드 방향값으로 오른쪽아래
-                        // (3)/왼쪽아래(5) 슬롯을 고정한다.
-                        // 나머지 방향은 OBS 1117 프레임
-                        // 중심 실측 각도(-154/-90/-26/14/
-                        // 90/166)로 고른다.
-                        let optionDirection: Int? =
-                            (nodeDirections.indices
-                                .contains(option.route)
-                            && nodeDirections[option.route]
-                                .indices.contains(option.index))
-                            ? nodeDirections[option.route][option.index]
-                            : nil
-                        let direction: Int
-                        if optionDirection == 2,
-                           node.x - current.x == 1,
-                           node.y - current.y == -1 {
-                            direction = 3
-                        } else if optionDirection == 5,
-                                  node.x - current.x == -1,
-                                  node.y - current.y == 1 {
-                            direction = 5
-                        } else {
-                            let angle = atan2(
-                                Double(center.y
-                                       - currentCenter.y),
-                                Double(center.x
-                                       - currentCenter.x))
-                                * 180 / .pi
-                            let slotAngles = [-154.0, -90,
-                                              -26, 14, 90, 166]
-                            direction = slotAngles.indices.min {
-                                let a = abs(angle
-                                            - slotAngles[$0])
-                                let b = abs(angle
-                                            - slotAngles[$1])
-                                return min(a, 360 - a)
-                                    < min(b, 360 - b)
-                            } ?? 3
-                        }
-                        let animations = store.effectAnimations(effectID: 1117)
-                        let frame = animations.indices.contains(direction)
-                            ? (animations[direction].frameIndex(atTick: tick, loop: true) ?? direction)
-                            : direction
-                        // OBS 1117 앵커는 현재 칸을 원점으로
-                        // 방향만큼 떨어진 위치다(예: 오른쪽위
-                        // 프레임 앵커 (68,-69), 그림 중심이
-                        // 이웃 칸 중심 (104,-40.5) 근처). 원점을
+                        // 빌드 #323: 계산은 아래 도우미
+                        // 함수로 빼고 타입을 명시한다.
+                        // 뷰 본문 안에서 한꺼번에 추론하면
+                        // 타입 검사 시간 초과가 난다.
+                        let node: RouteNode = graph.node(option)
+                        let center: CGPoint = MapData.center(
+                            x: node.x, y: node.y)
+                        let screen: CGPoint = branchScreenPoint(
+                            center: center, bounds: bounds,
+                            boardSize: boardSize)
+                        let currentCenter: CGPoint =
+                            MapData.center(
+                                x: current.x, y: current.y)
+                        let direction: Int =
+                            branchArrowDirection(
+                                option: option, node: node,
+                                current: current, center: center,
+                                currentCenter: currentCenter)
+                        let frame: Int = branchArrowFrame(
+                            direction: direction, tick: tick)
+                        // OBS 1117 앵커 원점은 현재 칸이다.
                         // 선택지 칸에 두면 화살표가 한 칸 더
-                        // 밀리고, 탭 영역만 선택지 칸에 남아
-                        // 화살표를 눌러도 안 눌린다(빌드 #78
-                        // 실기기 피드백). 원점은 현재 칸으로
-                        // 두고, 그림과 탭 영역을 같은
-                        // 사각형으로 맞춘다.
-                        let sprite = store.objectFrame(
-                            objectID: 1117, frameIndex: frame)
-                        let arrowWidth = CGFloat(
-                            sprite?.width ?? 88) * scale
-                        let arrowHeight = CGFloat(
-                            sprite?.height ?? 62) * scale
-                        let currentScreen = CGPoint(
-                            x: boardSize.width / 2 + offset.width
-                                + (currentCenter.x - bounds.midX)
-                                    * scale,
-                            y: boardSize.height / 2 + offset.height
-                                + (currentCenter.y - bounds.midY)
-                                    * scale)
-                        let arrowCenter = sprite.map { sprite in
-                            CGPoint(
-                                x: currentScreen.x
-                                    + (CGFloat(sprite.anchorX)
-                                       + CGFloat(sprite.width) / 2)
-                                        * scale,
-                                y: currentScreen.y
-                                    + (CGFloat(sprite.anchorY)
-                                       + CGFloat(sprite.height) / 2)
-                                        * scale)
-                        } ?? screen
+                        // 밀리고 탭 영역과 그림이 어긋난다
+                        // (빌드 #78 실기기 피드백).
+                        let sprite: SpriteFrame? =
+                            store.objectFrame(
+                                objectID: 1117, frameIndex: frame)
+                        let arrowWidth: CGFloat =
+                            CGFloat(sprite?.width ?? 88) * scale
+                        let arrowHeight: CGFloat =
+                            CGFloat(sprite?.height ?? 62) * scale
+                        let currentScreen: CGPoint =
+                            branchScreenPoint(
+                                center: currentCenter,
+                                bounds: bounds,
+                                boardSize: boardSize)
+                        let arrowCenter: CGPoint =
+                            branchArrowCenter(
+                                sprite: sprite,
+                                currentScreen: currentScreen,
+                                fallback: screen)
                         Button {
                             apply(.chooseBranch(index))
                         } label: {
@@ -7750,6 +7695,102 @@ struct BoardView: View {
                 }
             }
         }
+    }
+
+    // 분기 화살표 화면 좌표. 중간 변수에 CGFloat를
+    // 명시해 타입 추론 부담을 줄인다(빌드 #323).
+    private func branchScreenPoint(
+        center: CGPoint, bounds: CGRect,
+        boardSize: CGSize
+    ) -> CGPoint {
+        let dx: CGFloat = center.x - bounds.midX
+        let dy: CGFloat = center.y - bounds.midY
+        let x: CGFloat = boardSize.width / 2
+            + offset.width + dx * scale
+        let y: CGFloat = boardSize.height / 2
+            + offset.height + dy * scale
+        return CGPoint(x: x, y: y)
+    }
+
+    // 분기 화살표 방향 슬롯. 방향은 격자 각도가 아니라
+    // 화면 벡터로 정한다. OBS 1117 슬롯 0~5는 화면
+    // 기준 왼쪽위/위/오른쪽위/오른쪽아래/아래/왼쪽아래를
+    // 가리킨다(프레임 앵커 중심 각도 약 -154/-90/-26/26/
+    // 90/154도). 격자 dx/dy 각도를 그대로 쓰면
+    // 아이소메트릭 변환((x-y)*104, (x+y)*40.5)을
+    // 거치지 않아 화살표가 거꾸로 나온다(빌드 #49).
+    // 동쪽(격자 델타 1,-1, 방향값 2)과 서쪽(-1,1,
+    // 방향값 5)은 화면 각도가 0/180도라 각도만으로
+    // 고르면 반대쪽 세로 슬롯으로 나온다(253회차 1번,
+    // 맵 193 워프게이트 상자 분기 포함). 선택지 노드
+    // 방향값으로 오른쪽아래(3)/왼쪽아래(5) 슬롯을
+    // 고정한다. 나머지 방향은 OBS 1117 프레임 중심
+    // 실측 각도(-154/-90/-26/14/90/166)로 고른다.
+    private func branchArrowDirection(
+        option: NodeRef, node: RouteNode,
+        current: RouteNode, center: CGPoint,
+        currentCenter: CGPoint
+    ) -> Int {
+        let optionDirection: Int?
+        if nodeDirections.indices.contains(option.route),
+           nodeDirections[option.route].indices
+            .contains(option.index) {
+            optionDirection =
+                nodeDirections[option.route][option.index]
+        } else {
+            optionDirection = nil
+        }
+        if optionDirection == 2,
+           node.x - current.x == 1,
+           node.y - current.y == -1 {
+            return 3
+        }
+        if optionDirection == 5,
+           node.x - current.x == -1,
+           node.y - current.y == 1 {
+            return 5
+        }
+        let dx: Double = Double(center.x - currentCenter.x)
+        let dy: Double = Double(center.y - currentCenter.y)
+        let angle: Double = atan2(dy, dx) * 180 / .pi
+        let slotAngles = [-154.0, -90,
+                          -26, 14, 90, 166]
+        var best: Int = 3
+        var bestDiff: Double = 360
+        for (slot, slotAngle) in slotAngles.enumerated() {
+            let raw: Double = abs(angle - slotAngle)
+            let diff: Double = min(raw, 360 - raw)
+            if diff < bestDiff {
+                bestDiff = diff
+                best = slot
+            }
+        }
+        return best
+    }
+
+    private func branchArrowFrame(
+        direction: Int, tick: Int
+    ) -> Int {
+        let animations = store.effectAnimations(
+            effectID: 1117)
+        guard animations.indices.contains(direction) else {
+            return direction
+        }
+        return animations[direction].frameIndex(
+            atTick: tick, loop: true) ?? direction
+    }
+
+    private func branchArrowCenter(
+        sprite: SpriteFrame?, currentScreen: CGPoint,
+        fallback: CGPoint
+    ) -> CGPoint {
+        guard let sprite else { return fallback }
+        let dx: CGFloat = (CGFloat(sprite.anchorX)
+            + CGFloat(sprite.width) / 2) * scale
+        let dy: CGFloat = (CGFloat(sprite.anchorY)
+            + CGFloat(sprite.height) / 2) * scale
+        return CGPoint(x: currentScreen.x + dx,
+                       y: currentScreen.y + dy)
     }
 
     private func eventMember(
