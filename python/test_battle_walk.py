@@ -614,10 +614,10 @@ def test_battle_facing():
         # 대화창까지 여백 약 10.3), ROLL 위 주사위
         # -37(윗변 281, VS와 간격 15.5)로 둔다.
         # 태블릿은 ROLL 위 주사위가 VS에 닿지 않게
-        # 머리글 -16, 아래 연출 -20, ROLL과 그 위
+        # 머리글 0(방패 아랫변 y 25와 BATTLE 윗변 y 34 간격 9), 아래 연출 -20, ROLL과 그 위
         # 주사위 -14로 올려 VS 간격과 대화창 여백
         # 20을 둔다.
-        assert "phoneUIScale > 1 ? 4 : -16" in swift
+        assert "phoneUIScale > 1 ? 4 : 0" in swift
         assert "phoneUIScale > 1 ? -23 : -20" in swift
         assert "phoneUIScale > 1 ? -37 : -20" in swift
         assert "phoneUIScale > 1 ? -27 : -14" in swift
@@ -651,7 +651,12 @@ def test_battle_facing():
             swift.index("battleRollButton(battle, engine: engine)")
         # 빌드 #49: 분기 화살표는 격자 각도가 아니라 화면
         # 벡터 각도로 OBS 1117 슬롯을 고른다(거꾸로 방지).
-        assert "let slotAngles = [-154.0, -90, -26, 25, 90, 154]" in swift
+        assert "let slotAngles = [-154.0, -90," in swift
+        assert "-26, 14, 90, 166]" in swift
+        # 253-1: 동쪽 방향값 2는 슬롯 3, 서쪽 방향값
+        # 5는 슬롯 5로 고정한다.
+        assert "optionDirection == 2" in swift
+        assert "optionDirection == 5" in swift
         # 빌드 #78: OBS 1117 앵커 원점은 현재 칸이다.
         # 선택지 칸에 두면 화살표가 한 칸 밀리고 탭
         # 영역과 그림이 어긋나 눌리지 않는다.
@@ -1120,27 +1125,41 @@ def test_stage_fits_device_resolution_and_keeper_image():
     design_w = 780 / (393 / 600)
     chat_w = design_w - 394
     assert chat_w * 152 / 406 > 152 + 2 * 32
-    # 상단 바는 사용자 샘플대로(2027-01-01) menu.bmp
-    # 아이콘 없는 가운데 조각과 topbar.bmp 한 장을
-    # 양쪽 기둥 사이 폭으로 늘린다. 그림에 박힌
-    # 편지·얼굴·EXIT가 버튼과 겹쳐 얼굴이 두 개로
-    # 보이지 않고, 양쪽 장식 끝이 아바타 기둥 안쪽
-    # 끝에 정확히 붙어 아바타 영역을 덮지 않고
-    # 바 아래로 이어지며 가운데 방패도
-    # 튀어나온다. 편지·얼굴 버튼은 기존 608 폭 줄
-    # 위치를 유지하고 스피커·음표는 상단 바에 없으며
-    # EXIT 그림은 오른쪽 기둥 안쪽에 붙는다.
+    # 상단 바는 menu.bmp 아이콘 없는 가운데 조각을
+    # 늘리고, topbar.bmp는 줄 조각만 늘리며 양쪽
+    # 모서리와 가운데 방패는 원본 폭으로 양옆·가운데에
+    # 붙인다(2027-01-01 줄 끊김·삐져나옴 지적).
+    # 그림에 박힌 편지·얼굴·EXIT가 버튼과 겹쳐 얼굴이
+    # 두 개로 보이지 않고, 모서리 끝이 아바타 기둥
+    # 안쪽 끝에 붙어 아바타 영역을 덮지 않으며
+    # 바 아래로 이어지고 가운데 방패도 튀어나온다.
+    # 편지·얼굴 버튼은 기존 608 폭 줄 위치를 유지하고
+    # 스피커·음표는 상단 바에 없으며 EXIT 그림은
+    # 오른쪽 기둥 안쪽에 붙는다.
     topbar = app.split("private var stageTopBar: some View")[1].split(
         "private func boardStack")[0]
     assert 'entry: "IMG/menu.bmp"' in topbar
-    assert "crop: CGRect(x: 120, y: 0," in topbar
+    assert "crop: CGRect(x: 124, y: 0," in topbar
     assert "width: 360, height: 30" in topbar
     assert ".frame(width: 608, height: 30)" not in topbar
     assert topbar.count("- 192 * phoneUIScale") >= 1
-    # topbar 장식 폭은 기둥 사이 폭과 정확히 같아
-    # 양쪽 끝이 기둥 안쪽 끝에 붙고 아바타 영역을
-    # 덮지 않는다. menu 배경 1곳 + topbar 2곳이다.
-    assert topbar.count("- 192 * phoneUIScale") == 3
+    # 줄 조각과 각 조각의 바깥 틀은 기둥 사이 폭과
+    # 정확히 같아 모서리 끝이 기둥 안쪽 끝에 붙고
+    # 아바타 영역을 덮지 않는다. menu 배경 1곳 +
+    # menu 아래 줄 좌우 조각·틀 4곳 + topbar 줄
+    # 2곳 + 모서리·방패 틀 3곳 + 합성본 가운데
+    # 구간 1곳이다.
+    assert topbar.count("- 192 * phoneUIScale") == 11
+    # menu 아래 밝은 줄 좌우 조각은 방패 대각선
+    # 가장자리(가운데에서 29*배율)까지 닿는다.
+    # 방패 조각 끝(37*배율)까지만 이으면 대각선
+    # 안쪽 들여쓰기만큼 줄 끝이 떨어져 보인다.
+    assert "crop: CGRect(x: 124, y: 28," in topbar
+    assert "crop: CGRect(x: 339, y: 28," in topbar
+    assert topbar.count("width: 145, height: 2") == 2
+    assert topbar.count("- 29 * phoneUIScale") == 2
+    assert "alignment: .bottomLeading" in topbar
+    assert "alignment: .bottomTrailing" in topbar
     assert "- 186 * phoneUIScale" not in topbar
     assert ".padding(.leading, 14)" in topbar
     assert ".padding(.trailing, 16)" not in topbar
@@ -1156,8 +1175,15 @@ def test_stage_fits_device_resolution_and_keeper_image():
     assert "AttributeIconImage(" not in topbar
     assert 'entry: "IMG/topbar.bmp"' in topbar
     assert ".offset(y: 36 * phoneUIScale)" in topbar
-    assert "crop: CGRect(x: 567, y: 0," not in topbar
-    assert "width: 41, height: 42" not in topbar
+    assert "crop: CGRect(x: 41, y: 0," in topbar
+    assert "width: 225, height: 42" in topbar
+    assert "crop: CGRect(x: 0, y: 0," in topbar
+    assert "crop: CGRect(x: 567, y: 0," in topbar
+    assert topbar.count("width: 41, height: 42") == 4
+    assert "crop: CGRect(x: 267, y: 0," in topbar
+    assert "width: 74, height: 42" in topbar
+    assert "alignment: .leading" in topbar
+    assert "alignment: .trailing" in topbar
     # 왼쪽 아이템 카드 손패(보드·전투 모두)는 기존
     # 137 위치를 유지해 장식 곡선과 겹치지 않는다.
     assert app.count(

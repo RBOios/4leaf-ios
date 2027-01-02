@@ -408,6 +408,23 @@ REQUIRED_IDENTITIES = {
     "CHM2X/chm_507.png": (34178, 0x9E0DC702),
     "CHM2X/chm_512.png": (37253, 0x782D4C94),
     "IMG/winJail.spr": (25172, 0x16A960D0),
+    # 253회차: 정체성 검사 없던 OBS 잔여 전부
+    # (현재 pak 실측 크기·CRC32).
+    "OBS/0074.obs": (26045, 0x4F80DDFB),
+    "OBS/1083.obs": (66945, 0x547CCF89),
+    "OBS/1084.obs": (37216, 0xC17196ED),
+    "OBS/1156.obs": (34805, 0x0AB073AC),
+    "OBS/1187.obs": (50902, 0xDF350077),
+    "OBS/1188.obs": (20498, 0xDA0CAB97),
+    "OBS/1193.obs": (3104, 0x99AC629B),
+    "OBS/1194.obs": (5848, 0xB3B40048),
+    "OBS/1223.obs": (116521, 0xC8B7F3A1),
+    "OBS/1224.obs": (4575, 0x30CC62BF),
+    "OBS/508.obs": (36432, 0xE8410583),
+    "OBS/509.obs": (79607, 0x317DC7DA),
+    "OBS/510.obs": (134987, 0xE09B0BAE),
+    "OBS/511.obs": (64930, 0xDC96AE11),
+    "OBS/513.obs": (102742, 0xC571851C),
     "OBS/507.obs": (570647, 0xDD1944D0),
     "OBS/512.obs": (93565, 0x705BD314),
     "OBS/514.obs": (291248, 0xD705A482),
@@ -477,8 +494,8 @@ REQUIRED_IDENTITIES = {
     "Setup/Dialog2.gif": (1292, 0x69E1E294),
     "IMG/menu.bmp": (19320, 0x7ABD1497),
     "IMG/topbar.bmp": (26614, 0xD89A937D),
-    "UI2X/menu.png": (48250, 0xA153EE3A),
-    "UI2X/topbar.png": (28965, 0x5E949BAE),
+    "UI2X/menu.png": (41276, 0xE4512966),
+    "UI2X/topbar.png": (24756, 0x8C36D44E),
     "MainFrame/wallpaper.gif": (9087, 0xE71248F8),
     "MainFrame/Pannel.gif": (4277, 0x7E4F1A1B),
     "OBS/1025.obs": (99596, 0x881F10D7),
@@ -502,7 +519,25 @@ REQUIRED_IDENTITIES = {
     "IMG/abilityBar.bmp": (6968, 0x605A6C58),
     "IMG/columnTop.bmp": (7222, 0x574F7EDE),
     "UI2X/abilityBar.png": (38751, 0xB533ABC1),
-    "UI2X/columnTop.png": (26927, 0xEF6301F6),
+    "UI2X/columnTop.png": (23050, 0xF147A63F),
+    # 2027-01-02 사용자 2배본: 상단 합성본·menu.spr·
+    # OBS1198 프레임. menu_spr_frame1은 검은 실루엣이라
+    # 넣지 않고 원본 프레임으로 폴백한다.
+    "IMG/topbar_composite.png": (25782, 0x505CB6F6),
+    "UI2X/topbar_composite.png": (109324, 0xE001434A),
+    "UI2X/menu_spr_frame0.png": (4238, 0xD8E29D3E),
+    "UI2X/menu_spr_frame2.png": (4127, 0xB0257F82),
+    "UI2X/menu_spr_frame3.png": (5718, 0x8A5B3FA5),
+    "UI2X/menu_spr_frame4.png": (5868, 0xE690CABE),
+    "UI2X/menu_spr_frame5.png": (5872, 0xEFFB101D),
+    "UI2X/menu_spr_frame6.png": (4672, 0x3F80966A),
+    "UI2X/menu_spr_frame7.png": (4512, 0xACA1FB60),
+    "UI2X/menu_spr_frame8.png": (4801, 0xCFEC0A01),
+    "UI2X/obs1198_frame0.png": (15761, 0x3C5F89BC),
+    "UI2X/obs1198_frame1.png": (16569, 0x0F99AD0B),
+    "UI2X/obs1198_frame2.png": (15693, 0x9726D9D8),
+    "UI2X/obs1198_frame3.png": (14717, 0xA8C35640),
+    "UI2X/obs1198_frame4.png": (1984, 0x4881FA0D),
     "IMG/minimap.bmp": (27222, 0x436C5512),
     "IMG/selector.bmp": (35126, 0x28212CAB),
     "UI2X/minimap.png": (46996, 0xEDAD1A48),
@@ -1601,6 +1636,22 @@ UI2X_ORIGINALS = {
     "UI2X/Panel.png": "Gif/Panel.bmp",
     "UI2X/selector.png": "IMG/selector.bmp",
     "UI2X/topbar.png": "IMG/topbar.bmp",
+    "UI2X/topbar_composite.png": "IMG/topbar_composite.png",
+    # menu.spr 프레임 2배본. frame1(메모 눌림)은 검은
+    # 실루엣으로 와서 제외하고 원본으로 폴백한다.
+    "UI2X/menu_spr_frame0.png": "IMG/menu.spr",
+    "UI2X/menu_spr_frame2.png": "IMG/menu.spr",
+    "UI2X/menu_spr_frame3.png": "IMG/menu.spr",
+    "UI2X/menu_spr_frame4.png": "IMG/menu.spr",
+    "UI2X/menu_spr_frame5.png": "IMG/menu.spr",
+    "UI2X/menu_spr_frame6.png": "IMG/menu.spr",
+    "UI2X/menu_spr_frame7.png": "IMG/menu.spr",
+    "UI2X/menu_spr_frame8.png": "IMG/menu.spr",
+    "UI2X/obs1198_frame0.png": "OBS/1198.obs",
+    "UI2X/obs1198_frame1.png": "OBS/1198.obs",
+    "UI2X/obs1198_frame2.png": "OBS/1198.obs",
+    "UI2X/obs1198_frame3.png": "OBS/1198.obs",
+    "UI2X/obs1198_frame4.png": "OBS/1198.obs",
     # 실사용인데 2배본이 없던 3종(199-9). 입력 PNG가
     # 들어오면 같은 치수 검증을 받는다. 현재 pak에는
     # 아직 없어 pak 재생성·앱 대응표가 필요하다.
@@ -1630,6 +1681,21 @@ def _ui2x_expected(items, name):
         f"알 수 없는 UI2X 항목: {name}"
     original = items.get(original_name)
     assert original is not None, f"{name}: 원본 UI 누락"
+    if original_name.endswith((".spr", ".obs")):
+        # menu.spr·OBS1198 프레임별 2배본은 대응 프레임
+        # 치수의 정확히 2배여야 한다.
+        from sprite_decode import parse_sprites
+        frame = int(name.rsplit("frame", 1)[1].split(".")[0])
+        sprites, _ = parse_sprites(original)
+        assert frame < len(sprites[0].frames), name
+        original_frame = sprites[0].frames[frame]
+        return (original_frame.width * 2,
+                original_frame.height * 2)
+    if original_name.endswith(".png"):
+        # 상단 합성본 원본(800x72 PNG)의 2배본이다.
+        width, height = validate_png(
+            original, allow_opaque=True)
+        return (width * 2, height * 2)
     validate_bmp(original, original_name)
     width, height = struct.unpack_from("<ii", original, 18)
     return (width * 2, abs(height) * 2)
