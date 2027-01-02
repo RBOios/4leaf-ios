@@ -7661,13 +7661,13 @@ struct BoardView: View {
                         // 나머지 방향은 OBS 1117 프레임
                         // 중심 실측 각도(-154/-90/-26/14/
                         // 90/166)로 고른다.
-                        let optionDirection =
-                            nodeDirections.indices
+                        let optionDirection: Int? =
+                            (nodeDirections.indices
                                 .contains(option.route)
                             && nodeDirections[option.route]
-                                .indices.contains(option.index)
-                            ? nodeDirections[option.route]
-                                [option.index] : nil
+                                .indices.contains(option.index))
+                            ? nodeDirections[option.route][option.index]
+                            : nil
                         let direction: Int
                         if optionDirection == 2,
                            node.x - current.x == 1,
